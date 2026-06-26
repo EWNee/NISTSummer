@@ -34,7 +34,7 @@ REL_THRESHOLD = 0.5
 MIN_ON_BRIGHTNESS = 30
 # half-width of the pixel patch averaged per segment (2 → 5x5 patch)
 SAMPLE_RADIUS = 2
-
+# when TRUE, overlays segmant sample points and allows cursor click to print coordinates
 DEBUG = True
 
 # bit 6 = segment a (top), bit 0 = segment g (middle)
@@ -86,6 +86,7 @@ def readOMEGA(cap: cv2.VideoCapture) -> float | None:
     if not ret:
         return None
 
+    frame = cv2.flip(frame, -1)
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
     digits = []
@@ -137,7 +138,12 @@ def main():
 
     print("Press 'r' to read pressure | 'q' to quit")
     if DEBUG:
-        print("DEBUG mode ON — green dots = segment ON, red = OFF")
+        print("DEBUG mode ON — green dots = segment ON, red = OFF | click to print coordinates")
+
+    cv2.imshow("readOMEGA", np.zeros((100, 100, 3), dtype=np.uint8))
+    if DEBUG:
+        cv2.setMouseCallback("readOMEGA", lambda event, x, y, *_:
+                             print(f"({x}, {y})") if event == cv2.EVENT_LBUTTONDOWN else None)
 
     while True:
         ret, frame = cap.read()
@@ -145,6 +151,7 @@ def main():
             print("Error: Failed to grab frame.")
             break
 
+        frame = cv2.flip(frame, -1)
         display = frame
         if DEBUG:
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -153,9 +160,9 @@ def main():
         cv2.imshow("readOMEGA", display)
 
         key = cv2.waitKey(1) & 0xFF
-        if key == ord('q'):
+        if key in (ord('q'), ord('Q')):
             break
-        elif key == ord('r'):
+        elif key in (ord('r'), ord('R')):
             pressure = readOMEGA(cap)
             if pressure is not None:
                 print(f"Pressure: {pressure:.2f} Torr")
