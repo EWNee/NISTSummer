@@ -1,0 +1,85 @@
+# Hardware connection mapping for component labels used throughout the procedure code.
+# `connection` is a free-form dict consumed by the driver layer in hardware/base.py
+# (currently stubbed - fill in interface/channel once hardware is finalized).
+#
+# All automated actuators (solenoid valves, 3-way valves, pumps) load as AC.
+# Pressure transducers load as SC.
+# Manual valves are NOT listed here — procedures prompt the operator directly.
+
+solenoid_valves:
+  V1:
+    description: Supply valve 1
+    connection: { interface: TODO, channel: TODO }
+  V2:
+    description: Supply valve 2
+    connection: { interface: TODO, channel: TODO }
+  V3:
+    description: Supply valve 3
+    connection: { interface: TODO, channel: TODO }
+  V4:
+    description: Supply valve 4 (R1 line)
+    connection: { interface: TODO, channel: TODO }
+  V5:
+    description: Supply valve 5 (R2 line)
+    connection: { interface: TODO, channel: TODO }
+  V6:
+    description: Supply valve 6
+    connection: { interface: TODO, channel: TODO }
+  MVV:
+    description: Manifold vacuum valve
+    connection: { interface: TODO, channel: TODO }
+  VRV:
+    description: Vacuum relief valve
+    connection: { interface: TODO, channel: TODO }
+  MPIV:
+    description: Mixing pump inlet valve
+    connection: { interface: TODO, channel: TODO }
+  GIV:
+    description: Gas inlet valve
+    connection: { interface: TODO, channel: TODO }
+  N2IV:
+    description: N2 inlet valve
+    connection: { interface: TODO, channel: TODO }
+  LIPV:
+    description: Liquid injection port valve
+    connection: { interface: TODO, channel: TODO }
+  SPTV:
+    description: Static pressure transducer valve
+    connection: { interface: TODO, channel: TODO }
+  PVV:
+    description: Purge vent valve
+    connection: { interface: TODO, channel: TODO }
+
+three_way_valves:
+  MP31:
+    description: Mixing pump 3-way valve 1
+    connection: { interface: TODO, channel: TODO }
+    default_label: "Manifold in, chamber out"
+    elevated_label: "Mixing line in, chamber out"
+  MP32:
+    description: Mixing pump 3-way valve 2
+    connection: { interface: TODO, channel: TODO }
+    default_label: "Mixing line in, chamber out"
+    elevated_label: "Vacuum in, chamber out"
+
+pumps:
+  MP:
+    description: Mixing pump
+    connection: { interface: TODO, channel: TODO }
+  VP:
+    description: Vacuum pump
+    connection: { interface: TODO, channel: TODO }
+
+pressure_sensors:
+  SPT1:
+    description: Static pressure transducer 1
+    connection: { interface: TODO, channel: TODO }
+    units: torr
+  SPT2:
+    description: Static pressure transducer 2
+    connection: { interface: TODO, channel: TODO }
+    units: torr
+  DPT:
+    description: Dynamic pressure transducer
+    connection: { interface: TODO, channel: TODO }
+    units: psi

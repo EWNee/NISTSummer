@@ -1,0 +1,60 @@
+# All wait times in seconds and pressures in Torr unless noted.
+# Per procedure notes: these are not final and should be tuned through testing.
+
+air_purge_chamber:
+  purge_wait: 300 # 5 minutes
+
+n2_purge_mixing_lines:
+  n2_fill_wait: 15
+  settle_wait: 60
+  vent_wait: 30
+
+post_ignition_purge_chamber:
+  n2_wait: 10
+  air_wait: 600 # 10 minutes
+
+vacuum_chamber:
+  inlet_settle_wait: 5
+  vacuum_threshold_torr: 0.1
+
+run_mixing_line:
+  mix_wait: 120 # 2 minutes
+  pressure_steady_threshold_torr_per_min: 0.02
+  pressure_log_interval: 60
+
+add_liquid_reactants:
+  pressure_steady_threshold_torr_per_min: 0.02
+  pressure_log_interval: 60
+  max_retries: 1
+  fill_tolerance_torr: 0.5
+
+add_gas_reactants:
+  manifold_fill_wait: 5
+  pressure_steady_threshold_torr_per_min: 0.02
+  pressure_log_interval: 60
+  max_retries: 1
+  fill_tolerance_torr: 0.5
+
+purge_manifold:
+  vacuum_wait: 15
+
+additional_fuel_reactants:
+  wait: 15
+
+purge_reactant_line:
+  purge_wait: 5
+
+purge_liquid_line:
+  purge_wait: 5
+
+check_vp_mp_function:
+  run_wait: 2
+
+clean_system:
+  vacuum_wait: 3600 # 1 hour
+  fill_pressure_torr: 800
+  vent_pressure_torr: 760
+  vent_threshold_torr: 5
+
+ignition:
+  daq_head_start_ms: 15
