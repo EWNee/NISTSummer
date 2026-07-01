@@ -1,15 +1,6 @@
 import logging
 
-from core.context import is_soft_test
-
 logger = logging.getLogger(__name__)
-
-_SOFT_TEST_DEFAULTS = {
-    "spark_energy_j": 1.0,
-    "num_trials": 1,
-    "liquid_target_pressure_torr": 10.0,
-    "gas_targets": [("V1", 50.0)],
-}
 
 
 def run(cfg):
@@ -22,10 +13,6 @@ def run(cfg):
     procedures/master_phases/filling_chamber.py expects.
     """
     logger.info("Running Appendix K: Request User Inputs")
-
-    if is_soft_test():
-        logger.info("[SOFT TEST] Using default run inputs: %s", _SOFT_TEST_DEFAULTS)
-        return {**_SOFT_TEST_DEFAULTS, "timings": cfg}
 
     spark_energy_j = float(input("Spark energy (estimated from stored energy, J): "))
     num_trials = int(input("Number of trials: "))

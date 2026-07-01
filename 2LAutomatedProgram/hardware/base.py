@@ -41,12 +41,12 @@ class AC(Component):
     def elevate(self):
         self._write(True)
         self._elevated = True
-        logger.info(f"{self.label} elevated → {self.elevated_label}")
+        logger.info(f"{self.label} elevated -> {self.elevated_label}")
 
     def default(self):
         self._write(False)
         self._elevated = False
-        logger.info(f"{self.label} defaulted → {self.default_label}")
+        logger.info(f"{self.label} defaulted -> {self.default_label}")
 
     # Aliases so solenoid-style (open/close) and pump-style (on/off) calls work.
     open = elevate
