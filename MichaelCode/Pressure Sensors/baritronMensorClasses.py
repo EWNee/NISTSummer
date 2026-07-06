@@ -1,3 +1,8 @@
+import json
+from pathlib import Path
+
+import cv2
+import numpy as np
 import serial
 
 
@@ -127,6 +132,116 @@ class MensorCPT6100Gauge:
         return raw_value * multiplier
 
 
+class OmegaGauge:
+    """Interface for an OMEGA static pressure gauge, read via USB camera OCR of its 14-segment display."""
+
+    NUM_SEGS = 14
+
+    # bit encoding: bit 13 = a (MSB) ... bit 0 = n (LSB)
+    _A, _B, _C, _D, _E, _F = 1 << 13, 1 << 12, 1 << 11, 1 << 10, 1 << 9, 1 << 8
+    _G, _H, _I, _J = 1 << 7, 1 << 6, 1 << 5, 1 << 4
+    _K, _L, _M, _N = 1 << 3, 1 << 2, 1 << 1, 1 << 0
+
+    # standard 14-seg patterns for 0-9 (outer perimeter a-f plus split middle bar g, h)
+    DIGIT_MAP = {
+        _A | _B | _C | _D | _E | _F | _L | _N: 0,
+        _I | _J: 1,
+        _A | _B | _D | _E | _G | _H: 2,
+        _A | _B | _C | _D | _G | _H: 3,
+        _B | _C | _F | _G | _H: 4,
+        _A | _D | _F | _G | _M: 5,
+        _A | _C | _D | _E | _F | _G | _H: 6,
+        _A | _B | _C: 7,
+        _A | _B | _C | _D | _E | _F | _G | _H: 8,
+        _A | _B | _C | _D | _F | _G | _H: 9,
+    }
+
+    # fraction of the digit's peak brightness a segment must reach to count as ON
+    REL_THRESHOLD = 0.35
+    # if the brightest segment in a digit is below this, the whole digit is off/invalid
+    MIN_ON_BRIGHTNESS = 30
+    # half-width of the pixel patch averaged per segment (2 -> 5x5 patch)
+    SAMPLE_RADIUS = 2
+
+    DEFAULT_COORDS_FILE = Path(__file__).resolve().parents[2] / "OmegaPressureReader" / "segment_coords.json"
+
+    def __init__(self, camera_index: int = 1, coords_file: str = None):
+        """Initializes the OMEGA gauge's USB display-reading camera and calibration coordinates.
+
+        :param camera_index: OpenCV camera index for the USB camera pointed at the display
+        :param coords_file: path to segment_coords.json (defaults to OmegaPressureReader/segment_coords.json)
+        """
+        self.camera_index = camera_index
+        self.coords_file = Path(coords_file) if coords_file else self.DEFAULT_COORDS_FILE
+        self.segment_coords = self._load_coords()
+
+        self.cap = cv2.VideoCapture(self.camera_index)
+        if not self.cap.isOpened():
+            self.cap = cv2.VideoCapture(0)
+
+    def _load_coords(self) -> list:
+        if not self.coords_file.exists():
+            print(f"[Omega] Error: calibration file not found at {self.coords_file}.")
+            return []
+        with open(self.coords_file) as f:
+            data = json.load(f)
+        return [[tuple(pt) for pt in digit] for digit in data]
+
+    def _sample_segment(self, gray: np.ndarray, x: int, y: int) -> float:
+        h, w = gray.shape
+        x0, x1 = max(0, x - self.SAMPLE_RADIUS), min(w, x + self.SAMPLE_RADIUS + 1)
+        y0, y1 = max(0, y - self.SAMPLE_RADIUS), min(h, y + self.SAMPLE_RADIUS + 1)
+        return float(gray[y0:y1, x0:x1].mean())
+
+    def _read_digit(self, gray: np.ndarray, digit_coords: list) -> int:
+        brightnesses = [self._sample_segment(gray, x, y) for x, y in digit_coords]
+        peak = max(brightnesses)
+        cutoff = peak * self.REL_THRESHOLD
+        seg_val = 0
+        if peak >= self.MIN_ON_BRIGHTNESS:
+            for bit_pos, b in enumerate(brightnesses):
+                if b >= cutoff:
+                    seg_val |= (1 << (self.NUM_SEGS - 1 - bit_pos))
+        return self.DIGIT_MAP.get(seg_val, -1)
+
+    def read_pressure(self):
+        """Grabs a frame from the camera and decodes the OMEGA display into a Torr reading."""
+        print(f"[Omega] Attempting to read from camera {self.camera_index}...")
+
+        if not self.segment_coords:
+            print("[Omega] Error: no calibration coordinates loaded.")
+            return None
+
+        if not self.cap.isOpened():
+            print(f"[Omega] Warning: camera {self.camera_index} is not open.")
+            return None
+
+        ret, frame = self.cap.read()
+        if not ret:
+            print("[Omega] Warning: Failed to grab frame from camera.")
+            return None
+
+        frame = cv2.flip(frame, -1)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+        digits = [self._read_digit(gray, digit_coords) for digit_coords in self.segment_coords]
+
+        if -1 in digits:
+            print("[Omega] Warning: could not decode one or more digits.")
+            return None
+
+        return (digits[0] * 100
+                + digits[1] * 10
+                + digits[2]
+                + digits[3] * 0.1
+                + digits[4] * 0.01)
+
+    def release(self):
+        """Releases the underlying camera capture."""
+        if self.cap.isOpened():
+            self.cap.release()
+
+
 # ==========================================
 # EXECUTION BLOCK
 # ==========================================
@@ -152,5 +267,17 @@ if __name__ == "__main__":
         print(f"-> Mensor Success! Pressure (Torr): {mensor_pressure_torr:.4f}\n")
     else:
         print("-> Mensor reading failed.\n")
+
+    print("-" * 40)
+
+    # 3. Initialize and read from the OMEGA Gauge (USB display-reading camera)
+    omega = OmegaGauge(camera_index=1)
+    omega_pressure = omega.read_pressure()
+    omega.release()
+
+    if omega_pressure is not None:
+        print(f"-> Omega Success! Pressure (Torr): {omega_pressure:.2f}\n")
+    else:
+        print("-> Omega reading failed.\n")
 
     print("--- Readings Completed ---")
