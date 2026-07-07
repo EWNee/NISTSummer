@@ -120,15 +120,14 @@ def control_relay(channel_in, control_action):
     relay_cmd = _fc05(MOD_ID, modbus_addr, value_high, value_low)
 
     with _relay_lock:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(5.0)
-        try:
+        # "with" closes the socket on every exit path (return or exception),
+        # same guarantee as the try/finally + s.close() in Modbus/modbus.py.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(5.0)
             s.connect((target_ip, MODBUS_PORT))
             s.sendall(relay_cmd)
             response = s.recv(1024)
             return len(response) > 0
-        finally:
-            s.close()
 
 
 # ---------------------------------------------------------------------------
