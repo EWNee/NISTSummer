@@ -79,6 +79,15 @@ def _fc05(unit_id, coil_addr, val_h, val_l):
     return header + payload
 
 
+# The GUI spawns a new thread per button click and per typed command (e1/d1/t1),
+# unlike Modbus/modbus.py's blocking-on-input() CLI where only one relay command
+# was ever in flight at a time. The relay modules can't handle overlapping
+# connections cleanly (dropped/misordered responses), so this lock restores that
+# same "one relay transaction in flight at a time" guarantee across all callers
+# (button clicks, typed commands, the watchdog pulse, and the startup wake-up).
+_relay_lock = threading.Lock()
+
+
 def control_relay(channel_in, control_action):
     """Sends an ON/OFF command for relay index channel_in (0-31) to the correct module."""
     if channel_in < 16:
@@ -98,15 +107,16 @@ def control_relay(channel_in, control_action):
 
     relay_cmd = _fc05(MOD_ID, modbus_addr, value_high, value_low)
 
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(5.0)
-    try:
-        s.connect((target_ip, MODBUS_PORT))
-        s.sendall(relay_cmd)
-        response = s.recv(1024)
-        return len(response) > 0
-    finally:
-        s.close()
+    with _relay_lock:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(5.0)
+        try:
+            s.connect((target_ip, MODBUS_PORT))
+            s.sendall(relay_cmd)
+            response = s.recv(1024)
+            return len(response) > 0
+        finally:
+            s.close()
 
 
 # ---------------------------------------------------------------------------
