@@ -99,6 +99,56 @@ def _fc05(unit_id, coil_addr, val_h, val_l):
 # (button clicks, typed commands, the watchdog pulse, and the startup wake-up).
 _relay_lock = threading.Lock()
 
+# One persistent TCP connection per module IP, reused for every command instead
+# of the connect/close-per-command pattern in Modbus/modbus.py. The embedded
+# relay controllers only track a handful of sockets, and rapid open/close
+# churn (e.g. "clr" or the shutdown burst = 32 connections in a row) can leave
+# them backlogged. Access only while holding _relay_lock.
+_connections = {}
+
+
+def _get_connection(ip):
+    s = _connections.get(ip)
+    if s is None:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(5.0)
+        try:
+            s.connect((ip, MODBUS_PORT))
+        except Exception:
+            s.close()
+            raise
+        _connections[ip] = s
+    return s
+
+
+def _drop_connection(ip):
+    s = _connections.pop(ip, None)
+    if s is not None:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def _transact(ip, data):
+    """Sends one Modbus frame on the module's persistent connection and returns
+    the response. Drops (closes) the connection on any failure so the next
+    attempt starts from a fresh connect."""
+    s = _get_connection(ip)
+    try:
+        s.sendall(data)
+        return s.recv(1024)
+    except Exception:
+        _drop_connection(ip)
+        raise
+
+
+def close_relay_connections():
+    """Closes the persistent per-module connections. Call once on shutdown."""
+    with _relay_lock:
+        for ip in list(_connections):
+            _drop_connection(ip)
+
 
 def control_relay(channel_in, control_action):
     """Sends an ON/OFF command for relay index channel_in (0-31) to the correct module."""
@@ -120,14 +170,17 @@ def control_relay(channel_in, control_action):
     relay_cmd = _fc05(MOD_ID, modbus_addr, value_high, value_low)
 
     with _relay_lock:
-        # "with" closes the socket on every exit path (return or exception),
-        # same guarantee as the try/finally + s.close() in Modbus/modbus.py.
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(5.0)
-            s.connect((target_ip, MODBUS_PORT))
-            s.sendall(relay_cmd)
-            response = s.recv(1024)
-            return len(response) > 0
+        fresh = target_ip not in _connections
+        try:
+            response = _transact(target_ip, relay_cmd)
+        except Exception:
+            if fresh:
+                raise
+            # The reused connection had gone stale (module rebooted, idle
+            # timeout on the controller, cable pulled) - retry once on a
+            # fresh connection before reporting failure.
+            response = _transact(target_ip, relay_cmd)
+        return len(response) > 0
 
 
 # ---------------------------------------------------------------------------
@@ -673,11 +726,20 @@ class MainWindow(QMainWindow):
         commands are guaranteed to be sent before the process exits (daemon
         threads are killed outright on interpreter shutdown)."""
         self.log("Shutting down: de-energizing all relays...")
+        failed_modules = set()
         for idx in range(NUM_RELAYS):
+            module = 1 if idx < 16 else 2
+            if module in failed_modules:
+                continue
             try:
                 control_relay(channel_in=idx, control_action="OFF")
             except Exception as e:
                 self.log(f"Relay {idx + 1} -> OFF FAILED on shutdown: {e}")
+                # Unreachable module: don't burn a 5s timeout on each of its
+                # remaining relays (the window would appear frozen for
+                # over a minute), skip the rest of that module.
+                failed_modules.add(module)
+        close_relay_connections()
 
 
 if __name__ == "__main__":
