@@ -534,13 +534,20 @@ class MainWindow(QMainWindow):
             "clr = de-energize all (e.g. e1, d12, t32)."
         )
 
+        self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+        self._watchdog_thread.start()
+        self.log(
+            f"Watchdog started: pulsing relay {WATCHDOG_RELAY_NUM} on for "
+            f"{WATCHDOG_ON_SEC:g}s every {WATCHDOG_ON_SEC + WATCHDOG_OFF_SEC:g}s."
+        )
+
         threading.Thread(target=self._startup_sequence, daemon=True).start()
 
     def _startup_sequence(self):
         """Cycles all relays OFF several times to wake up the relay
-        controller before normal operation begins. Runs before the watchdog
-        starts and before relay controls/commands are enabled, so nothing
-        else is contending for the relay modules' sockets meanwhile."""
+        controller before normal operation begins. The watchdog is already
+        pulsing by the time this runs; relay controls/commands stay disabled
+        until this completes so manual clicks don't contend with it."""
         self.log(
             f"Startup: waking up relay controller (all relays OFF x"
             f"{STARTUP_WAKEUP_REPEATS}, {STARTUP_WAKEUP_DELAY_SEC:g}s apart)..."
@@ -563,12 +570,6 @@ class MainWindow(QMainWindow):
             return
         self.relay_panel.set_enabled_all(True)
         self.command_input.setEnabled(True)
-        self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
-        self._watchdog_thread.start()
-        self.log(
-            f"Watchdog started: pulsing relay {WATCHDOG_RELAY_NUM} on for "
-            f"{WATCHDOG_ON_SEC:g}s every {WATCHDOG_ON_SEC + WATCHDOG_OFF_SEC:g}s."
-        )
 
     def _watchdog_loop(self):
         idx = WATCHDOG_RELAY_NUM - 1
