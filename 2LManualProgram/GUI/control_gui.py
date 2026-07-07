@@ -17,6 +17,7 @@ import re
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -38,7 +39,13 @@ from PySide6.QtWidgets import (
 BASE_DIR = Path(__file__).resolve().parent.parent  # MichaelCode/
 sys.path.insert(0, str(BASE_DIR / "Pressure Sensors"))
 
-from baritronMensorClasses import BaratronGauge, MensorCPT6100Gauge, OmegaGauge  # noqa: E402
+from baritronMensorClasses import (  # noqa: E402
+    BaratronGauge,
+    MensorCPT6100Gauge,
+    OmegaGauge,
+    run_omega_calibration,
+    run_omega_calibration_edit,
+)
 
 # ---------------------------------------------------------------------------
 # Relay control (adapted from Modbus/modbus.py)
@@ -57,6 +64,11 @@ POLL_INTERVAL_SEC = 2.0
 WATCHDOG_RELAY_NUM = 32
 WATCHDOG_ON_SEC = 0.25
 WATCHDOG_OFF_SEC = 44.75
+
+# On startup, cycle all relays OFF several times to "wake up" the relay
+# controller before normal operation begins.
+STARTUP_WAKEUP_REPEATS = 10
+STARTUP_WAKEUP_DELAY_SEC = 0.1
 
 
 def _fc05(unit_id, coil_addr, val_h, val_l):
@@ -178,6 +190,10 @@ class RelayPanel(QGroupBox):
         for idx in range(NUM_RELAYS):
             self._set_relay(idx, False)
 
+    def set_enabled_all(self, enabled):
+        for btn in self.buttons.values():
+            btn.setEnabled(enabled)
+
     def _send(self, idx, action, desired_on):
         ok = False
         error = ""
@@ -215,6 +231,7 @@ class SensorPanel(QGroupBox):
         self.unit_label = unit_label
         self.log_fn = log_fn
         self.stop_event = None
+        self.poll_thread = None
 
         self.value_ready.connect(self._show_reading)
         self.error_ready.connect(self._show_error)
@@ -277,7 +294,8 @@ class SensorPanel(QGroupBox):
     def _start_polling(self):
         stop_event = threading.Event()
         self.stop_event = stop_event
-        threading.Thread(target=self._poll_loop, args=(stop_event,), daemon=True).start()
+        self.poll_thread = threading.Thread(target=self._poll_loop, args=(stop_event,), daemon=True)
+        self.poll_thread.start()
 
     def _stop_polling(self):
         if self.stop_event is not None:
@@ -360,11 +378,92 @@ def read_omega(gauge):
     return gauge.read_pressure()
 
 
+class OmegaSensorPanel(SensorPanel):
+    """SensorPanel for the OMEGA gauge, with added calibration controls.
+
+    Calibration opens its own exclusive camera capture (via a popup OpenCV
+    window), so if the sensor is currently connected we disconnect it first
+    and join the poll thread to make sure the camera is actually released
+    before grabbing it again for calibration.
+    """
+
+    calibration_done = Signal(bool, bool)  # ok, was_connected
+
+    def __init__(self, log_fn, parent=None):
+        super().__init__(
+            "OMEGA", [("Camera Index", 1)], create_omega, read_omega, "Torr", log_fn, parent
+        )
+        self._calibrating = False
+        self.calibration_done.connect(self._on_calibration_done)
+
+        cal_row = QHBoxLayout()
+        self.calibrate_btn = QPushButton("Calibrate...")
+        self.calibrate_btn.clicked.connect(lambda: self._run_calibration(edit=False))
+        cal_row.addWidget(self.calibrate_btn)
+
+        self.calibrate_edit_btn = QPushButton("Edit Calibration...")
+        self.calibrate_edit_btn.clicked.connect(lambda: self._run_calibration(edit=True))
+        cal_row.addWidget(self.calibrate_edit_btn)
+
+        self.layout().addLayout(cal_row)
+
+    def _run_calibration(self, edit):
+        if self._calibrating:
+            return
+        try:
+            camera_index = int(self.field_edits["Camera Index"].text())
+        except ValueError:
+            self.log_fn("Omega calibration error: invalid Camera Index.")
+            return
+
+        was_connected = self.checkbox.isChecked()
+        if was_connected:
+            self.checkbox.setChecked(False)  # stops polling, releases the camera
+            if self.poll_thread is not None:
+                self.poll_thread.join(timeout=3.0)
+
+        self._calibrating = True
+        self.calibrate_btn.setEnabled(False)
+        self.calibrate_edit_btn.setEnabled(False)
+        self.checkbox.setEnabled(False)
+
+        action_name = "Edit calibration" if edit else "Calibration"
+        self.log_fn(
+            f"{action_name} starting on camera {camera_index}. Follow the prompts in the popup window."
+        )
+        threading.Thread(
+            target=self._calibration_worker, args=(camera_index, edit, was_connected), daemon=True
+        ).start()
+
+    def _calibration_worker(self, camera_index, edit, was_connected):
+        action_name = "Edit calibration" if edit else "Calibration"
+        try:
+            if edit:
+                ok = run_omega_calibration_edit(camera_index, OmegaGauge.DEFAULT_COORDS_FILE)
+            else:
+                ok = run_omega_calibration(camera_index, OmegaGauge.DEFAULT_COORDS_FILE)
+        except Exception as e:
+            self.log_fn(f"{action_name} failed: {e}")
+            ok = False
+        self.calibration_done.emit(ok, was_connected)
+
+    @Slot(bool, bool)
+    def _on_calibration_done(self, ok, was_connected):
+        self._calibrating = False
+        self.calibrate_btn.setEnabled(True)
+        self.calibrate_edit_btn.setEnabled(True)
+        self.checkbox.setEnabled(True)
+        self.log_fn("Omega calibration saved." if ok else "Omega calibration cancelled or failed.")
+        if was_connected:
+            self.checkbox.setChecked(True)  # reconnect; reloads the (possibly new) coords file
+
+
 # ---------------------------------------------------------------------------
 # Main application
 # ---------------------------------------------------------------------------
 class MainWindow(QMainWindow):
     log_signal = Signal(str)
+    startup_wakeup_done = Signal()
 
     def __init__(self):
         super().__init__()
@@ -372,6 +471,14 @@ class MainWindow(QMainWindow):
         self.resize(1150, 760)
 
         self.log_signal.connect(self._append_log)
+        self.startup_wakeup_done.connect(self._on_startup_wakeup_done)
+
+        # Created up front so closeEvent can always signal shutdown safely,
+        # even if it fires before the watchdog thread has actually started.
+        self._closing = False
+        self._startup_stop = threading.Event()
+        self._watchdog_stop = threading.Event()
+        self._watchdog_thread = None
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -381,6 +488,7 @@ class MainWindow(QMainWindow):
         root_layout.addLayout(top_layout, stretch=1)
 
         self.relay_panel = RelayPanel(self.log)
+        self.relay_panel.set_enabled_all(False)
         top_layout.addWidget(self.relay_panel)
 
         sensors_group = QGroupBox("Pressure Sensors")
@@ -393,9 +501,7 @@ class MainWindow(QMainWindow):
                 "Mensor CPT6100", [("COM Port", "COM1"), ("Address", "*"), ("Unit", "kpa")],
                 create_mensor, read_mensor, "Torr", self.log,
             ),
-            SensorPanel(
-                "OMEGA", [("Camera Index", 1)], create_omega, read_omega, "Torr", self.log
-            ),
+            OmegaSensorPanel(self.log),
         ]
         for panel in self.sensor_panels:
             sensors_layout.addWidget(panel)
@@ -418,6 +524,7 @@ class MainWindow(QMainWindow):
         self.command_input = QLineEdit()
         self.command_input.setPlaceholderText("Type a command and press Enter (e.g. e1, d1, t1, clr)")
         self.command_input.returnPressed.connect(self._handle_command)
+        self.command_input.setEnabled(False)
         log_layout.addWidget(self.command_input)
 
         root_layout.addWidget(log_group)
@@ -427,7 +534,35 @@ class MainWindow(QMainWindow):
             "clr = de-energize all (e.g. e1, d12, t32)."
         )
 
-        self._watchdog_stop = threading.Event()
+        threading.Thread(target=self._startup_sequence, daemon=True).start()
+
+    def _startup_sequence(self):
+        """Cycles all relays OFF several times to wake up the relay
+        controller before normal operation begins. Runs before the watchdog
+        starts and before relay controls/commands are enabled, so nothing
+        else is contending for the relay modules' sockets meanwhile."""
+        self.log(
+            f"Startup: waking up relay controller (all relays OFF x"
+            f"{STARTUP_WAKEUP_REPEATS}, {STARTUP_WAKEUP_DELAY_SEC:g}s apart)..."
+        )
+        for rep in range(STARTUP_WAKEUP_REPEATS):
+            if self._startup_stop.is_set():
+                return
+            for idx in range(NUM_RELAYS):
+                try:
+                    control_relay(channel_in=idx, control_action="OFF")
+                except Exception as e:
+                    self.log(f"Startup wake-up: relay {idx + 1} OFF failed: {e}")
+            time.sleep(STARTUP_WAKEUP_DELAY_SEC)
+        self.log("Startup wake-up complete.")
+        self.startup_wakeup_done.emit()
+
+    @Slot()
+    def _on_startup_wakeup_done(self):
+        if self._closing:
+            return
+        self.relay_panel.set_enabled_all(True)
+        self.command_input.setEnabled(True)
         self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
         self._watchdog_thread.start()
         self.log(
@@ -495,6 +630,8 @@ class MainWindow(QMainWindow):
         self.log_text.appendPlainText(line)
 
     def closeEvent(self, event):
+        self._closing = True
+        self._startup_stop.set()
         self._watchdog_stop.set()
         for panel in self.sensor_panels:
             panel._stop_polling()
