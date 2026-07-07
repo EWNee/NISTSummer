@@ -242,6 +242,189 @@ class OmegaGauge:
             self.cap.release()
 
 
+# ---------------------------------------------------------------------------
+# OMEGA calibration (interactive, click-to-set segment coordinates)
+# ---------------------------------------------------------------------------
+_OMEGA_DIGIT_NAMES = ["hundreds", "tens", "ones", "tenths", "hundredths"]
+_OMEGA_SEG_LABELS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n']
+
+
+def _open_omega_camera(camera_index: int) -> "cv2.VideoCapture":
+    cap = cv2.VideoCapture(camera_index)
+    if not cap.isOpened():
+        cap = cv2.VideoCapture(0)
+    return cap
+
+
+def run_omega_calibration(camera_index: int, coords_file: Path) -> bool:
+    """Interactive click-to-set calibration for a fresh segment_coords.json.
+
+    Opens its own camera window; click the center of each segment in the
+    order prompted (5 digits x 14 segments). Press 'q' to cancel.
+    Returns True if a full set of coordinates was captured and saved.
+    """
+    cap = _open_omega_camera(camera_index)
+    if not cap.isOpened():
+        print(f"[Omega] Calibration error: could not open camera {camera_index}.")
+        return False
+
+    num_segs = OmegaGauge.NUM_SEGS
+    new_coords = [[None] * num_segs for _ in range(len(_OMEGA_DIGIT_NAMES))]
+    total = len(_OMEGA_DIGIT_NAMES) * num_segs
+    state = {"d": 0, "s": 0, "done": False}
+
+    def on_click(event, x, y, flags, param):
+        if event != cv2.EVENT_LBUTTONDOWN or state["done"]:
+            return
+        d, s = state["d"], state["s"]
+        new_coords[d][s] = (x, y)
+        s += 1
+        if s >= num_segs:
+            s = 0
+            d += 1
+        if d >= len(_OMEGA_DIGIT_NAMES):
+            state["done"] = True
+        state["d"], state["s"] = d, s
+
+    win = "OMEGA Calibration"
+    cv2.namedWindow(win)
+    cv2.setMouseCallback(win, on_click)
+
+    try:
+        while not state["done"]:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame = cv2.flip(frame, -1)
+            overlay = frame.copy()
+
+            d, s = state["d"], state["s"]
+            done_count = d * num_segs + s
+            prompt = f"[{_OMEGA_DIGIT_NAMES[d]}] seg [{_OMEGA_SEG_LABELS[s]}] ({done_count}/{total})"
+            cv2.rectangle(overlay, (0, 0), (overlay.shape[1], 50), (0, 0, 0), -1)
+            cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, overlay)
+            cv2.putText(overlay, prompt, (10, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+
+            for di in range(len(_OMEGA_DIGIT_NAMES)):
+                for si in range(num_segs):
+                    pt = new_coords[di][si]
+                    if pt is not None:
+                        cv2.circle(overlay, pt, OmegaGauge.SAMPLE_RADIUS + 2, (0, 200, 0), -1)
+
+            cv2.imshow(win, overlay)
+            if cv2.waitKey(1) & 0xFF in (ord('q'), ord('Q')):
+                break
+    finally:
+        cv2.destroyWindow(win)
+        cap.release()
+
+    if not state["done"]:
+        return False
+
+    with open(coords_file, 'w') as f:
+        json.dump(new_coords, f, indent=2)
+    return True
+
+
+def run_omega_calibration_edit(camera_index: int, coords_file: Path) -> bool:
+    """Interactive edit of an existing segment_coords.json.
+
+    Click a point to select it, click again to place it. Arrow keys shift
+    every point by 1px (useful if the camera/display shifted uniformly).
+    Press 's' to save, 'q' to quit without saving.
+    Returns True if changes were saved.
+    """
+    if not coords_file.exists():
+        print(f"[Omega] Calibration edit error: no existing coords at {coords_file}.")
+        return False
+
+    with open(coords_file) as f:
+        data = json.load(f)
+    coords = [[tuple(pt) for pt in digit] for digit in data]
+
+    cap = _open_omega_camera(camera_index)
+    if not cap.isOpened():
+        print(f"[Omega] Calibration error: could not open camera {camera_index}.")
+        return False
+
+    selected = None
+    saved = False
+
+    # arrow key codes returned by waitKeyEx on Windows
+    _KEY_LEFT, _KEY_RIGHT, _KEY_UP, _KEY_DOWN = 2424832, 2555904, 2490368, 2621440
+
+    def shift_all(dx, dy):
+        for digit in coords:
+            for i, (px, py) in enumerate(digit):
+                digit[i] = (px + dx, py + dy)
+
+    def on_click(event, x, y, flags, param):
+        nonlocal selected
+        if event != cv2.EVENT_LBUTTONDOWN:
+            return
+        if selected is None:
+            best, best_dist = None, float('inf')
+            for di, digit in enumerate(coords):
+                for si, (px, py) in enumerate(digit):
+                    dist = ((x - px) ** 2 + (y - py) ** 2) ** 0.5
+                    if dist < best_dist:
+                        best_dist, best = dist, (di, si)
+            if best_dist < 20:
+                selected = best
+        else:
+            di, si = selected
+            coords[di][si] = (x, y)
+            selected = None
+
+    win = "OMEGA Calibration Edit"
+    cv2.namedWindow(win)
+    cv2.setMouseCallback(win, on_click)
+
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame = cv2.flip(frame, -1)
+            overlay = frame.copy()
+
+            for di, digit in enumerate(coords):
+                for si, (px, py) in enumerate(digit):
+                    if selected == (di, si):
+                        cv2.circle(overlay, (px, py), OmegaGauge.SAMPLE_RADIUS + 5, (0, 255, 255), 2)
+                    else:
+                        cv2.circle(overlay, (px, py), OmegaGauge.SAMPLE_RADIUS + 2, (0, 200, 0), -1)
+                    cv2.putText(overlay, _OMEGA_SEG_LABELS[si], (px + 4, py - 4),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.3, (0, 200, 0), 1)
+
+            hint = "click=select/place  arrows=shift all  s=save  q=quit"
+            cv2.putText(overlay, hint, (10, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (180, 180, 180), 1)
+
+            cv2.imshow(win, overlay)
+            key = cv2.waitKeyEx(1)
+            if key == _KEY_LEFT:
+                shift_all(-1, 0)
+            elif key == _KEY_RIGHT:
+                shift_all(1, 0)
+            elif key == _KEY_UP:
+                shift_all(0, -1)
+            elif key == _KEY_DOWN:
+                shift_all(0, 1)
+            elif key & 0xFF in (ord('q'), ord('Q')):
+                break
+            elif key & 0xFF in (ord('s'), ord('S')):
+                saved = True
+                break
+    finally:
+        cv2.destroyWindow(win)
+        cap.release()
+
+    if saved:
+        with open(coords_file, 'w') as f:
+            json.dump(coords, f, indent=2)
+    return saved
+
+
 # ==========================================
 # EXECUTION BLOCK
 # ==========================================

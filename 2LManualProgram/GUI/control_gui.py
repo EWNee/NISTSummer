@@ -13,6 +13,7 @@ receiving objects live there.
 """
 
 import datetime
+import queue
 import re
 import socket
 import sys
@@ -38,7 +39,13 @@ from PySide6.QtWidgets import (
 BASE_DIR = Path(__file__).resolve().parent.parent  # MichaelCode/
 sys.path.insert(0, str(BASE_DIR / "Pressure Sensors"))
 
-from baritronMensorClasses import BaratronGauge, MensorCPT6100Gauge, OmegaGauge  # noqa: E402
+from baritronMensorClasses import (  # noqa: E402
+    BaratronGauge,
+    MensorCPT6100Gauge,
+    OmegaGauge,
+    run_omega_calibration,
+    run_omega_calibration_edit,
+)
 
 # ---------------------------------------------------------------------------
 # Relay control (adapted from Modbus/modbus.py)
@@ -141,6 +148,14 @@ class RelayPanel(QGroupBox):
         self.buttons = {}
         self.relay_result.connect(self._on_result)
 
+        # Relay commands are sent one at a time from a single worker thread.
+        # The relay modules can't handle overlapping TCP connections; firing
+        # a new thread per click caused commands to race and arrive
+        # out of order (dropped clicks, stuck relays, stale on/off state).
+        self._cmd_queue = queue.Queue()
+        self._worker_thread = threading.Thread(target=self._worker_loop, daemon=True)
+        self._worker_thread.start()
+
         grid = QGridLayout(self)
 
         for i in range(NUM_RELAYS):
@@ -163,7 +178,7 @@ class RelayPanel(QGroupBox):
         btn = self.buttons[idx]
         btn.setEnabled(False)
         btn.setStyleSheet(BUSY_STYLE)
-        threading.Thread(target=self._send, args=(idx, action, desired_on), daemon=True).start()
+        self._cmd_queue.put((idx, action, desired_on))
 
     def energize(self, idx):
         self._set_relay(idx, True)
@@ -178,14 +193,16 @@ class RelayPanel(QGroupBox):
         for idx in range(NUM_RELAYS):
             self._set_relay(idx, False)
 
-    def _send(self, idx, action, desired_on):
-        ok = False
-        error = ""
-        try:
-            ok = control_relay(channel_in=idx, control_action=action)
-        except Exception as e:
-            error = str(e)
-        self.relay_result.emit(idx, action, desired_on, ok, error)
+    def _worker_loop(self):
+        while True:
+            idx, action, desired_on = self._cmd_queue.get()
+            ok = False
+            error = ""
+            try:
+                ok = control_relay(channel_in=idx, control_action=action)
+            except Exception as e:
+                error = str(e)
+            self.relay_result.emit(idx, action, desired_on, ok, error)
 
     @Slot(int, str, bool, bool, str)
     def _on_result(self, idx, action, desired_on, ok, error):
@@ -215,6 +232,7 @@ class SensorPanel(QGroupBox):
         self.unit_label = unit_label
         self.log_fn = log_fn
         self.stop_event = None
+        self.poll_thread = None
 
         self.value_ready.connect(self._show_reading)
         self.error_ready.connect(self._show_error)
@@ -277,7 +295,8 @@ class SensorPanel(QGroupBox):
     def _start_polling(self):
         stop_event = threading.Event()
         self.stop_event = stop_event
-        threading.Thread(target=self._poll_loop, args=(stop_event,), daemon=True).start()
+        self.poll_thread = threading.Thread(target=self._poll_loop, args=(stop_event,), daemon=True)
+        self.poll_thread.start()
 
     def _stop_polling(self):
         if self.stop_event is not None:
@@ -329,6 +348,86 @@ class SensorPanel(QGroupBox):
         self.reading_label.setStyleSheet("font-size: 20px; font-weight: bold; color: #c0392b;")
         self.status_label.setText(message)
         self.status_label.setStyleSheet("color: #c0392b;")
+
+
+class OmegaSensorPanel(SensorPanel):
+    """SensorPanel for the OMEGA gauge, with added calibration controls.
+
+    Calibration opens its own exclusive camera capture (via a popup OpenCV
+    window), so if the sensor is currently connected we disconnect it first
+    and join the poll thread to make sure the camera is actually released
+    before grabbing it again for calibration.
+    """
+
+    calibration_done = Signal(bool, bool)  # ok, was_connected
+
+    def __init__(self, log_fn, parent=None):
+        super().__init__(
+            "OMEGA", [("Camera Index", 1)], create_omega, read_omega, "Torr", log_fn, parent
+        )
+        self._calibrating = False
+        self.calibration_done.connect(self._on_calibration_done)
+
+        cal_row = QHBoxLayout()
+        self.calibrate_btn = QPushButton("Calibrate...")
+        self.calibrate_btn.clicked.connect(lambda: self._run_calibration(edit=False))
+        cal_row.addWidget(self.calibrate_btn)
+
+        self.calibrate_edit_btn = QPushButton("Edit Calibration...")
+        self.calibrate_edit_btn.clicked.connect(lambda: self._run_calibration(edit=True))
+        cal_row.addWidget(self.calibrate_edit_btn)
+
+        self.layout().addLayout(cal_row)
+
+    def _run_calibration(self, edit):
+        if self._calibrating:
+            return
+        try:
+            camera_index = int(self.field_edits["Camera Index"].text())
+        except ValueError:
+            self.log_fn("Omega calibration error: invalid Camera Index.")
+            return
+
+        was_connected = self.checkbox.isChecked()
+        if was_connected:
+            self.checkbox.setChecked(False)  # stops polling, releases the camera
+            if self.poll_thread is not None:
+                self.poll_thread.join(timeout=3.0)
+
+        self._calibrating = True
+        self.calibrate_btn.setEnabled(False)
+        self.calibrate_edit_btn.setEnabled(False)
+        self.checkbox.setEnabled(False)
+
+        action_name = "Edit calibration" if edit else "Calibration"
+        self.log_fn(
+            f"{action_name} starting on camera {camera_index}. Follow the prompts in the popup window."
+        )
+        threading.Thread(
+            target=self._calibration_worker, args=(camera_index, edit, was_connected), daemon=True
+        ).start()
+
+    def _calibration_worker(self, camera_index, edit, was_connected):
+        action_name = "Edit calibration" if edit else "Calibration"
+        try:
+            if edit:
+                ok = run_omega_calibration_edit(camera_index, OmegaGauge.DEFAULT_COORDS_FILE)
+            else:
+                ok = run_omega_calibration(camera_index, OmegaGauge.DEFAULT_COORDS_FILE)
+        except Exception as e:
+            self.log_fn(f"{action_name} failed: {e}")
+            ok = False
+        self.calibration_done.emit(ok, was_connected)
+
+    @Slot(bool, bool)
+    def _on_calibration_done(self, ok, was_connected):
+        self._calibrating = False
+        self.calibrate_btn.setEnabled(True)
+        self.calibrate_edit_btn.setEnabled(True)
+        self.checkbox.setEnabled(True)
+        self.log_fn("Omega calibration saved." if ok else "Omega calibration cancelled or failed.")
+        if was_connected:
+            self.checkbox.setChecked(True)  # reconnect; reloads the (possibly new) coords file
 
 
 # ---------------------------------------------------------------------------
@@ -393,9 +492,7 @@ class MainWindow(QMainWindow):
                 "Mensor CPT6100", [("COM Port", "COM1"), ("Address", "*"), ("Unit", "kpa")],
                 create_mensor, read_mensor, "Torr", self.log,
             ),
-            SensorPanel(
-                "OMEGA", [("Camera Index", 1)], create_omega, read_omega, "Torr", self.log
-            ),
+            OmegaSensorPanel(self.log),
         ]
         for panel in self.sensor_panels:
             sensors_layout.addWidget(panel)
