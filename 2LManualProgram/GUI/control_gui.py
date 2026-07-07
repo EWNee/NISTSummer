@@ -13,6 +13,7 @@ receiving objects live there.
 """
 
 import datetime
+import re
 import socket
 import sys
 import threading
@@ -49,6 +50,12 @@ MOD_ID = 1
 
 NUM_RELAYS = 32
 POLL_INTERVAL_SEC = 2.0
+
+# The relay controller requires the watchdog relay to be toggled at least
+# once a minute, or it locks out all relay commands. Relay 32 is wired as
+# the watchdog (see RELAY_LABELS below).
+WATCHDOG_RELAY_NUM = 32
+WATCHDOG_INTERVAL_SEC = 45.0
 
 
 def _fc05(unit_id, coil_addr, val_h, val_l):
@@ -96,6 +103,30 @@ ON_STYLE = "background-color: #2ecc71;"
 OFF_STYLE = "background-color: #d9d9d9;"
 BUSY_STYLE = "background-color: #f1c40f;"
 
+# Relay number (1-32) -> descriptive label, for relays with a known function.
+RELAY_LABELS = {
+    1: "V1 (CO2 or R1)",
+    2: "V2 (CH4 or R2)",
+    3: "V3 (R3)",
+    4: "V4 (Air)",
+    5: "V5 (O2)",
+    6: "V6 (N2)",
+    7: "MVV",
+    8: "N2IV",
+    9: "MPIV",
+    10: "GIV",
+    11: "SPTV",
+    12: "PVV",
+    13: "LIPV",
+    14: "MP31",
+    15: "MP32",
+    16: "VRV",
+    29: "HV PSU",
+    30: "VP",
+    31: "MP",
+    32: "Watchdog",
+}
+
 
 class RelayPanel(QGroupBox):
     """32 buttons that actuate relays and light up while ON."""
@@ -109,30 +140,42 @@ class RelayPanel(QGroupBox):
         self.buttons = {}
         self.relay_result.connect(self._on_result)
 
-        outer = QVBoxLayout(self)
-        module_boxes = [QGroupBox("Module 1 (Relays 1-16)"), QGroupBox("Module 2 (Relays 17-32)")]
-        module_grids = [QGridLayout(module_boxes[0]), QGridLayout(module_boxes[1])]
-        for box in module_boxes:
-            outer.addWidget(box)
+        grid = QGridLayout(self)
 
         for i in range(NUM_RELAYS):
-            grid = module_grids[0] if i < 16 else module_grids[1]
-            local_index = i if i < 16 else i - 16
-            r, c = divmod(local_index, 8)
-            btn = QPushButton(str(i + 1))
-            btn.setFixedSize(48, 40)
+            relay_num = i + 1
+            r, c = divmod(i, 8)
+            label = RELAY_LABELS.get(relay_num)
+            text = f"{relay_num}\n{label}" if label else str(relay_num)
+            btn = QPushButton(text)
+            btn.setFixedSize(70, 44)
             btn.setStyleSheet(OFF_STYLE)
             btn.clicked.connect(lambda checked=False, idx=i: self._toggle(idx))
             grid.addWidget(btn, r, c)
             self.buttons[i] = btn
 
     def _toggle(self, idx):
-        desired_on = not self.state[idx]
+        self._set_relay(idx, not self.state[idx])
+
+    def _set_relay(self, idx, desired_on):
         action = "ON" if desired_on else "OFF"
         btn = self.buttons[idx]
         btn.setEnabled(False)
         btn.setStyleSheet(BUSY_STYLE)
         threading.Thread(target=self._send, args=(idx, action, desired_on), daemon=True).start()
+
+    def energize(self, idx):
+        self._set_relay(idx, True)
+
+    def deenergize(self, idx):
+        self._set_relay(idx, False)
+
+    def toggle(self, idx):
+        self._toggle(idx)
+
+    def deenergize_all(self):
+        for idx in range(NUM_RELAYS):
+            self._set_relay(idx, False)
 
     def _send(self, idx, action, desired_on):
         ok = False
@@ -363,20 +406,107 @@ class MainWindow(QMainWindow):
         self.log_text.setReadOnly(True)
         self.log_text.setFixedHeight(140)
         log_layout.addWidget(self.log_text)
+
+        instructions = QLabel(
+            "Commands: e<N> energize, d<N> de-energize, t<N> toggle, clr = de-energize all "
+            "(N = 1-32, e.g. e1, d12, t32). Type 'help' for this message again."
+        )
+        instructions.setStyleSheet("color: gray;")
+        log_layout.addWidget(instructions)
+
+        self.command_input = QLineEdit()
+        self.command_input.setPlaceholderText("Type a command and press Enter (e.g. e1, d1, t1, clr)")
+        self.command_input.returnPressed.connect(self._handle_command)
+        log_layout.addWidget(self.command_input)
+
         root_layout.addWidget(log_group)
+
+        self.log(
+            "Command log ready. Commands: e<N> energize, d<N> de-energize, t<N> toggle, "
+            "clr = de-energize all (e.g. e1, d12, t32)."
+        )
+
+        self._watchdog_stop = threading.Event()
+        self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+        self._watchdog_thread.start()
+        self.log(
+            f"Watchdog started: toggling relay {WATCHDOG_RELAY_NUM} every "
+            f"{WATCHDOG_INTERVAL_SEC:g}s."
+        )
+
+    def _watchdog_loop(self):
+        idx = WATCHDOG_RELAY_NUM - 1
+        while not self._watchdog_stop.is_set():
+            self.relay_panel.toggle(idx)
+            self._watchdog_stop.wait(WATCHDOG_INTERVAL_SEC)
 
     def log(self, message):
         timestamp = datetime.datetime.now().strftime("%H:%M:%S")
         self.log_signal.emit(f"[{timestamp}] {message}")
+
+    def _handle_command(self):
+        text = self.command_input.text().strip()
+        self.command_input.clear()
+        if not text:
+            return
+        self.log(f"> {text}")
+        self._process_command(text)
+
+    def _process_command(self, text):
+        cmd = text.strip().lower()
+
+        if cmd in ("help", "?"):
+            self.log(
+                "Commands: e<N> energize, d<N> de-energize, t<N> toggle, "
+                "clr = de-energize all (N = 1-32, e.g. e1, d12, t32)."
+            )
+            return
+
+        if cmd == "clr":
+            self.relay_panel.deenergize_all()
+            self.log("De-energizing all relays")
+            return
+
+        match = re.fullmatch(r"([edt])(\d{1,2})", cmd)
+        if not match:
+            self.log(f"Unrecognized command: {text!r} (type 'help' for instructions)")
+            return
+
+        action_letter, num_str = match.groups()
+        relay_num = int(num_str)
+        if not (1 <= relay_num <= NUM_RELAYS):
+            self.log(f"Relay number out of range (1-{NUM_RELAYS}): {relay_num}")
+            return
+
+        idx = relay_num - 1
+        if action_letter == "e":
+            self.relay_panel.energize(idx)
+        elif action_letter == "d":
+            self.relay_panel.deenergize(idx)
+        elif action_letter == "t":
+            self.relay_panel.toggle(idx)
 
     @Slot(str)
     def _append_log(self, line):
         self.log_text.appendPlainText(line)
 
     def closeEvent(self, event):
+        self._watchdog_stop.set()
         for panel in self.sensor_panels:
             panel._stop_polling()
+        self._deenergize_all_relays_sync()
         event.accept()
+
+    def _deenergize_all_relays_sync(self):
+        """Blocking de-energize of every relay, run synchronously so the
+        commands are guaranteed to be sent before the process exits (daemon
+        threads are killed outright on interpreter shutdown)."""
+        self.log("Shutting down: de-energizing all relays...")
+        for idx in range(NUM_RELAYS):
+            try:
+                control_relay(channel_in=idx, control_action="OFF")
+            except Exception as e:
+                self.log(f"Relay {idx + 1} -> OFF FAILED on shutdown: {e}")
 
 
 if __name__ == "__main__":
