@@ -61,6 +61,18 @@ POLL_INTERVAL_SEC = 2.0
 # The relay controller requires the watchdog relay to be toggled at least
 # once a minute, or it locks out all relay commands. Relay 32 is wired as
 # the watchdog (see RELAY_LABELS below).
+#
+# Disabled for now: commands were observed lagging several entries behind
+# (executing what was clicked/typed a few commands ago, eventually catching
+# up) even in the original standalone Modbus/modbus.py script with no GUI,
+# watchdog pulsing, or startup burst running at all. That points to a
+# backlog on the relay controller itself, not a client-side bug - and the
+# watchdog pulse (continuous, every 45s) plus the startup burst (320
+# commands at launch) are extra load we added on top of whatever the
+# controller can keep up with. Flip these back on once that's ruled out.
+ENABLE_WATCHDOG = False
+ENABLE_STARTUP_WAKEUP = False
+
 WATCHDOG_RELAY_NUM = 32
 WATCHDOG_ON_SEC = 0.25
 WATCHDOG_OFF_SEC = 44.75
@@ -498,7 +510,8 @@ class MainWindow(QMainWindow):
         root_layout.addLayout(top_layout, stretch=1)
 
         self.relay_panel = RelayPanel(self.log)
-        self.relay_panel.set_enabled_all(False)
+        if ENABLE_STARTUP_WAKEUP:
+            self.relay_panel.set_enabled_all(False)
         top_layout.addWidget(self.relay_panel)
 
         sensors_group = QGroupBox("Pressure Sensors")
@@ -534,7 +547,8 @@ class MainWindow(QMainWindow):
         self.command_input = QLineEdit()
         self.command_input.setPlaceholderText("Type a command and press Enter (e.g. e1, d1, t1, clr)")
         self.command_input.returnPressed.connect(self._handle_command)
-        self.command_input.setEnabled(False)
+        if ENABLE_STARTUP_WAKEUP:
+            self.command_input.setEnabled(False)
         log_layout.addWidget(self.command_input)
 
         root_layout.addWidget(log_group)
@@ -544,14 +558,20 @@ class MainWindow(QMainWindow):
             "clr = de-energize all (e.g. e1, d12, t32)."
         )
 
-        self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
-        self._watchdog_thread.start()
-        self.log(
-            f"Watchdog started: pulsing relay {WATCHDOG_RELAY_NUM} on for "
-            f"{WATCHDOG_ON_SEC:g}s every {WATCHDOG_ON_SEC + WATCHDOG_OFF_SEC:g}s."
-        )
+        if ENABLE_WATCHDOG:
+            self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+            self._watchdog_thread.start()
+            self.log(
+                f"Watchdog started: pulsing relay {WATCHDOG_RELAY_NUM} on for "
+                f"{WATCHDOG_ON_SEC:g}s every {WATCHDOG_ON_SEC + WATCHDOG_OFF_SEC:g}s."
+            )
+        else:
+            self.log("Watchdog disabled (ENABLE_WATCHDOG = False).")
 
-        threading.Thread(target=self._startup_sequence, daemon=True).start()
+        if ENABLE_STARTUP_WAKEUP:
+            threading.Thread(target=self._startup_sequence, daemon=True).start()
+        else:
+            self.log("Startup wake-up disabled (ENABLE_STARTUP_WAKEUP = False).")
 
     def _startup_sequence(self):
         """Cycles all relays OFF several times to wake up the relay
