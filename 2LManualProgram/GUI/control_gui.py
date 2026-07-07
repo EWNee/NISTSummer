@@ -55,7 +55,8 @@ POLL_INTERVAL_SEC = 2.0
 # once a minute, or it locks out all relay commands. Relay 32 is wired as
 # the watchdog (see RELAY_LABELS below).
 WATCHDOG_RELAY_NUM = 32
-WATCHDOG_INTERVAL_SEC = 45.0
+WATCHDOG_ON_SEC = 0.25
+WATCHDOG_OFF_SEC = 44.75
 
 
 def _fc05(unit_id, coil_addr, val_h, val_l):
@@ -430,15 +431,18 @@ class MainWindow(QMainWindow):
         self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
         self._watchdog_thread.start()
         self.log(
-            f"Watchdog started: toggling relay {WATCHDOG_RELAY_NUM} every "
-            f"{WATCHDOG_INTERVAL_SEC:g}s."
+            f"Watchdog started: pulsing relay {WATCHDOG_RELAY_NUM} on for "
+            f"{WATCHDOG_ON_SEC:g}s every {WATCHDOG_ON_SEC + WATCHDOG_OFF_SEC:g}s."
         )
 
     def _watchdog_loop(self):
         idx = WATCHDOG_RELAY_NUM - 1
         while not self._watchdog_stop.is_set():
-            self.relay_panel.toggle(idx)
-            self._watchdog_stop.wait(WATCHDOG_INTERVAL_SEC)
+            self.relay_panel.energize(idx)
+            if self._watchdog_stop.wait(WATCHDOG_ON_SEC):
+                break
+            self.relay_panel.deenergize(idx)
+            self._watchdog_stop.wait(WATCHDOG_OFF_SEC)
 
     def log(self, message):
         timestamp = datetime.datetime.now().strftime("%H:%M:%S")
