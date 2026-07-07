@@ -17,7 +17,6 @@ import re
 import socket
 import sys
 import threading
-import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -61,26 +60,9 @@ POLL_INTERVAL_SEC = 2.0
 # The relay controller requires the watchdog relay to be toggled at least
 # once a minute, or it locks out all relay commands. Relay 32 is wired as
 # the watchdog (see RELAY_LABELS below).
-#
-# Disabled for now: commands were observed lagging several entries behind
-# (executing what was clicked/typed a few commands ago, eventually catching
-# up) even in the original standalone Modbus/modbus.py script with no GUI,
-# watchdog pulsing, or startup burst running at all. That points to a
-# backlog on the relay controller itself, not a client-side bug - and the
-# watchdog pulse (continuous, every 45s) plus the startup burst (320
-# commands at launch) are extra load we added on top of whatever the
-# controller can keep up with. Flip these back on once that's ruled out.
-ENABLE_WATCHDOG = False
-ENABLE_STARTUP_WAKEUP = False
-
 WATCHDOG_RELAY_NUM = 32
 WATCHDOG_ON_SEC = 0.25
 WATCHDOG_OFF_SEC = 44.75
-
-# On startup, cycle all relays OFF several times to "wake up" the relay
-# controller before normal operation begins.
-STARTUP_WAKEUP_REPEATS = 10
-STARTUP_WAKEUP_DELAY_SEC = 0.1
 
 
 def _fc05(unit_id, coil_addr, val_h, val_l):
@@ -96,7 +78,7 @@ def _fc05(unit_id, coil_addr, val_h, val_l):
 # was ever in flight at a time. The relay modules can't handle overlapping
 # connections cleanly (dropped/misordered responses), so this lock restores that
 # same "one relay transaction in flight at a time" guarantee across all callers
-# (button clicks, typed commands, the watchdog pulse, and the startup wake-up).
+# (button clicks, typed commands, and the watchdog pulse).
 _relay_lock = threading.Lock()
 
 # One persistent TCP connection per module IP, reused for every command instead
@@ -264,10 +246,6 @@ class RelayPanel(QGroupBox):
         for idx in range(NUM_RELAYS):
             self._set_relay(idx, False)
 
-    def set_enabled_all(self, enabled):
-        for btn in self.buttons.values():
-            btn.setEnabled(enabled)
-
     def _send(self, idx, action, desired_on):
         ok = False
         error = ""
@@ -297,13 +275,16 @@ class SensorPanel(QGroupBox):
     value_ready = Signal(float)
     error_ready = Signal(str)
 
-    def __init__(self, name, config_fields, create_fn, read_fn, unit_label, log_fn, parent=None):
+    def __init__(
+        self, name, config_fields, create_fn, read_fn, unit_label, log_fn, parent=None, decimals=3
+    ):
         super().__init__(name, parent)
         self.gauge_name = name
         self.create_fn = create_fn
         self.read_fn = read_fn
         self.unit_label = unit_label
         self.log_fn = log_fn
+        self.decimals = decimals
         self.stop_event = None
         self.poll_thread = None
 
@@ -408,7 +389,7 @@ class SensorPanel(QGroupBox):
     def _show_reading(self, value):
         if not self.checkbox.isChecked():
             return
-        self.reading_label.setText(f"{value:.3f} {self.unit_label}")
+        self.reading_label.setText(f"{value:.{self.decimals}f} {self.unit_label}")
         self.reading_label.setStyleSheet("font-size: 20px; font-weight: bold; color: black;")
         self.status_label.setText("OK")
         self.status_label.setStyleSheet("color: #27ae60;")
@@ -537,7 +518,6 @@ class OmegaSensorPanel(SensorPanel):
 # ---------------------------------------------------------------------------
 class MainWindow(QMainWindow):
     log_signal = Signal(str)
-    startup_wakeup_done = Signal()
 
     def __init__(self):
         super().__init__()
@@ -545,14 +525,11 @@ class MainWindow(QMainWindow):
         self.resize(1150, 760)
 
         self.log_signal.connect(self._append_log)
-        self.startup_wakeup_done.connect(self._on_startup_wakeup_done)
 
         # Created up front so closeEvent can always signal shutdown safely,
         # even if it fires before the watchdog thread has actually started.
         self._closing = False
-        self._startup_stop = threading.Event()
         self._watchdog_stop = threading.Event()
-        self._watchdog_thread = None
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -562,15 +539,14 @@ class MainWindow(QMainWindow):
         root_layout.addLayout(top_layout, stretch=1)
 
         self.relay_panel = RelayPanel(self.log)
-        if ENABLE_STARTUP_WAKEUP:
-            self.relay_panel.set_enabled_all(False)
         top_layout.addWidget(self.relay_panel)
 
         sensors_group = QGroupBox("Pressure Sensors")
         sensors_layout = QVBoxLayout(sensors_group)
         self.sensor_panels = [
             SensorPanel(
-                "Baritron", [("Port Index", 3)], create_baritron, read_baritron, "Torr", self.log
+                "Baritron", [("Port Index", 3)], create_baritron, read_baritron, "Torr", self.log,
+                decimals=1,  # the Baratron only reports one decimal place
             ),
             SensorPanel(
                 "Mensor CPT6100", [("COM Port", "COM1"), ("Address", "*"), ("Unit", "kpa")],
@@ -599,8 +575,6 @@ class MainWindow(QMainWindow):
         self.command_input = QLineEdit()
         self.command_input.setPlaceholderText("Type a command and press Enter (e.g. e1, d1, t1, clr)")
         self.command_input.returnPressed.connect(self._handle_command)
-        if ENABLE_STARTUP_WAKEUP:
-            self.command_input.setEnabled(False)
         log_layout.addWidget(self.command_input)
 
         root_layout.addWidget(log_group)
@@ -610,48 +584,12 @@ class MainWindow(QMainWindow):
             "clr = de-energize all (e.g. e1, d12, t32)."
         )
 
-        if ENABLE_WATCHDOG:
-            self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
-            self._watchdog_thread.start()
-            self.log(
-                f"Watchdog started: pulsing relay {WATCHDOG_RELAY_NUM} on for "
-                f"{WATCHDOG_ON_SEC:g}s every {WATCHDOG_ON_SEC + WATCHDOG_OFF_SEC:g}s."
-            )
-        else:
-            self.log("Watchdog disabled (ENABLE_WATCHDOG = False).")
-
-        if ENABLE_STARTUP_WAKEUP:
-            threading.Thread(target=self._startup_sequence, daemon=True).start()
-        else:
-            self.log("Startup wake-up disabled (ENABLE_STARTUP_WAKEUP = False).")
-
-    def _startup_sequence(self):
-        """Cycles all relays OFF several times to wake up the relay
-        controller before normal operation begins. The watchdog is already
-        pulsing by the time this runs; relay controls/commands stay disabled
-        until this completes so manual clicks don't contend with it."""
+        self._watchdog_thread = threading.Thread(target=self._watchdog_loop, daemon=True)
+        self._watchdog_thread.start()
         self.log(
-            f"Startup: waking up relay controller (all relays OFF x"
-            f"{STARTUP_WAKEUP_REPEATS}, {STARTUP_WAKEUP_DELAY_SEC:g}s apart)..."
+            f"Watchdog started: pulsing relay {WATCHDOG_RELAY_NUM} on for "
+            f"{WATCHDOG_ON_SEC:g}s every {WATCHDOG_ON_SEC + WATCHDOG_OFF_SEC:g}s."
         )
-        for rep in range(STARTUP_WAKEUP_REPEATS):
-            if self._startup_stop.is_set():
-                return
-            for idx in range(NUM_RELAYS):
-                try:
-                    control_relay(channel_in=idx, control_action="OFF")
-                except Exception as e:
-                    self.log(f"Startup wake-up: relay {idx + 1} OFF failed: {e}")
-            time.sleep(STARTUP_WAKEUP_DELAY_SEC)
-        self.log("Startup wake-up complete.")
-        self.startup_wakeup_done.emit()
-
-    @Slot()
-    def _on_startup_wakeup_done(self):
-        if self._closing:
-            return
-        self.relay_panel.set_enabled_all(True)
-        self.command_input.setEnabled(True)
 
     def _watchdog_loop(self):
         idx = WATCHDOG_RELAY_NUM - 1
@@ -714,7 +652,6 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._closing = True
-        self._startup_stop.set()
         self._watchdog_stop.set()
         for panel in self.sensor_panels:
             panel._stop_polling()
