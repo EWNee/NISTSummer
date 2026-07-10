@@ -173,19 +173,28 @@ class OmegaGauge:
         """
         self.camera_index = camera_index
         self.coords_file = Path(coords_file) if coords_file else self.DEFAULT_COORDS_FILE
-        self.segment_coords = self._load_coords()
+        self.segment_coords, self.sign_coord = self._load_coords()
 
         self.cap = cv2.VideoCapture(self.camera_index)
         if not self.cap.isOpened():
             self.cap = cv2.VideoCapture(0)
 
-    def _load_coords(self) -> list:
+    def _load_coords(self):
         if not self.coords_file.exists():
             print(f"[Omega] Error: calibration file not found at {self.coords_file}.")
-            return []
+            return [], None
         with open(self.coords_file) as f:
             data = json.load(f)
-        return [[tuple(pt) for pt in digit] for digit in data]
+
+        if isinstance(data, dict):
+            digits = [[tuple(pt) for pt in digit] for digit in data.get("digits", [])]
+            sign_pt = data.get("sign")
+            sign_coord = tuple(sign_pt) if sign_pt else None
+            return digits, sign_coord
+
+        # legacy format: bare list of digits, no negative-sign point calibrated yet
+        digits = [[tuple(pt) for pt in digit] for digit in data]
+        return digits, None
 
     def _sample_segment(self, gray: np.ndarray, x: int, y: int) -> float:
         h, w = gray.shape
@@ -196,13 +205,22 @@ class OmegaGauge:
     def _read_digit(self, gray: np.ndarray, digit_coords: list) -> int:
         brightnesses = [self._sample_segment(gray, x, y) for x, y in digit_coords]
         peak = max(brightnesses)
+        if peak < self.MIN_ON_BRIGHTNESS:
+            # all segments dark -> blank digit (e.g. leading-zero blanking), treat as 0
+            return 0
         cutoff = peak * self.REL_THRESHOLD
         seg_val = 0
-        if peak >= self.MIN_ON_BRIGHTNESS:
-            for bit_pos, b in enumerate(brightnesses):
-                if b >= cutoff:
-                    seg_val |= (1 << (self.NUM_SEGS - 1 - bit_pos))
+        for bit_pos, b in enumerate(brightnesses):
+            if b >= cutoff:
+                seg_val |= (1 << (self.NUM_SEGS - 1 - bit_pos))
         return self.DIGIT_MAP.get(seg_val, -1)
+
+    def _read_sign(self, gray: np.ndarray) -> bool:
+        """Returns True if the negative-sign segment (left of the display) is lit."""
+        if self.sign_coord is None:
+            return False
+        x, y = self.sign_coord
+        return self._sample_segment(gray, x, y) >= self.MIN_ON_BRIGHTNESS
 
     def read_pressure(self):
         """Grabs a frame from the camera and decodes the OMEGA display into a Torr reading."""
@@ -230,11 +248,16 @@ class OmegaGauge:
             print("[Omega] Warning: could not decode one or more digits.")
             return None
 
-        return (digits[0] * 100
-                + digits[1] * 10
-                + digits[2]
-                + digits[3] * 0.1
-                + digits[4] * 0.01)
+        value = (digits[0] * 100
+                 + digits[1] * 10
+                 + digits[2]
+                 + digits[3] * 0.1
+                 + digits[4] * 0.01)
+
+        if self._read_sign(gray):
+            value = -value
+
+        return value
 
     def release(self):
         """Releases the underlying camera capture."""
@@ -247,6 +270,7 @@ class OmegaGauge:
 # ---------------------------------------------------------------------------
 _OMEGA_DIGIT_NAMES = ["hundreds", "tens", "ones", "tenths", "hundredths"]
 _OMEGA_SEG_LABELS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n']
+_OMEGA_SIGN_LABEL = "sign"
 
 
 def _open_omega_camera(camera_index: int) -> "cv2.VideoCapture":
@@ -260,7 +284,8 @@ def run_omega_calibration(camera_index: int, coords_file: Path) -> bool:
     """Interactive click-to-set calibration for a fresh segment_coords.json.
 
     Opens its own camera window; click the center of each segment in the
-    order prompted (5 digits x 14 segments). Press 'q' to cancel.
+    order prompted (5 digits x 14 segments, then the negative-sign segment
+    to the left of the display). Press 'q' to cancel.
     Returns True if a full set of coordinates was captured and saved.
     """
     cap = _open_omega_camera(camera_index)
@@ -269,8 +294,10 @@ def run_omega_calibration(camera_index: int, coords_file: Path) -> bool:
         return False
 
     num_segs = OmegaGauge.NUM_SEGS
-    new_coords = [[None] * num_segs for _ in range(len(_OMEGA_DIGIT_NAMES))]
-    total = len(_OMEGA_DIGIT_NAMES) * num_segs
+    item_names = _OMEGA_DIGIT_NAMES + [_OMEGA_SIGN_LABEL]
+    segs_per_item = [num_segs] * len(_OMEGA_DIGIT_NAMES) + [1]
+    new_coords = [[None] * n for n in segs_per_item]
+    total = sum(segs_per_item)
     state = {"d": 0, "s": 0, "done": False}
 
     def on_click(event, x, y, flags, param):
@@ -279,10 +306,10 @@ def run_omega_calibration(camera_index: int, coords_file: Path) -> bool:
         d, s = state["d"], state["s"]
         new_coords[d][s] = (x, y)
         s += 1
-        if s >= num_segs:
+        if s >= segs_per_item[d]:
             s = 0
             d += 1
-        if d >= len(_OMEGA_DIGIT_NAMES):
+        if d >= len(item_names):
             state["done"] = True
         state["d"], state["s"] = d, s
 
@@ -299,14 +326,15 @@ def run_omega_calibration(camera_index: int, coords_file: Path) -> bool:
             overlay = frame.copy()
 
             d, s = state["d"], state["s"]
-            done_count = d * num_segs + s
-            prompt = f"[{_OMEGA_DIGIT_NAMES[d]}] seg [{_OMEGA_SEG_LABELS[s]}] ({done_count}/{total})"
+            done_count = sum(segs_per_item[:d]) + s
+            seg_label = _OMEGA_SIGN_LABEL if item_names[d] == _OMEGA_SIGN_LABEL else _OMEGA_SEG_LABELS[s]
+            prompt = f"[{item_names[d]}] seg [{seg_label}] ({done_count}/{total})"
             cv2.rectangle(overlay, (0, 0), (overlay.shape[1], 50), (0, 0, 0), -1)
             cv2.addWeighted(overlay, 0.6, frame, 0.4, 0, overlay)
             cv2.putText(overlay, prompt, (10, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
-            for di in range(len(_OMEGA_DIGIT_NAMES)):
-                for si in range(num_segs):
+            for di in range(len(item_names)):
+                for si in range(segs_per_item[di]):
                     pt = new_coords[di][si]
                     if pt is not None:
                         cv2.circle(overlay, pt, OmegaGauge.SAMPLE_RADIUS + 2, (0, 200, 0), -1)
@@ -321,8 +349,10 @@ def run_omega_calibration(camera_index: int, coords_file: Path) -> bool:
     if not state["done"]:
         return False
 
+    digits_out = new_coords[:len(_OMEGA_DIGIT_NAMES)]
+    sign_out = new_coords[len(_OMEGA_DIGIT_NAMES)][0]
     with open(coords_file, 'w') as f:
-        json.dump(new_coords, f, indent=2)
+        json.dump({"digits": digits_out, "sign": sign_out}, f, indent=2)
     return True
 
 
@@ -340,7 +370,23 @@ def run_omega_calibration_edit(camera_index: int, coords_file: Path) -> bool:
 
     with open(coords_file) as f:
         data = json.load(f)
-    coords = [[tuple(pt) for pt in digit] for digit in data]
+
+    if isinstance(data, dict):
+        digits = [[tuple(pt) for pt in digit] for digit in data.get("digits", [])]
+        sign_pt = data.get("sign")
+        sign = tuple(sign_pt) if sign_pt else None
+    else:
+        # legacy format: bare list of digits, no negative-sign point calibrated yet
+        digits = [[tuple(pt) for pt in digit] for digit in data]
+        sign = None
+
+    if sign is None and digits:
+        # seed a starting point for the negative-sign segment, left of the first digit
+        fx, fy = digits[0][0]
+        sign = (max(0, fx - 60), fy)
+
+    coords = digits + [[sign]]
+    sign_index = len(digits)
 
     cap = _open_omega_camera(camera_index)
     if not cap.isOpened():
@@ -394,7 +440,8 @@ def run_omega_calibration_edit(camera_index: int, coords_file: Path) -> bool:
                         cv2.circle(overlay, (px, py), OmegaGauge.SAMPLE_RADIUS + 5, (0, 255, 255), 2)
                     else:
                         cv2.circle(overlay, (px, py), OmegaGauge.SAMPLE_RADIUS + 2, (0, 200, 0), -1)
-                    cv2.putText(overlay, _OMEGA_SEG_LABELS[si], (px + 4, py - 4),
+                    label = _OMEGA_SIGN_LABEL if di == sign_index else _OMEGA_SEG_LABELS[si]
+                    cv2.putText(overlay, label, (px + 4, py - 4),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.3, (0, 200, 0), 1)
 
             hint = "click=select/place  arrows=shift all  s=save  q=quit"
@@ -420,8 +467,10 @@ def run_omega_calibration_edit(camera_index: int, coords_file: Path) -> bool:
         cap.release()
 
     if saved:
+        digits_out = coords[:sign_index]
+        sign_out = coords[sign_index][0]
         with open(coords_file, 'w') as f:
-            json.dump(coords, f, indent=2)
+            json.dump({"digits": digits_out, "sign": sign_out}, f, indent=2)
     return saved
 
 
