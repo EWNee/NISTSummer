@@ -17,6 +17,7 @@ import re
 import socket
 import sys
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, Slot
@@ -287,6 +288,8 @@ class SensorPanel(QGroupBox):
         self.decimals = decimals
         self.stop_event = None
         self.poll_thread = None
+        self._last_value = None
+        self._last_time = None
 
         self.value_ready.connect(self._show_reading)
         self.error_ready.connect(self._show_error)
@@ -308,10 +311,19 @@ class SensorPanel(QGroupBox):
             self.field_edits[field_name] = edit
         layout.addLayout(form)
 
+        readings_row = QHBoxLayout()
+
         self.reading_label = QLabel(f"-- {unit_label}")
         self.reading_label.setStyleSheet("font-size: 20px; font-weight: bold; color: gray;")
         self.reading_label.setAlignment(Qt.AlignCenter)
-        layout.addWidget(self.reading_label)
+        readings_row.addWidget(self.reading_label)
+
+        self.rate_label = QLabel(f"-- {unit_label}/s")
+        self.rate_label.setStyleSheet("font-size: 14px; color: gray;")
+        self.rate_label.setAlignment(Qt.AlignCenter)
+        readings_row.addWidget(self.rate_label)
+
+        layout.addLayout(readings_row)
 
         self.status_label = QLabel("Not connected")
         self.status_label.setStyleSheet("color: gray;")
@@ -328,6 +340,8 @@ class SensorPanel(QGroupBox):
             edit.setEnabled(True)
         self.reading_label.setStyleSheet("font-size: 20px; font-weight: bold; color: gray;")
         self.reading_label.setText(f"-- {self.unit_label}")
+        self.rate_label.setStyleSheet("font-size: 14px; color: gray;")
+        self.rate_label.setText(f"-- {self.unit_label}/s")
         self.status_label.setText("Not connected")
         self.status_label.setStyleSheet("color: gray;")
 
@@ -347,6 +361,8 @@ class SensorPanel(QGroupBox):
             self._set_disconnected_visual()
 
     def _start_polling(self):
+        self._last_value = None
+        self._last_time = None
         stop_event = threading.Event()
         self.stop_event = stop_event
         self.poll_thread = threading.Thread(target=self._poll_loop, args=(stop_event,), daemon=True)
@@ -389,6 +405,17 @@ class SensorPanel(QGroupBox):
     def _show_reading(self, value):
         if not self.checkbox.isChecked():
             return
+
+        now = time.monotonic()
+        if self._last_value is not None:
+            dt = now - self._last_time
+            if dt > 0:
+                rate = (value - self._last_value) / dt
+                self.rate_label.setText(f"{rate:+.{self.decimals}f} {self.unit_label}/s")
+                self.rate_label.setStyleSheet("font-size: 14px; color: black;")
+        self._last_value = value
+        self._last_time = now
+
         self.reading_label.setText(f"{value:.{self.decimals}f} {self.unit_label}")
         self.reading_label.setStyleSheet("font-size: 20px; font-weight: bold; color: black;")
         self.status_label.setText("OK")
@@ -398,8 +425,14 @@ class SensorPanel(QGroupBox):
     def _show_error(self, message):
         if not self.checkbox.isChecked():
             return
+        # Drop the rate baseline so a stale reading from before the error
+        # isn't used to compute a rate across the gap once readings resume.
+        self._last_value = None
+        self._last_time = None
         self.reading_label.setText(f"-- {self.unit_label}")
         self.reading_label.setStyleSheet("font-size: 20px; font-weight: bold; color: #c0392b;")
+        self.rate_label.setText(f"-- {self.unit_label}/s")
+        self.rate_label.setStyleSheet("font-size: 14px; color: #c0392b;")
         self.status_label.setText(message)
         self.status_label.setStyleSheet("color: #c0392b;")
 
