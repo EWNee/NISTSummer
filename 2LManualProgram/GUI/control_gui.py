@@ -43,6 +43,8 @@ from baritronMensorClasses import (  # noqa: E402
     BaratronGauge,
     MensorCPT6100Gauge,
     OmegaGauge,
+    WallaceTiernanGauge,
+    run_dial_calibration,
     run_omega_calibration,
     run_omega_calibration_edit,
 )
@@ -466,6 +468,14 @@ def read_omega(gauge):
     return gauge.read_pressure()
 
 
+def create_wallace(values):
+    return WallaceTiernanGauge(camera_index=int(values["Camera Index"]))
+
+
+def read_wallace(gauge):
+    return gauge.read_pressure()
+
+
 class OmegaSensorPanel(SensorPanel):
     """SensorPanel for the OMEGA gauge, with added calibration controls.
 
@@ -546,6 +556,78 @@ class OmegaSensorPanel(SensorPanel):
             self.checkbox.setChecked(True)  # reconnect; reloads the (possibly new) coords file
 
 
+class WallaceTiernanSensorPanel(SensorPanel):
+    """SensorPanel for the Wallace & Tiernan analog dial, with a calibration control.
+
+    Like the OMEGA panel, calibration opens its own exclusive camera capture (a popup
+    OpenCV window driven from the console), so if the sensor is currently connected we
+    disconnect it first and join the poll thread to make sure the camera is released
+    before the wizard grabs it.
+    """
+
+    calibration_done = Signal(bool, bool)  # ok, was_connected
+
+    def __init__(self, log_fn, parent=None):
+        super().__init__(
+            "Wallace & Tiernan", [("Camera Index", 1)], create_wallace, read_wallace,
+            "mmHg", log_fn, parent, decimals=1,
+        )
+        self._calibrating = False
+        self.calibration_done.connect(self._on_calibration_done)
+
+        cal_row = QHBoxLayout()
+        self.calibrate_btn = QPushButton("Calibrate...")
+        self.calibrate_btn.clicked.connect(self._run_calibration)
+        cal_row.addWidget(self.calibrate_btn)
+        self.layout().addLayout(cal_row)
+
+    def _run_calibration(self):
+        if self._calibrating:
+            return
+        try:
+            camera_index = int(self.field_edits["Camera Index"].text())
+        except ValueError:
+            self.log_fn("Wallace & Tiernan calibration error: invalid Camera Index.")
+            return
+
+        was_connected = self.checkbox.isChecked()
+        if was_connected:
+            self.checkbox.setChecked(False)  # stops polling, releases the camera
+            if self.poll_thread is not None:
+                self.poll_thread.join(timeout=3.0)
+
+        self._calibrating = True
+        self.calibrate_btn.setEnabled(False)
+        self.checkbox.setEnabled(False)
+        self.log_fn(
+            f"Wallace & Tiernan calibration starting on camera {camera_index}. "
+            "Follow the prompts in the popup window and console."
+        )
+        threading.Thread(
+            target=self._calibration_worker, args=(camera_index, was_connected), daemon=True
+        ).start()
+
+    def _calibration_worker(self, camera_index, was_connected):
+        try:
+            ok = run_dial_calibration(camera_index)
+        except Exception as e:
+            self.log_fn(f"Wallace & Tiernan calibration failed: {e}")
+            ok = False
+        self.calibration_done.emit(ok, was_connected)
+
+    @Slot(bool, bool)
+    def _on_calibration_done(self, ok, was_connected):
+        self._calibrating = False
+        self.calibrate_btn.setEnabled(True)
+        self.checkbox.setEnabled(True)
+        self.log_fn(
+            "Wallace & Tiernan calibration saved." if ok
+            else "Wallace & Tiernan calibration cancelled or failed."
+        )
+        if was_connected:
+            self.checkbox.setChecked(True)  # reconnect; reloads the (possibly new) coords file
+
+
 # ---------------------------------------------------------------------------
 # Main application
 # ---------------------------------------------------------------------------
@@ -586,6 +668,7 @@ class MainWindow(QMainWindow):
                 create_mensor, read_mensor, "Torr", self.log,
             ),
             OmegaSensorPanel(self.log),
+            WallaceTiernanSensorPanel(self.log),
         ]
         for panel in self.sensor_panels:
             sensors_layout.addWidget(panel)

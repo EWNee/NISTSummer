@@ -5,6 +5,15 @@ import cv2
 import numpy as np
 import serial
 
+# The Wallace & Tiernan analog dial reader lives in its own module (it is large and
+# self-contained), but is re-exported here so every consumer can pull all gauges from
+# a single import, exactly as they do for the serial/OMEGA gauges below.
+from wallaceTiernanGauge import (  # noqa: F401
+    WallaceTiernanGauge,
+    run_dial_calibration,
+    run_live_view,
+)
+
 
 class BaratronGauge:
     """Interface for an MKS Baratron pressure gauge via serial communication."""
@@ -511,5 +520,21 @@ if __name__ == "__main__":
         print(f"-> Omega Success! Pressure (Torr): {omega_pressure:.2f}\n")
     else:
         print("-> Omega reading failed.\n")
+
+    print("-" * 40)
+
+    # 4. Initialize and read from the Wallace & Tiernan dial (USB camera reading the
+    #    analog needle). Needs a saved calibration; skip gracefully if none exists.
+    try:
+        wallace = WallaceTiernanGauge()
+        wallace_pressure = wallace.read_pressure()
+        wallace.release()
+
+        if wallace_pressure is not None:
+            print(f"-> Wallace & Tiernan Success! Pressure (mmHg): {wallace_pressure:.2f}\n")
+        else:
+            print("-> Wallace & Tiernan reading failed.\n")
+    except FileNotFoundError as e:
+        print(f"-> Wallace & Tiernan not calibrated, skipping: {e}\n")
 
     print("--- Readings Completed ---")

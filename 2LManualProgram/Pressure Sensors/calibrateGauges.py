@@ -18,7 +18,12 @@ from datetime import datetime
 import numpy as np
 import matplotlib.pyplot as plt
 
-from baritronMensorClasses import BaratronGauge, MensorCPT6100Gauge, OmegaGauge
+from baritronMensorClasses import (
+    BaratronGauge,
+    MensorCPT6100Gauge,
+    OmegaGauge,
+    WallaceTiernanGauge,
+)
 
 REFERENCE_NAME = "Baratron"
 
@@ -46,6 +51,7 @@ def read_all_gauges(gauges):
         "Baratron": lambda g: g.read_pressure(),
         "Mensor": lambda g: g.read_pressure_torr(),
         "Omega": lambda g: g.read_pressure(),
+        "WallaceTiernan": lambda g: g.read_pressure(),
     }
 
     results = {}
@@ -80,6 +86,11 @@ def main():
     except Exception as e:
         print(f"[Omega] Not available, skipping: {e}")
 
+    try:
+        gauges["WallaceTiernan"] = WallaceTiernanGauge()
+    except Exception as e:
+        print(f"[WallaceTiernan] Not available, skipping: {e}")
+
     gauge_names = list(gauges.keys())
     readings = {name: [] for name in gauge_names}
 
@@ -105,8 +116,12 @@ def main():
                 writer.writerow({"Step": i, **result})
                 f.flush()
     finally:
-        if "Omega" in gauges:
-            gauges["Omega"].release()
+        # Release any camera-backed gauges (Omega, Wallace & Tiernan) so their
+        # captures are freed even if a step raises.
+        for gauge in gauges.values():
+            release = getattr(gauge, "release", None)
+            if callable(release):
+                release()
 
     print(f"\nRaw data saved to {csv_file}")
 
