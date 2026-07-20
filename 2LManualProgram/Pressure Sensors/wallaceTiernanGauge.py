@@ -16,15 +16,22 @@ scale, and the bezel/case edges all compete with the ring - and a bad fit silent
 produced a warp that made alignment *worse*. Clicking the ring takes ten seconds, is
 exact, and you can see the rectified circle land on the ticks before committing.
 
-Because the needle rotates about the center of the tick ring, that rectified circle is
-also the natural default for the needle pivot and the scan radius: the scan circle drawn
-during calibration now lands right on the tick ring instead of drifting off it.
+On the real dial, the needle pivot sits exactly at the tick ring's center - the needle
+turns on the ring's own hub. But the ring points are clicked on camera, and a camera that
+isn't perfectly head-on introduces perspective error an affine warp can't fully remove,
+so the ellipse fitted to the ring and the needle's true hub can land a few pixels apart
+even after flattening. Calibration lets you click the pivot separately from the ring, and
+when you do, the flattening warp is rebuilt around your pivot click instead of the
+ellipse's own center - so the rectified image always shows the pivot sitting exactly on
+the ring's center, matching the physical dial, rather than trusting the ellipse fit to
+have gotten it exactly right.
 
 CALIBRATION
 -----------
-Done once, interactively, and saved to a JSON file next to this script:
+Done once, interactively, and saved to a JSON file next to this script. The view can be
+zoomed ('+'/'-' , '0' to reset, centered on the mouse) at every stage for precise clicks.
   1. click points around the tick ring        -> tilt-flattening transform
-  2. confirm/adjust the needle PIVOT          -> the center all angles are measured from
+  2. confirm/adjust the needle PIVOT          -> re-centers the warp on the true hub
   3. set the scan radius                      -> how far out to look for the needle
   4. click reference ticks + type their mmHg  -> angle -> mmHg mapping
 
@@ -286,11 +293,78 @@ def _prompt_tick_value(index, total):
 _STAGE_HINTS = {
     "ring": ("Click {n}+ points around the TICK RING (spread all the way around). "
              "u=undo  r=reset  ENTER=accept"),
-    "pivot": "Click the NEEDLE PIVOT, or ENTER to accept the ring center.  b=redo ring",
-    "radius": "Click a point on the TICK RING to set the scan radius, or ENTER for the ring radius.",
-    "points": "Click reference tick {k} (type its mmHg value in the console).",
+    "pivot": ("Click the NEEDLE PIVOT where the hub actually is - the warp re-centers onto "
+              "it - or ENTER to accept the ring center.  b=redo ring"),
+    "radius": ("Click a point on the TICK RING to set the scan radius, or ENTER for the "
+               "ring radius.  b=redo ring"),
+    "points": "Click reference tick {k} (type its mmHg value in the console).  b=redo ring",
     "done": "Calibration complete.",
 }
+
+ZOOM_STEP = 1.6
+ZOOM_MAX = 8.0
+
+
+def _zoom_rect(frame_shape, zoom, center):
+    """The (x0, y0, width, height) crop of `frame_shape` that a given zoom level and
+    center shows, clamped so the crop never runs off the edge of the frame."""
+    h, w = frame_shape[:2]
+    if zoom <= 1.0 or center is None:
+        return 0.0, 0.0, float(w), float(h)
+    cw, ch = w / zoom, h / zoom
+    cx, cy = center
+    x0 = min(max(cx - cw / 2, 0.0), w - cw)
+    y0 = min(max(cy - ch / 2, 0.0), h - ch)
+    return x0, y0, cw, ch
+
+
+def _zoom_to_display(frame, zoom, center):
+    """Crops `frame` to the current zoom rect and resizes it back up to the original
+    frame size, so the calibration window stays a fixed size while showing a close-up."""
+    if zoom <= 1.0:
+        return frame
+    h, w = frame.shape[:2]
+    x0, y0, cw, ch = _zoom_rect(frame.shape, zoom, center)
+    crop = frame[int(round(y0)):int(round(y0 + ch)), int(round(x0)):int(round(x0 + cw))]
+    return cv2.resize(crop, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def _display_to_frame_point(point, frame_shape, zoom, center):
+    """Maps a click/hover position in the (possibly zoomed) display back to the
+    underlying frame's own coordinates - the coordinate space all calibration state is
+    kept in, so the rest of the wizard never needs to know zoom is happening."""
+    if zoom <= 1.0:
+        return point
+    h, w = frame_shape[:2]
+    x0, y0, cw, ch = _zoom_rect(frame_shape, zoom, center)
+    dx, dy = point
+    return x0 + dx * (cw / w), y0 + dy * (ch / h)
+
+
+def _zoom_focus_point(state):
+    """Frame-coordinate point a zoom step should center on: the last hovered position,
+    or the frame center if the mouse hasn't moved over the window yet."""
+    h, w = state["frame_shape"][:2]
+    mouse = state.get("mouse_pos") or (w / 2.0, h / 2.0)
+    return _display_to_frame_point(mouse, state["frame_shape"], state["zoom"], state["zoom_center"])
+
+
+def _zoom_in(state):
+    center = _zoom_focus_point(state)
+    state["zoom"] = min(state["zoom"] * ZOOM_STEP, ZOOM_MAX)
+    state["zoom_center"] = center
+
+
+def _zoom_out(state):
+    if state["zoom"] <= 1.0:
+        return
+    center = _zoom_focus_point(state)
+    state["zoom"] /= ZOOM_STEP
+    if state["zoom"] <= 1.0:
+        state["zoom"] = 1.0
+        state["zoom_center"] = None
+    else:
+        state["zoom_center"] = center
 
 
 def _draw_calibration_overlay(frame, state):
@@ -302,6 +376,11 @@ def _draw_calibration_overlay(frame, state):
         msg = _STAGE_HINTS["points"].format(k=len(state["ref_points"]) + 1)
     else:
         msg = _STAGE_HINTS[stage]
+
+    if state["zoom"] > 1.0:
+        msg += f"   zoom {state['zoom']:.1f}x (0=reset)"
+    else:
+        msg += "   +/- to zoom in"
 
     if stage == "ring":
         # the raw (unflattened) view: show the clicks and the ellipse they imply
@@ -340,12 +419,18 @@ def run_dial_calibration(camera_index=1, coords_file=None, num_points=5):
                   resets, ENTER accepts. From here on the view is flattened, and the
                   rectified ring is drawn as a yellow circle - it should sit on the
                   ticks. If it doesn't, press 'b' to redo the ring.
-      2. PIVOT  - the hub the needle rotates around. Defaults to the ring center (ENTER
-                  accepts it); click if the needle's hub is visibly offset from it.
-                  Every angle is measured from here.
+      2. PIVOT  - the hub the needle rotates about. Defaults to the ring center (ENTER
+                  accepts it). If the needle's real hub looks even a little off-center in
+                  the flattened preview - which perspective can cause even after a good
+                  ring fit - click it: the flattening warp is rebuilt so that click is
+                  exactly the ring's center, since that's what's physically true on the
+                  dial. Every angle is measured from here. 'b' redoes the ring.
       3. RADIUS - how far out from the pivot to scan for the needle. ENTER uses the ring
                   radius.
       4. TICKS  - click `num_points` reference ticks, typing each printed mmHg value.
+
+    At every stage, '+'/'=' zooms in and '-' zooms out (centered on the mouse), '0'
+    resets to the full frame - useful for placing ring/tick clicks precisely.
 
     Defaults to camera index 1. Pass `camera_index=None` to pick the webcam
     interactively via `find_camera_index()`.
@@ -369,16 +454,24 @@ def run_dial_calibration(camera_index=1, coords_file=None, num_points=5):
         "ring_ellipse": None,   # fitted to those clicks, in raw-frame coords
         "ring_center": None,    # rectified ring, in flattened coords
         "ring_radius": None,
-        "pivot": None,
+        "pivot": None,          # the needle's real-world hub; forced == ring_center on set
         "radius": None,
         "ref_points": [],
         "click": None,
+        "zoom": 1.0,
+        "zoom_center": None,   # frame-coords point the zoom is centered on; None = full frame
+        "mouse_pos": None,     # last hover position, in DISPLAY coords
+        "frame_shape": None,   # set each loop iteration; needed to un-zoom click coords
     }
     flatten_matrix = None
 
-    def on_click(event, x, y, flags, param):
-        if event == cv2.EVENT_LBUTTONDOWN:
-            state["click"] = (float(x), float(y))
+    def on_mouse(event, x, y, flags, param):
+        if event == cv2.EVENT_MOUSEMOVE:
+            state["mouse_pos"] = (x, y)
+        elif event == cv2.EVENT_LBUTTONDOWN:
+            state["mouse_pos"] = (x, y)
+            state["click"] = _display_to_frame_point(
+                (float(x), float(y)), state["frame_shape"], state["zoom"], state["zoom_center"])
 
     def reset_ring():
         state.update(stage="ring", ring_points=[], ring_ellipse=None, ring_center=None,
@@ -386,7 +479,7 @@ def run_dial_calibration(camera_index=1, coords_file=None, num_points=5):
 
     win = "Wallace & Tiernan Dial Calibration"
     cv2.namedWindow(win)
-    cv2.setMouseCallback(win, on_click)
+    cv2.setMouseCallback(win, on_mouse)
 
     print(f"[WallaceTiernan] Click at least {MIN_RING_POINTS} points "
           f"(~{RECOMMENDED_RING_POINTS} is better) around the dial's tick ring, "
@@ -400,14 +493,25 @@ def run_dial_calibration(camera_index=1, coords_file=None, num_points=5):
 
             if state["stage"] != "ring":
                 frame = _flatten_frame(frame, flatten_matrix)
+            state["frame_shape"] = frame.shape
 
             overlay = frame.copy()
             _draw_calibration_overlay(overlay, state)
-            cv2.imshow(win, overlay)
+            cv2.imshow(win, _zoom_to_display(overlay, state["zoom"], state["zoom_center"]))
             key = cv2.waitKey(1) & 0xFF
 
             if key in (ord('q'), ord('Q')):
                 return False
+
+            if key in (ord('+'), ord('=')):
+                _zoom_in(state)
+                continue
+            if key in (ord('-'), ord('_')):
+                _zoom_out(state)
+                continue
+            if key == ord('0'):
+                state["zoom"], state["zoom_center"] = 1.0, None
+                continue
 
             # --- ring stage: build/accept the tilt ellipse ---
             if state["stage"] == "ring":
@@ -437,12 +541,13 @@ def run_dial_calibration(camera_index=1, coords_file=None, num_points=5):
                     tilt = math.degrees(math.acos(min(1.0, semi_minor / semi_major)))
                     state["ring_center"] = center
                     state["ring_radius"] = radius
-                    state["pivot"] = center           # sensible default: needle turns about the ring
+                    state["pivot"] = center   # default: assume the hub sits exactly at the ring center
                     state["stage"] = "pivot"
                     print(f"[WallaceTiernan] Ring fitted (implied camera tilt ~{tilt:.1f} deg). "
                           "The yellow circle should now sit on the ticks - if it doesn't, press "
                           "'b' to redo the ring.\n"
-                          "  Now click the NEEDLE PIVOT, or press ENTER to accept the ring center.")
+                          "  Now click the NEEDLE PIVOT if its hub looks off-center, or press "
+                          "ENTER to accept the ring center.")
                     continue
 
             elif key in (ord('b'), ord('B')):
@@ -460,10 +565,7 @@ def run_dial_calibration(camera_index=1, coords_file=None, num_points=5):
                           "Now click the tick ring to set the scan radius, or ENTER for the "
                           "ring radius.")
                 elif state["stage"] == "radius":
-                    px, py = state["pivot"]
-                    cx, cy = state["ring_center"]
-                    # ring radius, measured from the pivot (identical when pivot == center)
-                    state["radius"] = state["ring_radius"] - math.hypot(px - cx, py - cy)
+                    state["radius"] = state["ring_radius"]
                     state["stage"] = "points"
                     print(f"[WallaceTiernan] Scan radius = {state['radius']:.1f}px. "
                           f"Now click {num_points} reference ticks on the mmHg scale.")
@@ -478,9 +580,23 @@ def run_dial_calibration(camera_index=1, coords_file=None, num_points=5):
                     state["ring_ellipse"] = _fit_ring_ellipse(state["ring_points"])
 
                 elif state["stage"] == "pivot":
-                    state["pivot"] = (x, y)
+                    # The click is where the hub visually sits in the current (ellipse-
+                    # centered) flattened preview. Physically the pivot IS the ring
+                    # center, so rebuild the warp to match: re-anchor its fixed point at
+                    # the raw-frame location behind this click instead of the ellipse's
+                    # own center, which pins this exact click to the ring center from now
+                    # on - the ellipse-fit error, if any, moves elsewhere instead of
+                    # sitting between the pivot and the ring.
+                    inv = cv2.invertAffineTransform(np.asarray(flatten_matrix, dtype=np.float32))
+                    pivot_raw = _transform_point(inv, (x, y))
+                    linear = np.asarray(flatten_matrix, dtype=np.float64)[:, :2]
+                    target = np.array(state["ring_center"], dtype=np.float64)
+                    translation = target - linear @ np.array(pivot_raw, dtype=np.float64)
+                    flatten_matrix = np.hstack([linear, translation.reshape(2, 1)])
+                    state["pivot"] = state["ring_center"]
                     state["stage"] = "radius"
-                    print(f"[WallaceTiernan] Needle pivot set to ({x:.0f}, {y:.0f}). "
+                    print(f"[WallaceTiernan] Needle pivot re-centered onto the ring "
+                          f"({state['pivot'][0]:.0f}, {state['pivot'][1]:.0f}). "
                           "Now click a point on the tick ring to set the scan radius.")
 
                 elif state["stage"] == "radius":
