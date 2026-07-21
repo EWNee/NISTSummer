@@ -1,0 +1,79 @@
+"""Factory that assembles the full hardware + engine stack.
+
+Kept separate from MainWindow so the same wiring is reusable (headless runner,
+tests) and so MainWindow stays about layout, not construction.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from core.logging_setup import setup_logging
+from hardware.dpt_stub import DptSensor
+from hardware.hvps_ignition_stub import IgnitionSystem
+from hardware.registry import Hardware
+from hardware.sensors import SensorHub
+from hardware.watchdog import WatchdogPulser
+from procedures.engine import ProcedureEngine
+
+_ROOT = Path(__file__).resolve().parent.parent
+_TIMINGS = _ROOT / "config" / "timings.yaml"
+
+
+@dataclass
+class EngineStack:
+    hardware: Hardware
+    sensor_hub: SensorHub
+    engine: ProcedureEngine
+    watchdog: WatchdogPulser
+    ignition: IgnitionSystem
+    relay_backend: object
+    timings: dict
+
+
+def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
+    if skip_waits is None:
+        skip_waits = simulate
+
+    setup_logging()
+    timings = yaml.safe_load(open(_TIMINGS))
+
+    if simulate:
+        from hardware.relay_link import SimulatedRelayBackend
+        backend = SimulatedRelayBackend()
+        hub = SensorHub(simulate=True)
+        # seed a plausible reading so simulate-mode displays aren't blank
+        for g in ("mensor", "baritron", "omega"):
+            hub.set_simulated_value(g, 760.0)
+    else:
+        from hardware.relay_link import RelayBackend
+        backend = RelayBackend()
+        hub = SensorHub(simulate=False)
+
+    dpt = DptSensor()
+    hw = Hardware(backend, sensor_hub=hub, dpt_sensor=dpt)
+    ignition = IgnitionSystem(hw["HVPS"])
+
+    g = timings.get("global", {})
+    watchdog = WatchdogPulser(
+        backend,
+        on_sec=g.get("watchdog_on_sec", 0.25),
+        off_sec=g.get("watchdog_off_sec", 44.75),
+    )
+
+    engine = ProcedureEngine(hw, timings, simulate=simulate, skip_waits=skip_waits,
+                             ignition=ignition)
+    dpt.bind_context(engine.ctx)
+
+    return EngineStack(
+        hardware=hw,
+        sensor_hub=hub,
+        engine=engine,
+        watchdog=watchdog,
+        ignition=ignition,
+        relay_backend=backend,
+        timings=timings,
+    )

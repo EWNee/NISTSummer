@@ -1,45 +1,127 @@
-import msvcrt
-import time as _time
+"""RunContext: the object every procedure function receives alongside `hw`.
 
-_soft_test = False
+It carries the tunable timings, the simulate flag, and -- crucially -- the
+callbacks that connect procedure code to the outside world (GUI or CLI) without
+the procedure code knowing which one it's talking to:
+
+    ctx.log(msg)            one-off log line (also mirrored to the terminal)
+    ctx.narrate(msg)        "what the automation is doing right now" (terminal)
+    ctx.prompt(msg)         BLOCKS the worker thread until the operator acks
+                            (used for human-facing / underlined procedure steps)
+    ctx.sleep(seconds)      interruptible wait (abort raises AbortedProcedure)
+    ctx.timings["name"]     this run's copy of timings.yaml
+    ctx.check_abort()       raise AbortedProcedure if the user hit "abort"
+
+Everything blocks only the worker thread; the GUI thread stays responsive and
+resolves prompts/aborts by setting events.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+logger = logging.getLogger(__name__)
 
 
-def set_soft_test(enabled: bool):
-    global _soft_test
-    _soft_test = enabled
+class AbortedProcedure(Exception):
+    """Raised inside a procedure when the operator aborts the current subprocess."""
 
 
-def is_soft_test() -> bool:
-    return _soft_test
+class RunContext:
+    def __init__(self, timings, *, simulate=False,
+                 log_fn=None, narrate_fn=None, prompt_fn=None, error_fn=None,
+                 skip_waits=False, ignition=None):
+        """
+        :param timings: parsed timings.yaml dict
+        :param simulate: no real hardware; sensor waits short-circuit
+        :param skip_waits: fast-forward sleeps (soft test). Independent of simulate.
+        :param log_fn / narrate_fn / error_fn: callables(str). Default -> logging.
+        :param prompt_fn: callable(message: str, ack_event: threading.Event).
+                          Should arrange for ack_event.set() when the operator
+                          acknowledges. If None, prompts auto-acknowledge (CLI/sim).
+        :param ignition: optional IgnitionSystem, so inline ignition steps and
+                         Appendix I can reach it without build-time coupling.
+        """
+        self.timings = timings or {}
+        self.simulate = simulate
+        self.skip_waits = skip_waits
+        self.ignition = ignition
+        self._log_fn = log_fn
+        self._narrate_fn = narrate_fn
+        self._prompt_fn = prompt_fn
+        self._error_fn = error_fn
+        self._abort = threading.Event()
 
+    # -- output --------------------------------------------------------------
+    def log(self, message):
+        (self._log_fn or logger.info)(message)
 
-def _fmt(seconds: float) -> str:
-    if seconds >= 3600:
-        return f"{seconds/3600:.4g}h"
-    if seconds >= 60:
-        return f"{seconds/60:.4g}min"
-    return f"{seconds:.4g}s"
+    def narrate(self, message):
+        if self._narrate_fn:
+            self._narrate_fn(message)
+        else:
+            logger.info(message)
 
+    def error(self, message):
+        if self._error_fn:
+            self._error_fn(message)
+        else:
+            logger.error(message)
 
-def sleep(seconds: float):
-    """Drop-in for time.sleep. In soft test mode the timer still runs but
-    pressing Enter skips it early."""
-    if not _soft_test:
-        _time.sleep(seconds)
-        return
+    # -- operator interaction ------------------------------------------------
+    def prompt(self, message):
+        """Display a human-facing instruction and block until acknowledged.
+        Raises AbortedProcedure if aborted while waiting."""
+        self.check_abort()
+        self.narrate(f"[ACTION REQUIRED] {message}")
+        if self._prompt_fn is None:
+            self.log(f"(auto-ack) {message}")
+            return
+        ack = threading.Event()
+        self._prompt_fn(message, ack)
+        while not ack.wait(0.1):
+            if self._abort.is_set():
+                raise AbortedProcedure(f"Aborted while waiting on prompt: {message}")
 
-    # Drain any buffered keystrokes left over from a previous prompt so a
-    # stray Enter doesn't immediately skip this timer.
-    while msvcrt.kbhit():
-        msvcrt.getwch()
-
-    print(f"\n    [Timer: {_fmt(seconds)}]  Press Enter to skip...", end="", flush=True)
-    deadline = _time.time() + seconds
-    while _time.time() < deadline:
-        if msvcrt.kbhit():
-            ch = msvcrt.getwch()
-            if ch in (b'\r', b'\n', '\r', '\n'):
-                print("  skipped.")
+    # -- timing --------------------------------------------------------------
+    def sleep(self, seconds):
+        """Interruptible sleep. In skip_waits mode returns immediately. Raises
+        AbortedProcedure if aborted mid-wait."""
+        self.check_abort()
+        if self.skip_waits or seconds <= 0:
+            return
+        deadline = time.monotonic() + seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 return
-        _time.sleep(0.05)
-    print("  done.")
+            if self._abort.wait(min(remaining, 0.1)):
+                raise AbortedProcedure("Aborted during wait.")
+
+    # -- abort ---------------------------------------------------------------
+    def request_abort(self):
+        self._abort.set()
+
+    def clear_abort(self):
+        self._abort.clear()
+
+    @property
+    def aborted(self) -> bool:
+        return self._abort.is_set()
+
+    def check_abort(self):
+        if self._abort.is_set():
+            raise AbortedProcedure("Procedure aborted by operator.")
+
+    # -- config helper -------------------------------------------------------
+    def t(self, section):
+        """Shorthand for ctx.timings[section], with a clear error if missing."""
+        try:
+            return self.timings[section]
+        except KeyError:
+            raise KeyError(
+                f"timings.yaml has no section '{section}' "
+                f"(needed by the procedure of the same name)."
+            )

@@ -1,74 +1,87 @@
-import logging
+"""Master Procedure: Startup Sequence (skipped on sequential trials).
 
-from core.prompts import ask_yes_no, confirm
+build_steps(params) expands this phase into a flat list of StepSpecs. The
+ordering here -- together with the letters in appendix_map.py -- is the seam a
+V3 revision edits; the appendix bodies never change.
+
+NOTE (ProcedureV2 gap): the master sequence lists "Air Purge Mixing Lines" but
+V2 defines no matching appendix (A-R). It's represented here as an inline
+placeholder that narrates the gap and continues, flagged for V3.
+"""
+
 from core.safety import check_default_state
-from procedures.appendix import (
-    a_air_purge_chamber,
-    b_n2_purge_mixing_lines,
-    i_change_capacitor_bank,
-    j_additional_fuel_reactants,
-    k_request_user_inputs,
-    l_purge_reactant_line,
-    m_purge_liquid_line,
-    n_check_vp_mp_function,
-    o_check_solenoid_actuation,
-)
-
-logger = logging.getLogger(__name__)
+from procedures.jobs import StepSpec, appendix_step
 
 
-def run(hw, cfg, *, skip=False):
-    """Master Procedure: Startup Sequence (skip on sequential trials)."""
-    if skip:
-        logger.info("Skipping startup sequence (sequential trial).")
-        return {}
-
-    logger.info("Running Master Procedure: Startup Sequence")
-    check_default_state(hw)
-    confirm("Check all plumbing for leaks, cracks, etc.")
-
-    n_check_vp_mp_function.run(hw, cfg)
-    o_check_solenoid_actuation.run(hw, cfg)
-
-    confirm("Open reactant bottles (N2, Air, O2, CO2, CH4, and fuel reactant 3).")
-
-    if ask_yes_no("Are fuel reactants 1-2 required for this run?"):
-        for line in ("R1", "R2"):
-            j_additional_fuel_reactants.run(hw, cfg, line)
-
-    # TODO: only purge the reactant lines actually in use for this run, once
-    # K. Request User Inputs defines which valves map to which gases.
-    for valve_label in ["V1", "V2", "V3", "V4", "V5", "V6"]:
-        l_purge_reactant_line.run(hw, cfg, valve_label)
-
-    confirm("Open liquid container.")
-    m_purge_liquid_line.run(hw, cfg)
-
-    a_air_purge_chamber.run(hw, cfg)
-    b_n2_purge_mixing_lines.run(hw, cfg)
-
-    confirm("Check SPT1 and SPT2 are calibrated.")
-    hw["SPTV"].open()
-    spt1, spt2 = hw["SPT1"].read(), hw["SPT2"].read()
-    logger.info(f"SPT1={spt1} SPT2={spt2}")
-    # TODO: define an acceptable SPT1/SPT2 agreement threshold and compare
-    # automatically instead of just logging.
-    hw["SPTV"].close()
-
-    run_inputs = k_request_user_inputs.run(cfg)
-
-    confirm("Prepare ignition system.")
-    confirm("Verify 2L chamber electrodes are connected to the spark generator.")
-    i_change_capacitor_bank.run(hw, cfg)
-
-    return run_inputs
+def _check_default_state_inline(hw, ctx, **_):
+    ctx.narrate("Checking all components are in default state...")
+    check_default_state(hw, halt_on_failure=True)
 
 
-if __name__ == "__main__":
-    import yaml
+def _startup_prompts_inline(hw, ctx, **_):
+    ctx.prompt("Turn on the PCB DPT signal conditioner.")
+    ctx.prompt("Turn on the Baritron (if used).")
+    ctx.prompt("Turn the DAS on.")
+    ctx.prompt("Ensure MEV is set to the HF scrubber path.")
+    ctx.prompt("Ensure the exhaust hood is working.")
+    ctx.prompt("Check all plumbing for leaks, cracks, etc.")
 
-    from hardware.registry import Hardware
 
-    hw = Hardware("config/components.yaml", simulate=True)
-    cfg = yaml.safe_load(open("config/timings.yaml"))
-    run(hw, cfg)
+def _open_bottles_inline(hw, ctx, **_):
+    ctx.prompt("Open the required reactant bottles (N2, Air, O2, CO2, CH4, "
+               "and/or fuel reactant 3).")
+
+
+def _air_purge_mixing_lines_placeholder(hw, ctx, **_):
+    ctx.narrate("[PLACEHOLDER] 'Air Purge Mixing Lines' has no defined appendix "
+                "in ProcedureV2 -- skipping. Define it in V3.")
+
+
+def _open_liquid_container_inline(hw, ctx, **_):
+    ctx.prompt("Open the liquid container.")
+
+
+def _prepare_ignition_inline(hw, ctx, **_):
+    ctx.prompt("Verify the 2L chamber electrodes are connected to the spark generator.")
+    ctx.prompt("Inspect the ignition lines.")
+
+
+def build_steps(params):
+    steps = [
+        StepSpec("inline", "startup_prompts", "Startup checks & signal conditioners",
+                 run=_startup_prompts_inline),
+        StepSpec("inline", "default_state_check", "Check all components in default state",
+                 run=_check_default_state_inline),
+        appendix_step("O"),   # Check Solenoid Actuation
+        appendix_step("N"),   # Check VP/MP Function
+        StepSpec("inline", "open_bottles", "Open reactant bottles",
+                 run=_open_bottles_inline),
+    ]
+
+    # If fuel reactants 1-2 are required, swap them in (Appendix J), per line.
+    for line in params.fuel_line_swaps:
+        steps.append(appendix_step("J", name=f"Additional Fuel Reactants ({line})", line=line))
+
+    # Bleed each reactant line in use (Appendix L), one per configured gas.
+    for target in params.gas_targets:
+        gv = target["gas_valve"]
+        steps.append(appendix_step("L", name=f"Evacuate/Fill Reactant Line ({gv})", gas_valve=gv))
+
+    steps += [
+        StepSpec("inline", "open_liquid", "Open liquid container",
+                 run=_open_liquid_container_inline),
+        appendix_step("M"),   # Purge Liquid Line
+        appendix_step("A"),   # Air Flush Chamber
+        StepSpec("inline", "air_purge_mixing_lines", "Air Purge Mixing Lines (placeholder)",
+                 run=_air_purge_mixing_lines_placeholder),
+        appendix_step("B"),   # Vacuum Test
+        appendix_step("K", recipe=params.as_recipe_dict()),   # Request User Inputs
+        StepSpec("inline", "prepare_ignition", "Prepare ignition system",
+                 run=_prepare_ignition_inline),
+    ]
+
+    # Change Capacitor Bank (Appendix I) is its own standalone subprocess now
+    # (see gui/subprocess_library_panel.py) -- queue it separately when needed,
+    # rather than bundling it into every startup run.
+
+    return steps

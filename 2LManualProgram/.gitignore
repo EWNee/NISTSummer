@@ -1,0 +1,4 @@
+# Shared hardware lock file (see control_gui.acquire_hardware_lock)
+.hardware.lock
+__pycache__/
+*.pyc

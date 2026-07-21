@@ -1,38 +1,72 @@
-import logging
+"""Master Procedure: Ignition / Post-Ignition.
 
-from procedures.appendix import b_n2_purge_mixing_lines, c_post_ignition_purge_chamber
+The ignition circuit isn't working yet, so the fire step is stubbed. This phase
+runs everything up to and including the attempt to trigger; the HVPS on/off
+relay is real, but voltage/current readback and the trigger raise
+NotImplementedError, which is caught here and surfaced clearly (Message Window /
+log) rather than crashing the run. The post-ignition purge/vent/flush steps then
+run normally (they're safe on an unignited chamber).
 
-logger = logging.getLogger(__name__)
+When the ignition hardware comes online, only hardware/hvps_ignition_stub.py
+changes -- this phase already calls the right methods.
+"""
 
-
-def run(hw, cfg):
-    """Master Procedure: Ignition/Post-Ignition.
-
-    Only the spark procedure is in scope (a platinum-wire setup needs its
-    own procedure/script). HV PSU, DAS/DAQ, and the ignition trigger aren't
-    wired to hardware yet - this phase is a placeholder for that driver.
-    """
-    logger.info("Running Master Procedure: Ignition/Post-Ignition")
-
-    # TODO: wire HV PSU on/off, DAS on, PSU voltage check, current-draw
-    # check, and the ignition trigger (with 15ms DAQ head start, see
-    # config/timings.yaml: ignition.daq_head_start_ms) to real hardware.
-    logger.info("Turning HV PSU on (TODO: hardware)")
-    logger.info("DAS on (TODO: hardware)")
-    logger.info("Checking PSU voltage (TODO: hardware)")
-    logger.info("Checking current draw is small and nonzero (TODO: hardware)")
-    logger.info("Triggering ignition with DAQ head start (TODO: hardware)")
-    logger.info("Turning HV PSU off (TODO: hardware)")
-
-    c_post_ignition_purge_chamber.run(hw, cfg)
-    b_n2_purge_mixing_lines.run(hw, cfg)
+from procedures.jobs import StepSpec, appendix_step
 
 
-if __name__ == "__main__":
-    import yaml
+def _flood_manifold_air_inline(hw, ctx, **_):
+    t = ctx.timings.get("ignition_post_ignition", {})
+    ctx.narrate("Flooding manifold with air (V4)...")
+    hw["V4"].open()
+    ctx.sleep(t.get("air_flood_duration_sec", 10))
+    hw["V4"].close()
 
-    from hardware.registry import Hardware
 
-    hw = Hardware("config/components.yaml", simulate=True)
-    cfg = yaml.safe_load(open("config/timings.yaml"))
-    run(hw, cfg)
+def _ignite_inline(hw, ctx, **_):
+    ig = getattr(ctx, "ignition", None)
+    t = ctx.timings.get("ignition_post_ignition", {})
+
+    if ig is None:
+        ctx.error("No ignition system available; skipping ignition.")
+        return
+
+    ctx.narrate("Turning HVPS on...")
+    ig.hvps_on()
+    try:
+        # Real hardware would verify these; the stubs raise for now.
+        try:
+            v = ig.read_voltage()
+            ctx.log(f"HVPS voltage: {v}")
+        except NotImplementedError:
+            ctx.narrate("[STUB] HVPS voltage readback not available yet.")
+        try:
+            i = ig.read_current_draw()
+            ctx.log(f"HVPS current draw: {i}")
+        except NotImplementedError:
+            ctx.narrate("[STUB] HVPS current-draw readback not available yet.")
+
+        try:
+            ig.trigger(daq_head_start_ms=t.get("daq_head_start_ms", 15))
+            ctx.narrate("Ignition triggered.")
+        except NotImplementedError:
+            ctx.error("Ignition circuit is not available yet -- cannot fire the spark. "
+                      "Proceeding to post-ignition purge without ignition.")
+            ctx.prompt("Ignition hardware unavailable (expected for now). "
+                       "Acknowledge to continue to the post-ignition purge.")
+    finally:
+        ctx.narrate("Turning HVPS off...")
+        ig.hvps_off()
+
+
+def build_steps(params, *, trial=0):
+    label = f" (trial {trial + 1})" if params.num_trials > 1 else ""
+    return [
+        StepSpec("inline", "flood_manifold_air", f"Flood manifold with air{label}",
+                 run=_flood_manifold_air_inline),
+        StepSpec("inline", "ignite", f"Ignition{label}",
+                 run=_ignite_inline),
+        appendix_step("C", name=f"Post-Ignition Purge Chamber{label}"),
+        appendix_step("R", name=f"Vacuum Vent Chamber{label}"),
+        appendix_step("A", name=f"Air Flush Chamber{label}"),
+        appendix_step("R", name=f"Vacuum Vent Chamber{label}"),
+    ]

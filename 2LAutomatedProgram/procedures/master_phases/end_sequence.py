@@ -1,28 +1,23 @@
-import logging
+"""Master Procedure: End Sequence.
 
-from core.prompts import ask_yes_no
+Verify default state and clean the system. Hand Clean Chamber (Appendix Q) is
+its own standalone subprocess now (see gui/subprocess_library_panel.py) --
+queue it separately after End Sequence when a deep clean is actually needed,
+rather than bundling it into every run.
+"""
+
 from core.safety import check_default_state
-from procedures.appendix import p_clean_system, q_hand_clean_chamber
-
-logger = logging.getLogger(__name__)
+from procedures.jobs import StepSpec, appendix_step
 
 
-def run(hw, cfg):
-    """Master Procedure: End Sequence."""
-    logger.info("Running Master Procedure: End Sequence")
-
-    check_default_state(hw)
-    p_clean_system.run(hw, cfg)
-
-    if ask_yes_no("Hand clean the chamber as well?"):
-        q_hand_clean_chamber.run(hw, cfg)
+def _check_default_state_inline(hw, ctx, **_):
+    ctx.narrate("End sequence: checking all components in default state...")
+    check_default_state(hw, halt_on_failure=True)
 
 
-if __name__ == "__main__":
-    import yaml
-
-    from hardware.registry import Hardware
-
-    hw = Hardware("config/components.yaml", simulate=True)
-    cfg = yaml.safe_load(open("config/timings.yaml"))
-    run(hw, cfg)
+def build_steps(params):
+    return [
+        StepSpec("inline", "default_state_check", "Check all components in default state",
+                 run=_check_default_state_inline),
+        appendix_step("P"),   # Clean System
+    ]

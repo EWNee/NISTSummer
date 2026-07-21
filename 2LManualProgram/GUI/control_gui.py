@@ -60,6 +60,38 @@ MOD_ID = 1
 NUM_RELAYS = 32
 POLL_INTERVAL_SEC = 2.0
 
+# Shared hardware lock: the automated program (2LAutomatedProgram) and this
+# manual GUI must never drive the relay hardware at the same time (both pulse
+# the watchdog and open sockets to the same modules). Both apps take an OS-level
+# lock on this one well-known file; the OS releases it on exit or crash.
+HARDWARE_LOCK_PATH = Path(__file__).resolve().parent.parent / ".hardware.lock"
+
+
+class HardwareBusyError(RuntimeError):
+    pass
+
+
+def acquire_hardware_lock():
+    """Returns an open, OS-locked file handle. Raise HardwareBusyError if the
+    hardware is already in use by another program. Keep the handle alive for the
+    life of the process; the OS drops the lock automatically on exit/crash."""
+    fh = open(HARDWARE_LOCK_PATH, "a+")
+    try:
+        try:
+            import msvcrt
+            fh.seek(0)   # lock a fixed byte range regardless of file position
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except ImportError:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        fh.close()
+        raise HardwareBusyError(
+            "The relay hardware is already in use by another program "
+            "(2LAutomatedProgram or another copy of this app). Close it first."
+        ) from e
+    return fh
+
 # The relay controller requires the watchdog relay to be toggled at least
 # once a minute, or it locks out all relay commands. Relay 32 is wired as
 # the watchdog (see RELAY_LABELS below).
@@ -797,6 +829,14 @@ class MainWindow(QMainWindow):
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
+
+    try:
+        _hardware_lock_fh = acquire_hardware_lock()
+    except HardwareBusyError as e:
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.critical(None, "Hardware in use", str(e))
+        sys.exit(1)
+
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
