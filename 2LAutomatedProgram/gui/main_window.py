@@ -1,4 +1,4 @@
-"""MainWindow: assembles the automated 2L chamber GUI as a 4-tab layout.
+"""MainWindow: assembles the automated 2L chamber GUI as a 5-tab layout.
 
 Tabs (per the GUI design doc):
   - Control Center:      Manual Control Panel, Job Queue, Timing, Message
@@ -6,6 +6,7 @@ Tabs (per the GUI design doc):
   - Recipe Configurator:  Job Queue, Subprocess Library, Recipe Builder.
   - Sensors:              every live sensor readout.
   - Terminal:             a large view of the Terminal.
+  - Lab Notes:            persistent freeform notebook (see gui/lab_notes_panel.py).
 
 Job Queue and Terminal each appear on two tabs. Since a Qt widget can only
 live in one layout at a time, they're not duplicated -- each tab page has a
@@ -20,6 +21,8 @@ Terminal lock; aborting a sub-process unlocks them.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
@@ -31,6 +34,7 @@ from PySide6.QtWidgets import (
 
 from gui.engine_bridge import EngineBridge
 from gui.job_queue_panel import JobQueuePanel
+from gui.lab_notes_panel import LabNotesPanel
 from gui.main_window_support import build_engine_stack
 from gui.manual_control_panel import ManualControlPanel
 from gui.message_window import MessageWindow
@@ -44,6 +48,10 @@ _TAB_CONTROL_CENTER = 0
 _TAB_RECIPE_CONFIGURATOR = 1
 _TAB_SENSORS = 2
 _TAB_TERMINAL = 3
+_TAB_LAB_NOTES = 4
+
+_ROOT = Path(__file__).resolve().parent.parent
+_LAB_NOTES_PATH = _ROOT / "lab_notes.md"
 
 
 class MainWindow(QMainWindow):
@@ -70,9 +78,11 @@ class MainWindow(QMainWindow):
         self.sensor_group = SensorGroup(self.hub)
         self.single_sensor = SingleSensorReadout(self.hub)
         self.job_queue = JobQueuePanel(self.engine, stack.timings)
-        self.recipe_builder = RecipeBuilderPanel(self.engine, self.hw, log_fn=self._log)
+        self.recipe_builder = RecipeBuilderPanel(self.engine, self.hw, stack.timings,
+                                                 stack.timings_path, log_fn=self._log)
         self.subprocess_library = SubprocessLibraryPanel(
             self.engine, self.recipe_builder, log_fn=self._log)
+        self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
 
         self._build_tabs()
         self._wire_bridge()
@@ -100,6 +110,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_recipe_configurator_tab(), "Recipe Configurator")
         self.tabs.addTab(self._build_sensors_tab(), "Sensors")
         self.tabs.addTab(self._build_terminal_tab(), "Terminal")
+        self.tabs.addTab(self.lab_notes, "Lab Notes")
 
         self.tabs.currentChanged.connect(self._activate_tab)
         self._activate_tab(self.tabs.currentIndex())
@@ -156,6 +167,11 @@ class MainWindow(QMainWindow):
         """Reparent Job Queue / Terminal into whichever tab needs them.
         Defaults both to their Control Center slot, since that's their home
         tab whenever the newly-active tab doesn't specifically need them."""
+        # Flush lab notes on every tab switch (no-op if nothing's unsaved) --
+        # don't rely solely on the debounce timer for data as easy to lose as
+        # handwritten lab findings.
+        self.lab_notes.flush()
+
         job_queue_target = (self._rc_job_queue_slot if index == _TAB_RECIPE_CONFIGURATOR
                             else self._cc_job_queue_slot)
         self._move_widget(self.job_queue, job_queue_target)
@@ -204,6 +220,10 @@ class MainWindow(QMainWindow):
 
     # -- shutdown ------------------------------------------------------------
     def closeEvent(self, event):
+        try:
+            self.lab_notes.flush()
+        except Exception:
+            pass
         try:
             self.engine.shutdown()
         except Exception:

@@ -3,8 +3,12 @@
 This is the GUI realization of Appendix K ("Request User Inputs"). Configurable:
 per-gas partial pressures (V1-V6), liquid target pressure, capacitor
 voltage+capacitance (spark energy shown as computed 1/2 C V^2), number of
-trials, and per-recipe timing overrides (applied on top of timings.yaml's
-defaults for just this job -- see core.context.merge_timings).
+trials, and every individual timing value from timings.yaml -- one labeled text
+box per value, pre-filled with its current default, grouped by appendix (see
+gui/timing_labels.py for how the labels/groupings are generated). Changing a
+box overrides that value for this recipe only; leaving it alone uses the
+default. No knowledge of timings.yaml's internal key names is needed to use
+this -- see core.context.merge_timings for how the overrides get applied.
 
 "Add to Queue" builds Filling Chamber -> Ignition/Post-Ignition (xN trials) via
 build_experiment_job() and enqueues it on the engine. Startup Sequence, Change
@@ -12,9 +16,18 @@ Capacitor Bank, Clean System, and Hand Clean Chamber are each queued separately
 from the Subprocess Library (gui/subprocess_library_panel.py), which reuses
 these same fields (including timing overrides) for the master phases that need
 them (see collect_params()).
+
+The fields here are TEMPORARY (this recipe only). To PERMANENTLY change a
+default -- so every future recipe starts from the new value, not just this one
+-- use the "Edit Default Timings..." button above the collapsible section,
+which pops out gui/timing_config_dialog.py and writes straight to
+config/timings.yaml. "Open timings.yaml" is a raw-file-editing shortcut for
+anyone who'd rather just edit the YAML directly.
 """
 
 from __future__ import annotations
+
+import os
 
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
@@ -26,9 +39,10 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSpinBox,
     QVBoxLayout,
+    QWidget,
 )
 
-from gui.kv_parse import parse_kv
+from gui.timing_labels import humanize_key, section_title
 from procedures.jobs import RecipeParams, build_experiment_job
 
 _MAX_CAPACITOR_KV = 15.0
@@ -36,10 +50,12 @@ _SUPPLY_VALVES = ["V1", "V2", "V3", "V4", "V5", "V6"]
 
 
 class RecipeBuilderPanel(QGroupBox):
-    def __init__(self, engine, hardware, log_fn=None, parent=None):
+    def __init__(self, engine, hardware, timings, timings_path, log_fn=None, parent=None):
         super().__init__("Recipe Builder", parent)
         self._engine = engine
         self._hw = hardware
+        self._timings = timings
+        self._timings_path = timings_path
         self._log = log_fn or (lambda m: None)
 
         root = QVBoxLayout(self)
@@ -92,19 +108,62 @@ class RecipeBuilderPanel(QGroupBox):
         ign_form.addRow("", self.energy_label)
         root.addWidget(ign_box)
 
-        # -- timing overrides --
-        timing_box = QGroupBox("Timing overrides (optional)")
-        timing_layout = QVBoxLayout(timing_box)
-        timing_hint = QLabel("Applied on top of timings.yaml for this recipe only, e.g. "
-                             "air_flush_chamber.flush_duration_sec=120, "
-                             "run_mixing_line.mix_duration_sec=90")
+        # -- how to permanently change a timing (always visible, not buried in
+        # the collapsible section below) --
+        perm_box = QGroupBox("Want to permanently change a default timing?")
+        perm_layout = QHBoxLayout(perm_box)
+        perm_hint = QLabel("This does NOT touch the file; it only edits this one recipe.")
+        perm_hint.setStyleSheet("color: gray;")
+        perm_hint.setWordWrap(True)
+        perm_layout.addWidget(perm_hint, stretch=1)
+        self.edit_defaults_btn = QPushButton("Edit Default Timings...")
+        self.edit_defaults_btn.setToolTip(
+            "Opens a form to change the PERMANENT defaults in config/timings.yaml, "
+            "with the same labels as below. Takes effect immediately, for this and "
+            "every future run.")
+        self.edit_defaults_btn.clicked.connect(self._open_timing_config_dialog)
+        perm_layout.addWidget(self.edit_defaults_btn)
+        self.open_file_btn = QPushButton("Open timings.yaml")
+        self.open_file_btn.setToolTip("Opens the raw file in your default editor.")
+        self.open_file_btn.clicked.connect(self._open_timings_file)
+        perm_layout.addWidget(self.open_file_btn)
+        root.addWidget(perm_box)
+
+        # -- timing configuration (one labeled box per timings.yaml value) --
+        self.timing_box = QGroupBox("Timing Configuration (optional overrides)")
+        self.timing_box.setCheckable(True)
+        self.timing_box.setChecked(False)   # collapsed by default -- ~45 fields
+        timing_outer = QVBoxLayout(self.timing_box)
+
+        timing_hint = QLabel(
+            "Every field below is pre-filled from config/timings.yaml. Change "
+            "one to override it for THIS RECIPE ONLY; leave the rest alone to "
+            "use the defaults. For a PERMANENT change, use the button above instead.")
         timing_hint.setStyleSheet("color: gray;")
         timing_hint.setWordWrap(True)
-        timing_layout.addWidget(timing_hint)
-        self.timing_overrides_field = QLineEdit()
-        self.timing_overrides_field.setPlaceholderText("section.key=value, section.key=value, ...")
-        timing_layout.addWidget(self.timing_overrides_field)
-        root.addWidget(timing_box)
+        timing_outer.addWidget(timing_hint)
+
+        self._timing_content = QWidget()
+        timing_content_layout = QVBoxLayout(self._timing_content)
+        timing_content_layout.setContentsMargins(0, 4, 0, 0)
+        timing_outer.addWidget(self._timing_content)
+        self._timing_content.setVisible(False)
+        self.timing_box.toggled.connect(self._timing_content.setVisible)
+
+        self._timing_fields = {}   # (section, key) -> (QLineEdit, default_value)
+        for section, values in sorted(timings.items()):
+            if not isinstance(values, dict) or not values:
+                continue
+            section_box = QGroupBox(section_title(section))
+            section_form = QFormLayout(section_box)
+            for key, default in values.items():
+                field = QLineEdit(str(default))
+                field.setFixedWidth(100)
+                section_form.addRow(f"{humanize_key(key)}:", field)
+                self._timing_fields[(section, key)] = (field, default)
+            timing_content_layout.addWidget(section_box)
+
+        root.addWidget(self.timing_box)
 
         name_row = QHBoxLayout()
         self.name_field = QLineEdit()
@@ -132,11 +191,18 @@ class RecipeBuilderPanel(QGroupBox):
         for v, spin in self._gas_fields.items():
             if spin.value() > 0:
                 gas_targets.append({"gas_valve": v, "target_pressure_torr": spin.value()})
-        try:
-            timing_overrides = parse_kv(self.timing_overrides_field.text())
-        except ValueError as e:
-            self._log(f"Ignoring timing overrides ({e}).")
-            timing_overrides = {}
+
+        timing_overrides = {}
+        for (section, key), (field, default) in self._timing_fields.items():
+            text = field.text().strip()
+            try:
+                value = type(default)(text)   # preserve int vs. float (e.g. attempt counts)
+            except (ValueError, TypeError):
+                self._log(f"Invalid value {text!r} for {section}.{key} "
+                          f"-- using default {default}.")
+                value = default
+            timing_overrides[f"{section}.{key}"] = value
+
         return RecipeParams(
             gas_targets=gas_targets,
             liquid_target_pressure_torr=(self.liquid_field.value()
@@ -155,3 +221,27 @@ class RecipeBuilderPanel(QGroupBox):
         job = build_experiment_job(params, name=name)
         self._engine.enqueue_job(job)
         self._log(f"Queued job '{job.name}' ({len(job.steps)} steps).")
+
+    # -- permanent timing config ---------------------------------------------
+    def _open_timing_config_dialog(self):
+        from gui.timing_config_dialog import TimingConfigDialog
+        dlg = TimingConfigDialog(self._timings, self._timings_path,
+                                 log_fn=self._log, parent=self)
+        if dlg.exec():
+            self.refresh_timing_defaults()
+
+    def _open_timings_file(self):
+        try:
+            os.startfile(str(self._timings_path))   # noqa: S606 -- Windows-only tool
+        except OSError as e:
+            self._log(f"Could not open {self._timings_path}: {e}")
+
+    def refresh_timing_defaults(self):
+        """Re-sync every per-recipe timing field to the (possibly just-changed)
+        shared timings dict, so a permanent change made via Edit Default
+        Timings doesn't get silently reverted by stale override text still
+        showing the old default the next time you Add to Queue."""
+        for (section, key), (field, _old_default) in list(self._timing_fields.items()):
+            new_default = self._timings.get(section, {}).get(key, _old_default)
+            field.setText(str(new_default))
+            self._timing_fields[(section, key)] = (field, new_default)

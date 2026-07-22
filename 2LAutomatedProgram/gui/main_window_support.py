@@ -32,6 +32,7 @@ class EngineStack:
     ignition: IgnitionSystem
     relay_backend: object
     timings: dict
+    timings_path: Path
 
 
 def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
@@ -76,4 +77,5 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
         ignition=ignition,
         relay_backend=backend,
         timings=timings,
+        timings_path=_TIMINGS,
     )

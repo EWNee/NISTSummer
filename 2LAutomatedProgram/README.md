@@ -11,7 +11,7 @@ paths are isolated single-file stubs (`hardware/hvps_ignition_stub.py`,
 
 ## GUI layout
 
-Four tabs (`gui/main_window.py`):
+Five tabs (`gui/main_window.py`):
 
 - **Control Center** — Manual Control Panel, Job Queue, Timing, Message
   Window, Terminal, and a single pressure readout (pick which gauge from a
@@ -23,6 +23,7 @@ Four tabs (`gui/main_window.py`):
 - **Sensors** — every live gauge readout at once.
 - **Terminal** — a large view of the terminal, for when you're mostly typing
   manual commands.
+- **Lab Notes** — a persistent freeform notebook; see below.
 
 Job Queue and Terminal each appear on two tabs (Control Center + Recipe
 Configurator / Terminal respectively) — there's only one instance of each;
@@ -71,13 +72,45 @@ the placeholder text shows what's expected.
 
 ## Per-recipe timing overrides
 
-The Recipe Builder's "Timing overrides" field takes `section.key=value` pairs
-(e.g. `air_flush_chamber.flush_duration_sec=120, run_mixing_line.mix_duration_sec=90`)
-and applies them on top of `config/timings.yaml`'s defaults for just that one
-queued job — `timings.yaml` itself is untouched. Startup Sequence, Filling
-Chamber, and Ignition/Post-Ignition added from the Subprocess Library reuse
-whatever's currently in this field too (`core.context.merge_timings` does the
-merge; the engine restores the base timings once the job finishes).
+Recipe Builder's collapsible "Timing Configuration" section has one labeled
+text box per value in `config/timings.yaml` (~50 of them), grouped under
+headers like "Appendix A: Air Flush Chamber" — no need to know the underlying
+YAML key names. Every box is pre-filled with its current default; editing one
+overrides that value for this recipe only, `timings.yaml` itself is untouched.
+Labels and group headers are generated from `procedures/appendix_map.py` and
+the key names themselves (`gui/timing_labels.py`) rather than hand-maintained,
+so a future V3 that adds or renames timing keys gets labeled fields for free.
+
+Startup Sequence, Filling Chamber, and Ignition/Post-Ignition added from the
+Subprocess Library reuse whatever's currently set here too
+(`core.context.merge_timings` does the merge; the engine restores the base
+timings once the job finishes).
+
+## Permanently changing a default timing
+
+The fields above are per-recipe only. To actually change a default so every
+future run starts from it, use one of the two buttons right above the
+collapsible "Timing Configuration" section in Recipe Builder:
+
+- **"Edit Default Timings..."** — pops out a form with the same labeled fields,
+  grouped by appendix. Save writes straight to `config/timings.yaml`
+  (`core/timings_file.py` patches only the changed lines, so every comment and
+  the rest of the file's formatting is left completely untouched) and takes
+  effect immediately for the rest of the running session — no restart needed.
+  Recipe Builder's own fields resync automatically afterward, so a stale
+  per-recipe box can't silently undo the permanent change on your next "Add to
+  Queue".
+- **"Open timings.yaml"** — a shortcut to open the raw file in your default
+  editor, for anyone who'd rather hand-edit the YAML directly.
+
+## Lab Notes
+
+The Lab Notes tab is a plain freeform notebook — recipes that worked, minimum-
+ignition-energy findings, anything worth writing down — saved to
+`2LAutomatedProgram/lab_notes.md`. It autosaves ~2 seconds after you stop
+typing, and unconditionally on tab-switch-away and app close, so it isn't
+relying on you to remember to save. "Insert Timestamp" drops in a
+`## YYYY-MM-DD HH:MM` header to keep entries organized chronologically.
 
 ## Editing the procedure (for a future V3)
 
