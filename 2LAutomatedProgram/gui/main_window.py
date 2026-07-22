@@ -1,9 +1,17 @@
-"""MainWindow: assembles the automated 2L chamber GUI.
+"""MainWindow: assembles the automated 2L chamber GUI as a 4-tab layout.
 
-Layout mirrors the GUI design doc:
-  - left column: Manual Control Panel (schematic placeholder) + Terminal
-  - middle column: Job Queue + Recipe Builder
-  - right column: Timing, Message Window, Pressure Sensors
+Tabs (per the GUI design doc):
+  - Control Center:      Manual Control Panel, Job Queue, Timing, Message
+                          Window, Terminal, a single selectable pressure readout.
+  - Recipe Configurator:  Job Queue, Subprocess Library, Recipe Builder.
+  - Sensors:              every live sensor readout.
+  - Terminal:             a large view of the Terminal.
+
+Job Queue and Terminal each appear on two tabs. Since a Qt widget can only
+live in one layout at a time, they're not duplicated -- each tab page has a
+placeholder layout ("slot"), and _activate_tab() reparents the single shared
+widget into whichever slot the newly-selected tab needs it in. Their internal
+state (log text, tree contents, background timers) is untouched by this move.
 
 The engine runs on its own worker thread; EngineBridge marshals its callbacks
 onto the GUI thread. When automation is running, the Manual Control Panel and
@@ -16,6 +24,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QMainWindow,
     QScrollArea,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -26,10 +35,15 @@ from gui.main_window_support import build_engine_stack
 from gui.manual_control_panel import ManualControlPanel
 from gui.message_window import MessageWindow
 from gui.recipe_builder_panel import RecipeBuilderPanel
-from gui.sensor_panels import SensorGroup
+from gui.sensor_panels import SensorGroup, SingleSensorReadout
 from gui.subprocess_library_panel import SubprocessLibraryPanel
 from gui.terminal_panel import TerminalPanel
 from gui.timing_panel import TimingPanel
+
+_TAB_CONTROL_CENTER = 0
+_TAB_RECIPE_CONFIGURATOR = 1
+_TAB_SENSORS = 2
+_TAB_TERMINAL = 3
 
 
 class MainWindow(QMainWindow):
@@ -48,48 +62,116 @@ class MainWindow(QMainWindow):
 
         self.bridge = EngineBridge(self.engine)
 
-        # -- panels --
+        # -- shared singleton panels (each lives in exactly one tab at a time) --
         self.manual_panel = ManualControlPanel(self.hw, log_fn=self._log)
         self.terminal = TerminalPanel(self.hw)
         self.timing_panel = TimingPanel(self.engine)
         self.message_window = MessageWindow(self.engine)
         self.sensor_group = SensorGroup(self.hub)
+        self.single_sensor = SingleSensorReadout(self.hub)
         self.job_queue = JobQueuePanel(self.engine, stack.timings)
         self.recipe_builder = RecipeBuilderPanel(self.engine, self.hw, log_fn=self._log)
         self.subprocess_library = SubprocessLibraryPanel(
             self.engine, self.recipe_builder, log_fn=self._log)
 
-        self._build_layout()
+        self._build_tabs()
         self._wire_bridge()
 
         # start background services
         self.sensor_group.start()
+        self.single_sensor.start()
         self.watchdog.start()
         self.engine.start()
         self.job_queue.refresh_queue()
 
-    # -- layout --------------------------------------------------------------
-    def _build_layout(self):
-        central = QWidget()
-        self.setCentralWidget(central)
-        root = QHBoxLayout(central)
+    # -- tabs ------------------------------------------------------------------
+    def _build_tabs(self):
+        self.tabs = QTabWidget()
+        self.setCentralWidget(self.tabs)
+
+        # Placeholder layouts that Job Queue / Terminal get moved into on
+        # activation -- see _activate_tab().
+        self._cc_job_queue_slot = QVBoxLayout()
+        self._cc_terminal_slot = QVBoxLayout()
+        self._rc_job_queue_slot = QVBoxLayout()
+        self._term_terminal_slot = QVBoxLayout()
+
+        self.tabs.addTab(self._build_control_center_tab(), "Control Center")
+        self.tabs.addTab(self._build_recipe_configurator_tab(), "Recipe Configurator")
+        self.tabs.addTab(self._build_sensors_tab(), "Sensors")
+        self.tabs.addTab(self._build_terminal_tab(), "Terminal")
+
+        self.tabs.currentChanged.connect(self._activate_tab)
+        self._activate_tab(self.tabs.currentIndex())
+
+    def _build_control_center_tab(self):
+        page = QWidget()
+        root = QHBoxLayout(page)
 
         left = QVBoxLayout()
-        left.addWidget(self._scroll(self.manual_panel), stretch=3)
-        left.addWidget(self.terminal, stretch=2)
+        left.addWidget(self._scroll(self.manual_panel))
         root.addLayout(left, stretch=3)
 
         middle = QVBoxLayout()
-        middle.addWidget(self.job_queue, stretch=2)
-        middle.addWidget(self._scroll(self.recipe_builder), stretch=3)
-        middle.addWidget(self._scroll(self.subprocess_library), stretch=3)
+        middle.addLayout(self._cc_job_queue_slot, stretch=2)
+        middle.addWidget(self.timing_panel)
+        middle.addWidget(self.message_window)
         root.addLayout(middle, stretch=2)
 
         right = QVBoxLayout()
-        right.addWidget(self.timing_panel)
-        right.addWidget(self.message_window)
-        right.addWidget(self.sensor_group, stretch=1)
+        right.addLayout(self._cc_terminal_slot, stretch=2)
+        right.addWidget(self.single_sensor)
         root.addLayout(right, stretch=2)
+
+        return page
+
+    def _build_recipe_configurator_tab(self):
+        page = QWidget()
+        root = QHBoxLayout(page)
+
+        left = QVBoxLayout()
+        left.addLayout(self._rc_job_queue_slot)
+        root.addLayout(left, stretch=2)
+
+        middle = QVBoxLayout()
+        middle.addWidget(self._scroll(self.subprocess_library))
+        root.addLayout(middle, stretch=2)
+
+        right = QVBoxLayout()
+        right.addWidget(self._scroll(self.recipe_builder))
+        root.addLayout(right, stretch=2)
+
+        return page
+
+    def _build_sensors_tab(self):
+        return self._scroll(self.sensor_group)
+
+    def _build_terminal_tab(self):
+        page = QWidget()
+        root = QVBoxLayout(page)
+        root.addLayout(self._term_terminal_slot)
+        return page
+
+    def _activate_tab(self, index):
+        """Reparent Job Queue / Terminal into whichever tab needs them.
+        Defaults both to their Control Center slot, since that's their home
+        tab whenever the newly-active tab doesn't specifically need them."""
+        job_queue_target = (self._rc_job_queue_slot if index == _TAB_RECIPE_CONFIGURATOR
+                            else self._cc_job_queue_slot)
+        self._move_widget(self.job_queue, job_queue_target)
+
+        terminal_target = (self._term_terminal_slot if index == _TAB_TERMINAL
+                           else self._cc_terminal_slot)
+        self._move_widget(self.terminal, terminal_target)
+
+    @staticmethod
+    def _move_widget(widget, target_layout):
+        old_parent = widget.parentWidget()
+        if old_parent is not None:
+            old_layout = old_parent.layout()
+            if old_layout is not None:
+                old_layout.removeWidget(widget)
+        target_layout.addWidget(widget)
 
     @staticmethod
     def _scroll(widget):
@@ -127,6 +209,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self.sensor_group.stop()
+        self.single_sensor.stop()
         self.watchdog.stop()
         self._deenergize_all()
         try:

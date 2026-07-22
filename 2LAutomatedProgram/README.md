@@ -2,13 +2,32 @@
 
 Automated procedure engine + GUI for the 2-liter combustion chamber. Runs the
 subprocesses defined in `ProcedureV2.docx` against the real relay/valve hardware
-and static pressure gauges, with a live control GUI (terminal, message window,
-timing, manual control panel, job queue, recipe builder).
+and static pressure gauges.
 
 Ignition (HVPS trigger / DAQ start) and the dynamic pressure transducer (DPT)
 are **placeholders** — the surrounding procedure runs, and those two hardware
 paths are isolated single-file stubs (`hardware/hvps_ignition_stub.py`,
 `hardware/dpt_stub.py`) to be filled in when the hardware is ready.
+
+## GUI layout
+
+Four tabs (`gui/main_window.py`):
+
+- **Control Center** — Manual Control Panel, Job Queue, Timing, Message
+  Window, Terminal, and a single pressure readout (pick which gauge from a
+  dropdown). The day-to-day operating view.
+- **Recipe Configurator** — Job Queue, the Subprocess Library (every master
+  phase and Appendix A-R, addable individually), and the Recipe Builder
+  (gas/liquid targets, ignition energy, trial count, timing overrides). Where
+  you plan a run before it starts.
+- **Sensors** — every live gauge readout at once.
+- **Terminal** — a large view of the terminal, for when you're mostly typing
+  manual commands.
+
+Job Queue and Terminal each appear on two tabs (Control Center + Recipe
+Configurator / Terminal respectively) — there's only one instance of each;
+switching tabs moves the widget into the active tab rather than duplicating it,
+so its log/tree contents and background polling are untouched by the move.
 
 ## Running
 
@@ -31,20 +50,34 @@ Only one program may drive the hardware at a time — `main.py` and
 
 ## Queuing subprocesses individually
 
-The **Subprocess Library** panel (collapsible, in the middle column) lists every
-master phase and every Appendix A-R, each addable to the Job Queue on its own —
-useful for anything short of a full experiment: running just a startup check,
-re-cleaning the chamber, swapping a fuel line, etc.
+The **Subprocess Library** panel (collapsible, in the Recipe Configurator tab)
+lists every master phase and every Appendix A-R, each addable to the Job Queue
+on its own — useful for anything short of a full experiment: running just a
+startup check, re-cleaning the chamber, swapping a fuel line, etc.
 
-Startup Sequence, Change Capacitor Bank (Appendix I), and Hand Clean Chamber
-(Appendix Q) are **only** available this way — they are not bundled into the
-Recipe Builder's "Add to Queue" experiment job. Queue them explicitly, in
+Startup Sequence, Change Capacitor Bank (Appendix I), Clean System (Appendix P),
+and Hand Clean Chamber (Appendix Q) are **only** available this way — they are
+not bundled into the Recipe Builder's "Add to Queue" experiment job (which is
+just Filling Chamber -> Ignition/Post-Ignition). Queue them explicitly, in
 whatever order a given run actually needs (e.g. Startup Sequence once at the
-start of a session, then several experiments back-to-back without repeating it).
+start of a session, then several experiments back-to-back, then Clean System
+once at the end — not after every single trial). There's no separate "End
+Sequence" master phase; it was only a default-state check (the engine already
+runs one after every step) plus Clean System, so Appendix P covers it directly.
 
 A few appendices need extra parameters (which gas valve, target pressure, which
 fuel line) — their row in the library has a small `key=value,key=value` field;
 the placeholder text shows what's expected.
+
+## Per-recipe timing overrides
+
+The Recipe Builder's "Timing overrides" field takes `section.key=value` pairs
+(e.g. `air_flush_chamber.flush_duration_sec=120, run_mixing_line.mix_duration_sec=90`)
+and applies them on top of `config/timings.yaml`'s defaults for just that one
+queued job — `timings.yaml` itself is untouched. Startup Sequence, Filling
+Chamber, and Ignition/Post-Ignition added from the Subprocess Library reuse
+whatever's currently in this field too (`core.context.merge_timings` does the
+merge; the engine restores the base timings once the job finishes).
 
 ## Editing the procedure (for a future V3)
 

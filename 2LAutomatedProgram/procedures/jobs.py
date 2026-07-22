@@ -44,6 +44,8 @@ class Job:
     steps: list = field(default_factory=list)
     id: int = field(default_factory=lambda: next(_job_ids))
     params: dict = field(default_factory=dict)
+    timing_overrides: dict = field(default_factory=dict)   # flat "section.key" -> value;
+                                                              # see core.context.merge_timings
 
     def estimate_sec(self, timings) -> float:
         return sum(s.estimate_sec(timings) for s in self.steps)
@@ -92,15 +94,18 @@ class RecipeParams:
 
 
 def build_experiment_job(params: RecipeParams, *, name=None) -> Job:
-    """Compose Filling Chamber -> Ignition/Post-Ignition (xN trials) -> End
-    Sequence into a flat Job. Startup Sequence, Change Capacitor Bank, and Hand
-    Clean Chamber are each their own standalone subprocess (see
-    gui/subprocess_library_panel.py / SUBPROCESS_LIBRARY below) -- queue them
-    separately, in whatever order the run needs, instead of bundling them here.
+    """Compose Filling Chamber -> Ignition/Post-Ignition (xN trials) into a flat
+    Job. Startup Sequence, Clean System (Appendix P), and Hand Clean Chamber
+    (Appendix Q) are each their own standalone subprocess (see
+    gui/subprocess_library_panel.py) -- queue them separately, in whatever
+    order the run needs, instead of bundling them here. There's little enough
+    to an "end sequence" (just a default-state check the engine already runs
+    after every step, plus Clean System) that it isn't worth keeping as its
+    own master phase -- Appendix P covers it directly.
 
     Master phases are imported here (not at module top) to avoid a circular
     import (phases build StepSpecs from this module)."""
-    from procedures.master_phases import end_sequence, filling_chamber, ignition_post_ignition
+    from procedures.master_phases import filling_chamber, ignition_post_ignition
 
     steps: list[StepSpec] = []
     steps += filling_chamber.build_steps(params)
@@ -109,7 +114,6 @@ def build_experiment_job(params: RecipeParams, *, name=None) -> Job:
     for trial in range(max(1, params.num_trials)):
         steps += ignition_post_ignition.build_steps(params, trial=trial)
 
-    steps += end_sequence.build_steps(params)
-
-    job = Job(name=name or "Experiment", steps=steps, params=params.as_recipe_dict())
+    job = Job(name=name or "Experiment", steps=steps, params=params.as_recipe_dict(),
+             timing_overrides=params.timing_overrides)
     return job

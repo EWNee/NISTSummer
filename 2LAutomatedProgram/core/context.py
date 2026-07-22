@@ -125,3 +125,22 @@ class RunContext:
                 f"timings.yaml has no section '{section}' "
                 f"(needed by the procedure of the same name)."
             )
+
+
+def merge_timings(base: dict, overrides: dict) -> dict:
+    """Merge flat "section.key" -> value overrides (from a Recipe Builder
+    timing-overrides field) into a nested copy of the base timings dict.
+    Never mutates base -- the engine swaps ctx.timings to the merged result
+    only for the duration of the job that requested the overrides.
+    Malformed keys (no ".") are ignored rather than raising, since this is
+    fed from free-typed GUI input."""
+    merged = {section: (dict(values) if isinstance(values, dict) else values)
+             for section, values in base.items()}
+    for path, value in overrides.items():
+        if "." not in path:
+            continue
+        section, key = path.split(".", 1)
+        if not isinstance(merged.get(section), dict):
+            merged[section] = {}
+        merged[section][key] = value
+    return merged

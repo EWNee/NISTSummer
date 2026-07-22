@@ -2,15 +2,16 @@
 
 This is the GUI realization of Appendix K ("Request User Inputs"). Configurable:
 per-gas partial pressures (V1-V6), liquid target pressure, capacitor
-voltage+capacitance (spark energy shown as computed 1/2 C V^2), and number of
-trials. Timing values come from timings.yaml defaults (edit that file to change
-defaults).
+voltage+capacitance (spark energy shown as computed 1/2 C V^2), number of
+trials, and per-recipe timing overrides (applied on top of timings.yaml's
+defaults for just this job -- see core.context.merge_timings).
 
-"Add to Queue" builds Filling Chamber -> Ignition/Post-Ignition -> End Sequence
-via build_experiment_job() and enqueues it on the engine. Startup Sequence,
-Change Capacitor Bank, and Hand Clean Chamber are each queued separately from
-the Subprocess Library (gui/subprocess_library_panel.py), which reuses these
-same fields for the master phases that need them (see collect_params()).
+"Add to Queue" builds Filling Chamber -> Ignition/Post-Ignition (xN trials) via
+build_experiment_job() and enqueues it on the engine. Startup Sequence, Change
+Capacitor Bank, Clean System, and Hand Clean Chamber are each queued separately
+from the Subprocess Library (gui/subprocess_library_panel.py), which reuses
+these same fields (including timing overrides) for the master phases that need
+them (see collect_params()).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from gui.kv_parse import parse_kv
 from procedures.jobs import RecipeParams, build_experiment_job
 
 _MAX_CAPACITOR_KV = 15.0
@@ -90,6 +92,20 @@ class RecipeBuilderPanel(QGroupBox):
         ign_form.addRow("", self.energy_label)
         root.addWidget(ign_box)
 
+        # -- timing overrides --
+        timing_box = QGroupBox("Timing overrides (optional)")
+        timing_layout = QVBoxLayout(timing_box)
+        timing_hint = QLabel("Applied on top of timings.yaml for this recipe only, e.g. "
+                             "air_flush_chamber.flush_duration_sec=120, "
+                             "run_mixing_line.mix_duration_sec=90")
+        timing_hint.setStyleSheet("color: gray;")
+        timing_hint.setWordWrap(True)
+        timing_layout.addWidget(timing_hint)
+        self.timing_overrides_field = QLineEdit()
+        self.timing_overrides_field.setPlaceholderText("section.key=value, section.key=value, ...")
+        timing_layout.addWidget(self.timing_overrides_field)
+        root.addWidget(timing_box)
+
         name_row = QHBoxLayout()
         self.name_field = QLineEdit()
         self.name_field.setPlaceholderText("Recipe name (optional)")
@@ -116,6 +132,11 @@ class RecipeBuilderPanel(QGroupBox):
         for v, spin in self._gas_fields.items():
             if spin.value() > 0:
                 gas_targets.append({"gas_valve": v, "target_pressure_torr": spin.value()})
+        try:
+            timing_overrides = parse_kv(self.timing_overrides_field.text())
+        except ValueError as e:
+            self._log(f"Ignoring timing overrides ({e}).")
+            timing_overrides = {}
         return RecipeParams(
             gas_targets=gas_targets,
             liquid_target_pressure_torr=(self.liquid_field.value()
@@ -125,6 +146,7 @@ class RecipeBuilderPanel(QGroupBox):
             capacitor_capacitance_uf=(self.capacitance_field.value()
                                       if self.capacitance_field.value() > 0 else None),
             num_trials=self.trials_field.value(),
+            timing_overrides=timing_overrides,
         )
 
     def _add_to_queue(self):

@@ -1,19 +1,22 @@
 """Subprocess Library: a collapsible menu of every subprocess, addable individually.
 
 Two sections:
-  - Master Phases: Startup Sequence, Filling Chamber, Ignition/Post-Ignition,
-    End Sequence. These reuse whatever gas/liquid/ignition/trial values are
-    currently set in the Recipe Builder (via RecipeBuilderPanel.collect_params()),
-    so "Add Startup Sequence" honors the same fields as "Add to Queue" does.
+  - Master Phases: Startup Sequence, Filling Chamber, Ignition/Post-Ignition.
+    These reuse whatever gas/liquid/ignition/trial values are currently set in
+    the Recipe Builder (via RecipeBuilderPanel.collect_params()), so "Add
+    Startup Sequence" honors the same fields as "Add to Queue" does. There's no
+    "End Sequence" entry -- it was just a default-state check (the engine
+    already runs one after every step) plus Clean System, so Appendix P below
+    covers it directly.
   - Appendix Subprocesses (A-R): every appendix, individually queueable as a
     one-step job. A few (F, G, J, L) need extra parameters (e.g. which gas
     valve, target pressure) -- those rows get a small "key=value,..." field
     (placeholder text shows the expected keys from AppendixEntry.param_hint).
 
-Startup Sequence, Change Capacitor Bank (I), and Hand Clean Chamber (Q) live
-here rather than as Recipe Builder toggles -- queue them explicitly, in
-whatever order a given run actually needs, instead of bundling them into every
-experiment.
+Startup Sequence, Change Capacitor Bank (I), Clean System (P), and Hand Clean
+Chamber (Q) live here rather than as Recipe Builder toggles -- queue them
+explicitly, in whatever order a given run actually needs, instead of bundling
+them into every experiment.
 """
 
 from __future__ import annotations
@@ -29,33 +32,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui.kv_parse import parse_kv
 from procedures.appendix_map import APPENDIX_MAP
 from procedures.jobs import Job, appendix_step
-
-
-def _coerce(v):
-    for cast in (int, float):
-        try:
-            return cast(v)
-        except ValueError:
-            pass
-    return v
-
-
-def _parse_params(text):
-    text = text.strip()
-    if not text:
-        return {}
-    result = {}
-    for part in text.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        if "=" not in part:
-            raise ValueError(f"Invalid param {part!r}, expected key=value")
-        k, v = part.split("=", 1)
-        result[k.strip()] = _coerce(v.strip())
-    return result
 
 
 class SubprocessLibraryPanel(QGroupBox):
@@ -87,7 +66,6 @@ class SubprocessLibraryPanel(QGroupBox):
             ("Startup Sequence", self._add_startup_sequence),
             ("Filling Chamber", self._add_filling_chamber),
             ("Ignition / Post-Ignition", self._add_ignition_post_ignition),
-            ("End Sequence", self._add_end_sequence),
         ]
         for row, (label, handler) in enumerate(entries):
             grid.addWidget(QLabel(label), row, 0)
@@ -96,20 +74,22 @@ class SubprocessLibraryPanel(QGroupBox):
             grid.addWidget(btn, row, 1)
         return box
 
-    def _enqueue(self, name, steps):
-        job = Job(name=name, steps=steps)
+    def _enqueue(self, name, steps, timing_overrides=None):
+        job = Job(name=name, steps=steps, timing_overrides=timing_overrides or {})
         self._engine.enqueue_job(job)
         self._log(f"Queued job '{job.name}' ({len(job.steps)} step(s)).")
 
     def _add_startup_sequence(self):
         from procedures.master_phases import startup_sequence
         params = self._recipe_builder.collect_params()
-        self._enqueue("Startup Sequence", startup_sequence.build_steps(params))
+        self._enqueue("Startup Sequence", startup_sequence.build_steps(params),
+                      params.timing_overrides)
 
     def _add_filling_chamber(self):
         from procedures.master_phases import filling_chamber
         params = self._recipe_builder.collect_params()
-        self._enqueue("Filling Chamber", filling_chamber.build_steps(params))
+        self._enqueue("Filling Chamber", filling_chamber.build_steps(params),
+                      params.timing_overrides)
 
     def _add_ignition_post_ignition(self):
         from procedures.master_phases import ignition_post_ignition
@@ -117,12 +97,7 @@ class SubprocessLibraryPanel(QGroupBox):
         steps = []
         for trial in range(max(1, params.num_trials)):
             steps += ignition_post_ignition.build_steps(params, trial=trial)
-        self._enqueue("Ignition / Post-Ignition", steps)
-
-    def _add_end_sequence(self):
-        from procedures.master_phases import end_sequence
-        params = self._recipe_builder.collect_params()
-        self._enqueue("End Sequence", end_sequence.build_steps(params))
+        self._enqueue("Ignition / Post-Ignition", steps, params.timing_overrides)
 
     # -- appendix subprocesses -------------------------------------------------
     def _build_appendix_box(self):
@@ -150,7 +125,7 @@ class SubprocessLibraryPanel(QGroupBox):
         entry = APPENDIX_MAP[letter]
         field = self._param_fields.get(letter)
         try:
-            params = _parse_params(field.text()) if field is not None else {}
+            params = parse_kv(field.text()) if field is not None else {}
         except ValueError as e:
             self._log(f"Could not add {letter} ({entry.name}): {e}")
             return

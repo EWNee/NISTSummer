@@ -19,7 +19,7 @@ import logging
 import threading
 import time
 
-from core.context import AbortedProcedure, RunContext
+from core.context import AbortedProcedure, RunContext, merge_timings
 from core.safety import check_default_state
 from procedures.appendix_map import APPENDIX_MAP
 
@@ -170,6 +170,16 @@ class ProcedureEngine:
     def _run_job(self, job):
         self._set_running(True, job)
         self.ctx.clear_abort()
+
+        # Per-job timing overrides (from the Recipe Builder) are applied only
+        # for this job's duration, then restored -- safe because the worker
+        # thread runs one job at a time, never concurrently.
+        base_timings = self.ctx.timings
+        if job.timing_overrides:
+            self.ctx.timings = merge_timings(base_timings, job.timing_overrides)
+            self._emit(self.on_progress,
+                       f"Timing overrides for '{job.name}': {job.timing_overrides}")
+
         aborted = False
         try:
             for step in job.steps:
@@ -180,6 +190,7 @@ class ProcedureEngine:
                     aborted = True
                     break
         finally:
+            self.ctx.timings = base_timings
             self._pop_job(job)
             self._set_running(False, None)
             if aborted:
