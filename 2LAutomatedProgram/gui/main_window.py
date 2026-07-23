@@ -1,9 +1,11 @@
-"""MainWindow: assembles the automated 2L chamber GUI as a 5-tab layout.
+"""MainWindow: assembles the automated 2L chamber GUI as a 6-tab layout.
 
 Tabs (per the GUI design doc):
   - Control Center:      Manual Control Panel, Job Queue, Timing, Message
                           Window, Terminal, a single selectable pressure readout.
   - Recipe Configurator:  Job Queue, Subprocess Library, Recipe Builder.
+  - Equivalence Sweep:    2D (phi x total pressure) test-condition generator
+                          (see gui/sweep_builder_panel.py).
   - Sensors:              every live sensor readout.
   - Terminal:             a large view of the Terminal.
   - Lab Notes:            persistent freeform notebook (see gui/lab_notes_panel.py).
@@ -41,14 +43,16 @@ from gui.message_window import MessageWindow
 from gui.recipe_builder_panel import RecipeBuilderPanel
 from gui.sensor_panels import SensorGroup, SingleSensorReadout
 from gui.subprocess_library_panel import SubprocessLibraryPanel
+from gui.sweep_builder_panel import SweepBuilderPanel
 from gui.terminal_panel import TerminalPanel
 from gui.timing_panel import TimingPanel
 
 _TAB_CONTROL_CENTER = 0
 _TAB_RECIPE_CONFIGURATOR = 1
-_TAB_SENSORS = 2
-_TAB_TERMINAL = 3
-_TAB_LAB_NOTES = 4
+_TAB_SWEEP = 2
+_TAB_SENSORS = 3
+_TAB_TERMINAL = 4
+_TAB_LAB_NOTES = 5
 
 _ROOT = Path(__file__).resolve().parent.parent
 _LAB_NOTES_PATH = _ROOT / "lab_notes.md"
@@ -82,6 +86,8 @@ class MainWindow(QMainWindow):
                                                  stack.timings_path, log_fn=self._log)
         self.subprocess_library = SubprocessLibraryPanel(
             self.engine, self.recipe_builder, log_fn=self._log)
+        self.sweep_builder = SweepBuilderPanel(
+            self.engine, gases_path=stack.gases_path, log_fn=self._log)
         self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
 
         self._build_tabs()
@@ -108,6 +114,7 @@ class MainWindow(QMainWindow):
 
         self.tabs.addTab(self._build_control_center_tab(), "Control Center")
         self.tabs.addTab(self._build_recipe_configurator_tab(), "Recipe Configurator")
+        self.tabs.addTab(self._scroll(self.sweep_builder), "Equivalence Sweep")
         self.tabs.addTab(self._build_sensors_tab(), "Sensors")
         self.tabs.addTab(self._build_terminal_tab(), "Terminal")
         self.tabs.addTab(self.lab_notes, "Lab Notes")

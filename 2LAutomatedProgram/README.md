@@ -11,7 +11,7 @@ paths are isolated single-file stubs (`hardware/hvps_ignition_stub.py`,
 
 ## GUI layout
 
-Five tabs (`gui/main_window.py`):
+Six tabs (`gui/main_window.py`):
 
 - **Control Center** — Manual Control Panel, Job Queue, Timing, Message
   Window, Terminal, and a single pressure readout (pick which gauge from a
@@ -19,7 +19,9 @@ Five tabs (`gui/main_window.py`):
 - **Recipe Configurator** — Job Queue, the Subprocess Library (every master
   phase and Appendix A-R, addable individually), and the Recipe Builder
   (gas/liquid targets, ignition energy, trial count, timing overrides). Where
-  you plan a run before it starts.
+  you plan a single run before it starts.
+- **Equivalence Sweep** — generate a 2D grid of test conditions (equivalence
+  ratio × total pressure) and queue one experiment per point; see below.
 - **Sensors** — every live gauge readout at once.
 - **Terminal** — a large view of the terminal, for when you're mostly typing
   manual commands.
@@ -111,6 +113,32 @@ ignition-energy findings, anything worth writing down — saved to
 typing, and unconditionally on tab-switch-away and app close, so it isn't
 relying on you to remember to save. "Insert Timestamp" drops in a
 `## YYYY-MM-DD HH:MM` header to keep entries organized chronologically.
+
+## Equivalence-ratio / pressure sweeps
+
+The **Equivalence Sweep** tab generates a 2D grid of test conditions and queues
+one experiment per point. You configure:
+
+- a **fuel** — one valve, or a blend (set a proportion on several fuel valves,
+  e.g. V2=50, V1=50 for a 50/50 CH4/R1 blend);
+- an **oxidizer / diluent mix** — any combination of the non-fuel valves with
+  proportions (pure air, synthetic O2+N2, O2+CO2, whatever);
+- a fixed **water mole fraction** (added as liquid via LIPV);
+- **equivalence-ratio** and **total-pressure** ranges (from / to / steps);
+- trials per point and ignition energy.
+
+**Preview Grid** computes, for every (φ, P) point, the exact per-valve partial
+pressures (equivalence ratio pins fuel:O2, the oxidizer mix supplies O2 plus its
+bundled diluents, water is its mole fraction of the total) and shows them in a
+table. **Queue** then turns each row into an ordinary experiment job (identical
+to the Recipe Builder's) — nothing is queued until you press it.
+
+All the chemistry comes from `config/gases.yaml`: each species' formula (for the
+stoichiometric O2 demand) and what each supply valve currently delivers. **Edit
+that file to set your actual R1/R2/R3 formulas** or to reflect a re-plumbed
+bottle, then hit "Reload gases.yaml" in the tab — no code change. The math lives
+in `core/combustion.py` and is checked against textbook values (methane–air at
+φ=1 → 9.5 % fuel).
 
 ## Editing the procedure (for a future V3)
 

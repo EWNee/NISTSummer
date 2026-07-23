@@ -21,6 +21,7 @@ from procedures.engine import ProcedureEngine
 
 _ROOT = Path(__file__).resolve().parent.parent
 _TIMINGS = _ROOT / "config" / "timings.yaml"
+_GASES = _ROOT / "config" / "gases.yaml"
 
 
 @dataclass
@@ -33,6 +34,7 @@ class EngineStack:
     relay_backend: object
     timings: dict
     timings_path: Path
+    gases_path: Path
 
 
 def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
@@ -78,4 +80,5 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
         relay_backend=backend,
         timings=timings,
         timings_path=_TIMINGS,
+        gases_path=_GASES,
     )
