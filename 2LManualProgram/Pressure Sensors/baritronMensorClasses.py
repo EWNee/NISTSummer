@@ -156,8 +156,14 @@ class OmegaGauge:
         _A | _B | _C | _D | _F | _G | _H: 9,
     }
 
-    # fraction of the digit's peak brightness a segment must reach to count as ON
-    REL_THRESHOLD = 0.35
+    # fraction of the digit's peak brightness a segment must reach to count as ON.
+    # Segments aren't uniformly bright even when lit - thin strokes (e.g. the top
+    # bar) read dimmer than thick crossbars - so this must sit between the noise
+    # ceiling of unlit segments and the dimmest real signal, not close to the
+    # brightest segment. Measured on a live "2": off segments topped out ~31,
+    # while the dimmest lit segment read ~47; 0.15 (cutoff ~38 at peak=255)
+    # sits in that gap. The old 0.35 (cutoff ~89) was cutting off real segments.
+    REL_THRESHOLD = 0.15
     # if the brightest segment in a digit is below this, the whole digit is off/invalid
     MIN_ON_BRIGHTNESS = 30
     # half-width of the pixel patch averaged per segment (2 -> 5x5 patch)
@@ -202,18 +208,50 @@ class OmegaGauge:
         y0, y1 = max(0, y - self.SAMPLE_RADIUS), min(h, y + self.SAMPLE_RADIUS + 1)
         return float(gray[y0:y1, x0:x1].mean())
 
-    def _read_digit(self, gray: np.ndarray, digit_coords: list) -> int:
+    def _read_digit(self, gray: np.ndarray, digit_coords: list, debug: bool = False):
         brightnesses = [self._sample_segment(gray, x, y) for x, y in digit_coords]
         peak = max(brightnesses)
         if peak < self.MIN_ON_BRIGHTNESS:
             # all segments dark -> blank digit (e.g. leading-zero blanking), treat as 0
-            return 0
+            return (0, brightnesses, 0, 0.0) if debug else 0
         cutoff = peak * self.REL_THRESHOLD
         seg_val = 0
         for bit_pos, b in enumerate(brightnesses):
             if b >= cutoff:
                 seg_val |= (1 << (self.NUM_SEGS - 1 - bit_pos))
-        return self.DIGIT_MAP.get(seg_val, -1)
+        value = self.DIGIT_MAP.get(seg_val, -1)
+        return (value, brightnesses, seg_val, cutoff) if debug else value
+
+    def debug_frame(self):
+        """Grabs one frame and returns per-digit segment brightnesses/thresholds/decode
+        result without failing on a bad digit, so a misread can be diagnosed.
+
+        Returns a list of dicts (one per digit) with keys: 'labels_on' (segment
+        letters read as ON), 'brightnesses' (dict label->value), 'peak', 'cutoff',
+        'decoded' (0-9 or -1 if the ON pattern doesn't match any digit).
+        """
+        if not self.segment_coords or not self.cap.isOpened():
+            return None
+        ret, frame = self.cap.read()
+        if not ret:
+            return None
+        frame = cv2.flip(frame, -1)
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+
+        labels = _OMEGA_SEG_LABELS
+        report = []
+        for digit_coords in self.segment_coords:
+            value, brightnesses, seg_val, cutoff = self._read_digit(gray, digit_coords, debug=True)
+            on_labels = [labels[i] for i in range(len(labels))
+                         if seg_val & (1 << (self.NUM_SEGS - 1 - i))]
+            report.append({
+                "decoded": value,
+                "peak": max(brightnesses),
+                "cutoff": cutoff,
+                "labels_on": on_labels,
+                "brightnesses": dict(zip(labels, brightnesses)),
+            })
+        return report
 
     def _read_sign(self, gray: np.ndarray) -> bool:
         """Returns True if the negative-sign segment (left of the display) is lit."""
@@ -246,6 +284,15 @@ class OmegaGauge:
 
         if -1 in digits:
             print("[Omega] Warning: could not decode one or more digits.")
+            labels = _OMEGA_SEG_LABELS
+            for idx, digit_coords in enumerate(self.segment_coords):
+                if digits[idx] != -1:
+                    continue
+                _, brightnesses, seg_val, cutoff = self._read_digit(gray, digit_coords, debug=True)
+                on_labels = [labels[i] for i in range(len(labels))
+                             if seg_val & (1 << (self.NUM_SEGS - 1 - i))]
+                print(f"[Omega]   digit {idx}: peak={max(brightnesses):.1f} cutoff={cutoff:.1f} "
+                      f"ON segments={on_labels} brightnesses={[round(b, 1) for b in brightnesses]}")
             return None
 
         value = (digits[0] * 100
@@ -472,6 +519,201 @@ def run_omega_calibration_edit(camera_index: int, coords_file: Path) -> bool:
         with open(coords_file, 'w') as f:
             json.dump({"digits": digits_out, "sign": sign_out}, f, indent=2)
     return saved
+
+
+# ---------------------------------------------------------------------------
+# OMEGA auto-calibration (template-based, near zero clicks)
+# ---------------------------------------------------------------------------
+# A 14-segment digit has a fixed internal geometry, so once the display's
+# bounding box is known every segment sample point can be computed from a
+# normalized template instead of being clicked by hand.
+#
+# This template is built geometrically (not from noisy hand clicks) to hit the
+# true center of each segment, with the rightward italic slant of the OMEGA
+# font baked in: an upright cell with vertical strokes centered at y~0.28 (upper)
+# / 0.50 (middle) / 0.72 (lower), sheared right by slant*(0.5 - y). Verified
+# against a photo reading "723.02": segments a-h and the "/" slash diagonals
+# l,n land dead-center on the lit strokes.
+#
+# Each entry is the (x, y) center of a segment as a fraction of a single digit
+# cell, in label order a..n (matching OmegaGauge's bit encoding / DIGIT_MAP).
+OMEGA_SEG_TEMPLATE = [
+    (0.569, 0.050),  # a  top
+    (0.935, 0.280),  # b  upper-right vertical
+    (0.865, 0.720),  # c  lower-right vertical
+    (0.431, 0.960),  # d  bottom
+    (0.065, 0.720),  # e  lower-left vertical
+    (0.135, 0.280),  # f  upper-left vertical
+    (0.310, 0.500),  # g  middle-left
+    (0.690, 0.500),  # h  middle-right
+    (0.535, 0.280),  # i  upper-center vertical
+    (0.465, 0.720),  # j  lower-center vertical
+    (0.345, 0.280),  # k  upper-left diagonal
+    (0.725, 0.280),  # l  upper-right diagonal
+    (0.655, 0.720),  # m  lower-right diagonal
+    (0.275, 0.720),  # n  lower-left diagonal
+]
+
+# Geometry of the 5-digit block relative to the digit-to-digit pitch (fitted values).
+_OMEGA_FILL = 0.62               # digit width as a fraction of the cell pitch
+_OMEGA_HEIGHT_PER_PITCH = 1.05   # digit cell height as a multiple of the digit-to-digit pitch
+_OMEGA_SIGN_OFFSET = (-0.598, 0.399)  # negative-sign point, relative to digit-0's cell
+
+
+def omega_coords_from_centers(centers: list):
+    """Build the 5x14 segment coordinates + sign point from five clicked digit centers.
+
+    `centers` is [(x, y), ...] for digits 0..4, left to right, each being where the
+    user clicked the middle of that digit. This is the most robust anchoring method:
+    every digit gets the identical template rigidly translated onto its own clicked
+    center, so all five digits come out looking exactly the same (no per-digit
+    auto-snap to introduce inconsistent drift on sparse digits). The shared digit
+    size (dw, dh) is derived from the median center-to-center spacing so a single
+    accidental mis-click doesn't warp every digit's size.
+    """
+    xs = [c[0] for c in centers]
+    gaps = [xs[i + 1] - xs[i] for i in range(len(xs) - 1)]
+    pitch = float(np.median(gaps)) if gaps else 1.0
+    pitch = abs(pitch) or 1.0
+    dw = _OMEGA_FILL * pitch
+    dh = _OMEGA_HEIGHT_PER_PITCH * pitch
+
+    digits = []
+    for (cx, cy) in centers:
+        tlx = cx - 0.5 * dw  # cell top-left (template coords are 0..1 within the cell)
+        tly = cy - 0.5 * dh
+        digits.append([(int(round(tlx + nx * dw)), int(round(tly + ny * dh)))
+                       for nx, ny in OMEGA_SEG_TEMPLATE])
+
+    x0, y0 = centers[0]
+    tlx0 = x0 - 0.5 * dw
+    tly0 = y0 - 0.5 * dh
+    snx, sny = _OMEGA_SIGN_OFFSET
+    sign = (int(round(tlx0 + snx * dw)), int(round(tly0 + sny * dh)))
+    return digits, sign, dw
+
+
+def run_omega_calibration_auto(camera_index: int, coords_file: Path) -> bool:
+    """Five-click calibration: click the center of each of the five digits,
+    left to right, and the identical 14-seg template is placed rigidly at each
+    clicked point (same shape and size for every digit - no independent
+    per-digit auto-snap, which is what let sparse digits like '1' or '5'
+    drift out of alignment with their neighbors).
+
+    Clicking every digit's center (rather than inferring positions from a
+    detected box or a 2-point span) is the most robust anchor: a human can
+    always point at where a digit sits even when it's dim or blank, and it
+    guarantees every digit looks the same because they all get the same
+    template translated by a known-good point.
+
+    Keys: click x5 = place grid (one click per digit, left to right),
+    'c' clear/redo clicks, arrows nudge the whole grid, 's'/Enter save,
+    'q' quit. Returns True if coordinates were saved.
+    """
+    cap = _open_omega_camera(camera_index)
+    if not cap.isOpened():
+        print(f"[Omega] Auto-calibration error: could not open camera {camera_index}.")
+        return False
+
+    _ORDINALS = ["1st", "2nd", "3rd", "4th", "5th"]
+
+    # state["coords"] holds the current [digits + [sign]] once all 5 centers are clicked.
+    # state["clicks"] holds 0-5 clicked digit centers, left to right.
+    state = {"coords": None, "clicks": [], "saved": False,
+             "status": f"click center of the {_ORDINALS[0]} digit (leftmost)"}
+
+    def place_grid():
+        digits, sign, dw = omega_coords_from_centers(state["clicks"])
+        state["coords"] = digits + [[sign]]
+        state["status"] = "grid placed - nudge with arrows if needed, then save"
+
+    def shift_all(dx, dy):
+        if state["coords"] is None:
+            return
+        for group in state["coords"]:
+            for i, (px, py) in enumerate(group):
+                group[i] = (px + dx, py + dy)
+
+    def on_mouse(event, x, y, flags, param):
+        if event != cv2.EVENT_LBUTTONDOWN:
+            return
+        if len(state["clicks"]) >= 5:
+            state["clicks"] = []  # start a fresh set of 5
+            state["coords"] = None
+        state["clicks"].append((x, y))
+        n = len(state["clicks"])
+        if n < 5:
+            state["status"] = f"click center of the {_ORDINALS[n]} digit"
+        else:
+            place_grid()
+
+    win = "OMEGA Auto Calibration"
+    cv2.namedWindow(win)
+    cv2.setMouseCallback(win, on_mouse)
+
+    _KEY_LEFT, _KEY_RIGHT, _KEY_UP, _KEY_DOWN = 2424832, 2555904, 2490368, 2621440
+
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame = cv2.flip(frame, -1)
+            overlay = frame.copy()
+
+            # Draw the clicked digit centers (magenta).
+            for cpt in state["clicks"]:
+                cv2.drawMarker(overlay, cpt, (255, 0, 255), cv2.MARKER_CROSS, 14, 2)
+
+            # Draw current template points.
+            if state["coords"] is not None:
+                sign_index = len(state["coords"]) - 1
+                for gi, group in enumerate(state["coords"]):
+                    color = (255, 255, 0) if gi == sign_index else (0, 200, 0)
+                    for (px, py) in group:
+                        cv2.circle(overlay, (int(px), int(py)), OmegaGauge.SAMPLE_RADIUS + 2, color, -1)
+
+            cv2.rectangle(overlay, (0, 0), (overlay.shape[1], 44), (0, 0, 0), -1)
+            cv2.putText(overlay, state["status"], (10, 18),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+            cv2.putText(overlay, "click each digit's center, left to right  c=redo  arrows=nudge  s=save  q=quit",
+                        (10, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (180, 180, 180), 1)
+
+            cv2.imshow(win, overlay)
+            key = cv2.waitKeyEx(1)
+            if key == -1:
+                continue
+            if key == _KEY_LEFT:
+                shift_all(-1, 0)
+            elif key == _KEY_RIGHT:
+                shift_all(1, 0)
+            elif key == _KEY_UP:
+                shift_all(0, -1)
+            elif key == _KEY_DOWN:
+                shift_all(0, 1)
+            elif key & 0xFF in (ord('c'), ord('C')):
+                state["clicks"] = []
+                state["coords"] = None
+                state["status"] = f"click center of the {_ORDINALS[0]} digit (leftmost)"
+            elif key & 0xFF in (ord('s'), ord('S')) or key in (13, 10):
+                if state["coords"] is not None:
+                    state["saved"] = True
+                    break
+                state["status"] = "nothing to save - click all 5 digit centers first"
+            elif key & 0xFF in (ord('q'), ord('Q')) or key == 27:
+                break
+    finally:
+        cv2.destroyWindow(win)
+        cap.release()
+
+    if not state["saved"] or state["coords"] is None:
+        return False
+
+    digits_out = [[list(pt) for pt in digit] for digit in state["coords"][:-1]]
+    sign_out = list(state["coords"][-1][0])
+    with open(coords_file, 'w') as f:
+        json.dump({"digits": digits_out, "sign": sign_out}, f, indent=2)
+    return True
 
 
 # ==========================================

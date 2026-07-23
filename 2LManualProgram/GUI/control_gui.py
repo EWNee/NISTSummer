@@ -43,7 +43,7 @@ from baritronMensorClasses import (  # noqa: E402
     BaratronGauge,
     MensorCPT6100Gauge,
     OmegaGauge,
-    run_omega_calibration,
+    run_omega_calibration_auto,
     run_omega_calibration_edit,
 )
 
@@ -529,7 +529,7 @@ class OmegaSensorPanel(SensorPanel):
             if edit:
                 ok = run_omega_calibration_edit(camera_index, OmegaGauge.DEFAULT_COORDS_FILE)
             else:
-                ok = run_omega_calibration(camera_index, OmegaGauge.DEFAULT_COORDS_FILE)
+                ok = run_omega_calibration_auto(camera_index, OmegaGauge.DEFAULT_COORDS_FILE)
         except Exception as e:
             self.log_fn(f"{action_name} failed: {e}")
             ok = False

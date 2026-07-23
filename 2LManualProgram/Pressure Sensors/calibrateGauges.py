@@ -13,14 +13,29 @@ the results are plotted and saved.
 import concurrent.futures
 import csv
 import json
+import sys
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 import matplotlib.pyplot as plt
 
 from baritronMensorClasses import BaratronGauge, MensorCPT6100Gauge, OmegaGauge
 
+BASE_DIR = Path(__file__).resolve().parent.parent  # 2LManualProgram/
+sys.path.insert(0, str(BASE_DIR / "Modbus"))
+
+from modbus import control_relay  # noqa: E402
+
 REFERENCE_NAME = "Baratron"
+
+# Relay numbers (1-32, see GUI/control_gui.py RELAY_LABELS) for the solenoid
+# valves that are opened by default before calibration starts.
+DEFAULT_VALVE_RELAYS = {
+    "SPTV": 11,
+    "PVV": 12,
+    "LIPV": 13,
+}
 
 
 def prompt_int(message, minimum=2):
@@ -35,6 +50,58 @@ def prompt_int(message, minimum=2):
             print(f"Please enter a value >= {minimum}.")
             continue
         return value
+
+
+def prompt_relay_numbers():
+    """Asks which relays (solenoid valves) to open before calibration.
+
+    Returns a list of relay numbers (1-32).
+    """
+    default_desc = ", ".join(f"{name} ({num})" for name, num in DEFAULT_VALVE_RELAYS.items())
+    choice = input(
+        f"\nOpen default valves {default_desc}? [Y/n], or enter custom relay "
+        "numbers (comma-separated, 1-32), or 'none': "
+    ).strip()
+
+    if choice == "" or choice.lower() == "y":
+        return list(DEFAULT_VALVE_RELAYS.values())
+    if choice.lower() in ("n", "none"):
+        return []
+
+    relay_numbers = []
+    for part in choice.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            num = int(part)
+        except ValueError:
+            print(f"Ignoring invalid relay number: {part}")
+            continue
+        if 1 <= num <= 32:
+            relay_numbers.append(num)
+        else:
+            print(f"Ignoring out-of-range relay number: {num}")
+    return relay_numbers
+
+
+def open_valves(relay_numbers):
+    """Turns on the given relays (1-32). Returns the ones that succeeded."""
+    opened = []
+    for relay_num in relay_numbers:
+        if control_relay(channel_in=relay_num - 1, control_action="ON"):
+            print(f"[Relay {relay_num}] Opened.")
+            opened.append(relay_num)
+        else:
+            print(f"[Relay {relay_num}] Failed to open.")
+    return opened
+
+
+def close_valves(relay_numbers):
+    """Turns off the given relays (1-32)."""
+    for relay_num in relay_numbers:
+        if not control_relay(channel_in=relay_num - 1, control_action="OFF"):
+            print(f"[Relay {relay_num}] Failed to close.")
 
 
 def read_all_gauges(gauges):
@@ -63,13 +130,7 @@ def read_all_gauges(gauges):
     return results
 
 
-def main():
-    print("=== Gauge Cross-Calibration ===\n")
-
-    num_steps = prompt_int(
-        "Enter the number of pressure steps to sample (starting from vacuum): "
-    )
-
+def _run_calibration(num_steps):
     print("\nInitializing gauges...")
     gauges = {
         "Baratron": BaratronGauge(port_input=3),
@@ -171,6 +232,24 @@ def main():
     print(f"Fit coefficients saved to {fit_file}")
 
     plt.show()
+
+
+def main():
+    print("=== Gauge Cross-Calibration ===\n")
+
+    num_steps = prompt_int(
+        "Enter the number of pressure steps to sample (starting from vacuum): "
+    )
+
+    relay_numbers = prompt_relay_numbers()
+    opened_relays = open_valves(relay_numbers) if relay_numbers else []
+
+    try:
+        _run_calibration(num_steps)
+    finally:
+        if opened_relays:
+            print("\nClosing valves...")
+            close_valves(opened_relays)
 
 
 if __name__ == "__main__":
