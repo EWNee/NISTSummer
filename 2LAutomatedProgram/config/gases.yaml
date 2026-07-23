@@ -45,3 +45,8 @@ supply_valves:
 
 # Liquid injection port (LIPV, Appendix F) delivers:
 liquid: {H2O: 1.0}
+
+# Optional friendly display names for valves, shown in the Sweep Builder UI.
+# A valve not listed here falls back to its species list (e.g. "O2/N2").
+display_names:
+  V4: air

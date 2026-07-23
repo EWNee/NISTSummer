@@ -6,13 +6,16 @@ Provides:
   - "Abort Sub-process": stops the current step/job and unlocks manual control
     (does NOT auto-advance to the next job -- an abort mid-subprocess likely
     leaves the chamber non-default).
-  - "Remove selected": drops a queued (not-yet-running) job.
+  - "Remove selected": drops the queued (not-yet-running) jobs that are
+    selected. The tree is in extended-selection mode, so ctrl-click and
+    shift-click pick multiple jobs to remove at once.
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QGroupBox,
     QHBoxLayout,
     QPushButton,
@@ -43,6 +46,8 @@ class JobQueuePanel(QGroupBox):
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Job / Sub-process", "ETA / Status"])
         self.tree.setColumnWidth(0, 300)
+        # ctrl-click / shift-click to select several jobs to remove at once.
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
         layout.addWidget(self.tree)
 
         btn_row = QHBoxLayout()
@@ -51,7 +56,7 @@ class JobQueuePanel(QGroupBox):
         self.abort_btn.setEnabled(False)
         btn_row.addWidget(self.abort_btn)
 
-        self.remove_btn = QPushButton("Remove selected job")
+        self.remove_btn = QPushButton("Remove selected jobs")
         self.remove_btn.clicked.connect(self._remove_selected)
         btn_row.addWidget(self.remove_btn)
         layout.addLayout(btn_row)
@@ -99,12 +104,17 @@ class JobQueuePanel(QGroupBox):
         self._engine.abort_current_subprocess()
 
     def _remove_selected(self):
-        item = self.tree.currentItem()
-        if item is None:
-            return
-        while item.parent() is not None:
-            item = item.parent()
-        job_id = item.data(0, Qt.UserRole)
-        if job_id is not None:
+        # Map every selected row (job or sub-process) up to its top-level job,
+        # de-duplicate, and remove them all. Selecting several steps of one job
+        # -- or the job plus some of its steps -- removes that one job once.
+        job_ids = []
+        for item in self.tree.selectedItems():
+            while item.parent() is not None:
+                item = item.parent()
+            job_id = item.data(0, Qt.UserRole)
+            if job_id is not None and job_id not in job_ids:
+                job_ids.append(job_id)
+        for job_id in job_ids:
             self._engine.remove_job(job_id)
+        if job_ids:
             self.refresh_queue()

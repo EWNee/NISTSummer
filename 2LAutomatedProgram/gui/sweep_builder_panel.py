@@ -45,9 +45,7 @@ _MAX_CAPACITOR_KV = 15.0
 
 
 def _valve_label(valve, gases):
-    comp = gases.supply_valves.get(valve, {})
-    species = "/".join(comp.keys()) if comp else valve
-    return f"{valve} ({species})"
+    return f"{valve} ({gases.valve_display(valve)})"
 
 
 class _ComponentRow:

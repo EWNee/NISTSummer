@@ -51,6 +51,7 @@ class GasesConfig:
     species: dict            # name -> {element: count}
     supply_valves: dict      # valve -> {species: mole_fraction}
     liquid: dict             # {species: mole_fraction}
+    display_names: dict      # valve -> friendly label (optional; falls back to species list)
 
     @classmethod
     def load(cls, path=_CONFIG_PATH) -> "GasesConfig":
@@ -59,7 +60,16 @@ class GasesConfig:
             species=data.get("species", {}),
             supply_valves=data.get("supply_valves", {}),
             liquid=data.get("liquid", {}),
+            display_names=data.get("display_names", {}),
         )
+
+    def valve_display(self, valve: str) -> str:
+        """Friendly label for a valve's contents -- the configured display_name
+        if set, else the species list (e.g. 'O2/N2')."""
+        if valve in self.display_names:
+            return str(self.display_names[valve])
+        comp = self.supply_valves.get(valve, {})
+        return "/".join(comp.keys()) if comp else valve
 
     # -- per-valve properties ------------------------------------------------
     def valve_o2_demand(self, valve: str) -> float:
