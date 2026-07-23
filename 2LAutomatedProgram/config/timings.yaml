@@ -1,60 +1,111 @@
-# All wait times in seconds and pressures in Torr unless noted.
-# Per procedure notes: these are not final and should be tuned through testing.
+# All wait times in seconds, pressures in Torr, rates in Torr/min unless noted.
+#
+# Per ProcedureV2.docx: every value here is marked "not final" -- these are
+# starting points to be optimized through testing. Edit freely; no code change
+# is needed to retune the procedure.
+#
+# Sections are namespaced by APPENDIX MODULE NAME (procedures/appendix/<name>.py),
+# never by appendix letter -- so a V3 relettering never invalidates this file.
 
-air_purge_chamber:
-  purge_wait: 300 # 5 minutes
+global:
+  watchdog_on_sec: 0.25
+  watchdog_off_sec: 44.75
+  default_state_poll_sec: 0.5
+  sensor_poll_sec: 1.0        # default polling interval for wait_until_* helpers
 
-n2_purge_mixing_lines:
-  n2_fill_wait: 15
-  settle_wait: 60
-  vent_wait: 30
+# --- Appendix A ---
+air_flush_chamber:
+  flush_duration_sec: 300       # 5 minutes
+  vrv_relief_duration_sec: 2
 
+# --- Appendix B ---
+vacuum_test:
+  vacuum_threshold_torr: 0.1    # dP below which final vacuum pressure is recorded
+  vacuum_timeout_sec: 600
+  leak_check_duration_sec: 15   # window over which pressure climb (leak rate) is measured
+  vrv_relief_duration_sec: 2
+
+# --- Appendix C ---
 post_ignition_purge_chamber:
-  n2_wait: 10
-  air_wait: 600 # 10 minutes
+  pvv_settle_sec: 0.5
+  n2_purge_sec: 10
+  air_purge_sec: 600            # 10 minutes
 
-vacuum_chamber:
-  inlet_settle_wait: 5
-  vacuum_threshold_torr: 0.1
+# --- Appendix D ---
+evacuate_chamber_with_mixing_pump:
+  mp32_settle_sec: 5
+  vacuum_target_torr: 0.1       # SPT must read below this
+  vacuum_timeout_sec: 600
+  vrv_relief_duration_sec: 2
 
+# --- Appendix E ---
 run_mixing_line:
-  mix_wait: 120 # 2 minutes
-  pressure_steady_threshold_torr_per_min: 0.02
-  pressure_log_interval: 60
+  mix_duration_sec: 120         # 2 minutes
+  steady_threshold_torr_per_min: 0.02
+  log_interval_sec: 60
 
+# --- Appendix F ---
 add_liquid_reactants:
-  pressure_steady_threshold_torr_per_min: 0.02
-  pressure_log_interval: 60
-  max_retries: 1
-  fill_tolerance_torr: 0.5
+  dose_tolerance_torr: 0.5
+  dose_timeout_sec: 300
+  steady_threshold_torr_per_min: 0.02
+  log_interval_sec: 60
+  deviation_threshold_torr: 1.0   # if final pressure is off target by more than this, repeat
+  max_repeat_attempts: 3
 
+# --- Appendix G ---
 add_gas_reactants:
-  manifold_fill_wait: 5
-  pressure_steady_threshold_torr_per_min: 0.02
-  pressure_log_interval: 60
-  max_retries: 1
-  fill_tolerance_torr: 0.5
+  manifold_fill_wait_sec: 5
+  dose_tolerance_torr: 0.5
+  dose_timeout_sec: 300
+  steady_threshold_torr_per_min: 0.02
+  log_interval_sec: 60
 
-purge_manifold:
-  vacuum_wait: 15
+# --- Appendix H ---
+evacuate_manifold:
+  mvv_evac_sec: 15
+  vrv_relief_duration_sec: 2
 
+# --- Appendix I ---
+change_capacitor_bank:
+  # Mostly human-facing; no automated timings. Present for completeness.
+  discharge_settle_sec: 5
+
+# --- Appendix J ---
 additional_fuel_reactants:
-  wait: 15
+  evac_settle_sec: 15
+  swap_settle_sec: 15
+  vrv_relief_duration_sec: 2
 
-purge_reactant_line:
-  purge_wait: 5
+# --- Appendix L ---
+evacuate_and_fill_reactant_lines:
+  evac_settle_sec: 5
+  vrv_relief_duration_sec: 2
 
+# --- Appendix M ---
 purge_liquid_line:
-  purge_wait: 5
+  purge_settle_sec: 5
+  vrv_relief_duration_sec: 2
 
+# --- Appendix N ---
 check_vp_mp_function:
-  run_wait: 2
+  # Human-facing pauses; run_wait is how long each pump stays on before prompting.
+  run_wait_sec: 2
 
+# --- Appendix P ---
 clean_system:
-  vacuum_wait: 3600 # 1 hour
+  deep_pumpdown_sec: 3600       # 1 hour
   fill_pressure_torr: 800
   vent_pressure_torr: 760
   vent_threshold_torr: 5
+  pressure_timeout_sec: 1200
 
-ignition:
+# --- Appendix R ---
+vacuum_vent_chamber:
+  evac_duration_sec: 60         # 1 minute
+  vrv_relief_duration_sec: 2
+
+# --- Master phase: Ignition / Post-Ignition ---
+ignition_post_ignition:
+  air_flood_duration_sec: 10    # open V4, wait, close V4
   daq_head_start_ms: 15

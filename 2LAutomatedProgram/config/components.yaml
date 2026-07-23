@@ -1,85 +1,237 @@
-# Hardware connection mapping for component labels used throughout the procedure code.
-# `connection` is a free-form dict consumed by the driver layer in hardware/base.py
-# (currently stubbed - fill in interface/channel once hardware is finalized).
+# Hardware component table for the 2L chamber automated procedure.
+# Mirrors Table 1 ("Component Key") in ProcedureV2.docx. Relay numbers match
+# RELAY_LABELS in 2LManualProgram/GUI/control_gui.py exactly.
 #
-# All automated actuators (solenoid valves, 3-way valves, pumps) load as AC.
-# Pressure transducers load as SC.
-# Manual valves are NOT listed here — procedures prompt the operator directly.
+# kind values:
+#   valve            - AC, open/close aliases
+#   three_way_valve   - AC, no open/close alias, named plumbing states
+#   pump              - AC, on/off aliases
+#   manual_valve      - ManualAC, no relay, operator confirms via prompt
+#   sensor            - SC, backed by one or more real gauges (see sensor_backends below)
+#   placeholder_actuator - AC-shaped but partially/fully stubbed (HVPS/ignition leads)
+#   placeholder_sensor   - SC-shaped but stubbed (DPT)
+#   reserved          - excluded from the component model entirely (watchdog)
+#
+# group values control which QGroupBox a component's button lands in on the
+# Manual Control Panel placeholder layout (see gui/schematic_layout.py):
+#   gas_supply, manifold_vacuum, mixing_line, chamber_liquid_injection, ignition
 
-solenoid_valves:
+components:
   V1:
-    description: Supply valve 1
-    connection: { interface: TODO, channel: TODO }
-  V2:
-    description: Supply valve 2
-    connection: { interface: TODO, channel: TODO }
-  V3:
-    description: Supply valve 3
-    connection: { interface: TODO, channel: TODO }
-  V4:
-    description: Supply valve 4 (R1 line)
-    connection: { interface: TODO, channel: TODO }
-  V5:
-    description: Supply valve 5 (R2 line)
-    connection: { interface: TODO, channel: TODO }
-  V6:
-    description: Supply valve 6
-    connection: { interface: TODO, channel: TODO }
-  MVV:
-    description: Manifold vacuum valve
-    connection: { interface: TODO, channel: TODO }
-  VRV:
-    description: Vacuum relief valve
-    connection: { interface: TODO, channel: TODO }
-  MPIV:
-    description: Mixing pump inlet valve
-    connection: { interface: TODO, channel: TODO }
-  GIV:
-    description: Gas inlet valve
-    connection: { interface: TODO, channel: TODO }
-  N2IV:
-    description: N2 inlet valve
-    connection: { interface: TODO, channel: TODO }
-  LIPV:
-    description: Liquid injection port valve
-    connection: { interface: TODO, channel: TODO }
-  SPTV:
-    description: Static pressure transducer valve
-    connection: { interface: TODO, channel: TODO }
-  PVV:
-    description: Purge vent valve
-    connection: { interface: TODO, channel: TODO }
+    description: "CO2 / R1 Supply"
+    kind: valve
+    relay: 1
+    default_state: closed
+    elevated_state: open
+    group: gas_supply
 
-three_way_valves:
+  V2:
+    description: "CH4 / R2 Supply"
+    kind: valve
+    relay: 2
+    default_state: closed
+    elevated_state: open
+    group: gas_supply
+
+  V3:
+    description: "R3 Supply"
+    kind: valve
+    relay: 3
+    default_state: closed
+    elevated_state: open
+    group: gas_supply
+
+  V4:
+    description: "Air Supply"
+    kind: valve
+    relay: 4
+    default_state: closed
+    elevated_state: open
+    group: gas_supply
+
+  V5:
+    description: "O2 Supply"
+    kind: valve
+    relay: 5
+    default_state: closed
+    elevated_state: open
+    group: gas_supply
+
+  V6:
+    description: "N2 Supply"
+    kind: valve
+    relay: 6
+    default_state: closed
+    elevated_state: open
+    group: gas_supply
+
+  MVV:
+    description: "Manifold vacuum valve"
+    kind: valve
+    relay: 7
+    default_state: closed
+    elevated_state: open
+    group: manifold_vacuum
+
+  N2IV:
+    description: "N2 inlet valve"
+    kind: valve
+    relay: 8
+    default_state: closed
+    elevated_state: open
+    group: manifold_vacuum
+
+  MPIV:
+    description: "Mixing pump inlet valve"
+    kind: valve
+    relay: 9
+    default_state: closed
+    elevated_state: open
+    group: mixing_line
+
+  GIV:
+    description: "Gas inlet valve"
+    kind: valve
+    relay: 10
+    default_state: closed
+    elevated_state: open
+    group: chamber_liquid_injection
+
+  SPTV:
+    description: "Static pressure transducer valve"
+    kind: valve
+    relay: 11
+    default_state: closed
+    elevated_state: open
+    group: chamber_liquid_injection
+
+  PVV:
+    description: "Purge vent valve"
+    kind: valve
+    relay: 12
+    default_state: closed
+    elevated_state: open
+    group: manifold_vacuum
+
+  LIPV:
+    description: "Liquid injection port valve"
+    kind: valve
+    relay: 13
+    default_state: closed
+    elevated_state: open
+    group: chamber_liquid_injection
+
   MP31:
-    description: Mixing pump 3-way valve 1
-    connection: { interface: TODO, channel: TODO }
+    description: "Mixing pump 3-way valve 1"
+    kind: three_way_valve
+    relay: 14
+    default_state: manifold_in_chamber_out
+    elevated_state: mixing_line_in_chamber_out
     default_label: "Manifold in, chamber out"
     elevated_label: "Mixing line in, chamber out"
+    group: mixing_line
+
   MP32:
-    description: Mixing pump 3-way valve 2
-    connection: { interface: TODO, channel: TODO }
-    default_label: "Mixing line in, chamber out"
-    elevated_label: "Vacuum in, chamber out"
+    description: "Mixing pump 3-way valve 2"
+    kind: three_way_valve
+    relay: 15
+    default_state: vacuum_in_chamber_out
+    elevated_state: mixing_line_in_chamber_out
+    default_label: "Vacuum in, chamber out"
+    elevated_label: "Mixing line in, chamber out"
+    group: mixing_line
 
-pumps:
+  VRV:
+    description: "Vacuum relief valve"
+    kind: valve
+    relay: 16
+    default_state: closed
+    elevated_state: open
+    group: manifold_vacuum
+
+  MV1:
+    description: "Manual valve 1 (CO2/R1 in, manifold out)"
+    kind: manual_valve
+    relay: null
+    default_state: co2_in_manifold_out
+    elevated_state: r1_in_manifold_out
+    default_label: "CO2 in, manifold out"
+    elevated_label: "R1 in, manifold out"
+    group: gas_supply
+
+  MV2:
+    description: "Manual valve 2 (CH4/R2 in, manifold out)"
+    kind: manual_valve
+    relay: null
+    default_state: ch4_in_manifold_out
+    elevated_state: r2_in_manifold_out
+    default_label: "CH4 in, manifold out"
+    elevated_label: "R2 in, manifold out"
+    group: gas_supply
+
+  MEV:
+    description: "Manual exhaust valve"
+    kind: manual_valve
+    relay: null
+    default_state: chamber_in_vent_out
+    elevated_state: chamber_in_vacuum_out
+    default_label: "Chamber in, vent out"
+    elevated_label: "Chamber in, vacuum out"
+    group: chamber_liquid_injection
+
   MP:
-    description: Mixing pump
-    connection: { interface: TODO, channel: TODO }
-  VP:
-    description: Vacuum pump
-    connection: { interface: TODO, channel: TODO }
+    description: "Mixing pump"
+    kind: pump
+    relay: 31
+    default_state: off
+    elevated_state: on
+    group: mixing_line
 
-pressure_sensors:
-  SPT1:
-    description: Static pressure transducer 1
-    connection: { interface: TODO, channel: TODO }
-    units: torr
-  SPT2:
-    description: Static pressure transducer 2
-    connection: { interface: TODO, channel: TODO }
-    units: torr
+  VP:
+    description: "Vacuum pump"
+    kind: pump
+    relay: 30
+    default_state: off
+    elevated_state: on
+    group: manifold_vacuum
+
+  SPT:
+    description: "Static pressure transducer"
+    kind: sensor
+    relay: null
+    unit: Torr
+    # Which real gauge(s) back "SPT" is not yet pinned down by the procedure
+    # doc -- expose all three, pick the authoritative one per-check later.
+    sensor_backends: [baritron, mensor, omega]
+    group: chamber_liquid_injection
+
+  HVPS:
+    description: "High voltage power supply"
+    kind: placeholder_actuator
+    relay: 29
+    default_state: off
+    elevated_state: on
+    group: ignition
+    note: "Relay (on/off) is real. Trigger + current-draw readback are stubbed, see hardware/hvps_ignition_stub.py"
+
+  WD:
+    description: "Watchdog"
+    kind: reserved
+    relay: 32
+    group: system
+    note: "Owned entirely by hardware/watchdog.py::WatchdogPulser. Excluded from the component model, default-state checks, and the manual control panel."
+
   DPT:
-    description: Dynamic pressure transducer
-    connection: { interface: TODO, channel: TODO }
-    units: psi
+    description: "Dynamic pressure transducer"
+    kind: placeholder_sensor
+    relay: null
+    unit: Torr
+    group: ignition
+    note: "Hardware not yet available, see hardware/dpt_stub.py"
+
+  IGT_IGB:
+    description: "Ignition leads (trigger / box)"
+    kind: placeholder_actuator
+    relay: null
+    group: ignition
+    note: "No relay assigned in the procedure doc. Owned by hardware/hvps_ignition_stub.py::IgnitionSystem.trigger()"

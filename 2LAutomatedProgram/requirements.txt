@@ -1,1 +1,6 @@
+PySide6
 pyyaml
+# Real-hardware runs also need the drivers used by 2LManualProgram:
+#   pyserial   (Baratron / Mensor gauges)
+#   opencv-python + numpy   (Omega camera OCR gauge)
+# --simulate mode needs none of these.

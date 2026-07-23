@@ -1,0 +1,73 @@
+"""Ignition system placeholder.
+
+The ignition circuit is not working yet, so the trigger + DAQ-start path and the
+HVPS current-draw readback are stubbed. The HVPS on/off relay (relay 29) IS
+real and wired through the normal component layer, so hvps_on()/hvps_off() work
+today.
+
+When the ignition hardware comes online, this is the ONE file to fill in:
+implement read_current_draw() and trigger(). Nothing that calls IgnitionSystem
+(ignition_post_ignition.py, change_capacitor_bank.py) needs to change.
+"""
+
+from __future__ import annotations
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class IgnitionSystem:
+    def __init__(self, hvps_component, ctx=None):
+        """
+        :param hvps_component: the HVPS AC component (relay 29) from the registry
+        :param ctx: optional RunContext for narration/logging
+        """
+        self._hvps = hvps_component
+        self._ctx = ctx
+
+    def bind_context(self, ctx):
+        self._ctx = ctx
+
+    def _log(self, msg):
+        if self._ctx is not None:
+            self._ctx.log(msg)
+        else:
+            logger.info(msg)
+
+    # -- real today ----------------------------------------------------------
+    def hvps_on(self):
+        self._hvps.elevate()
+        self._log("HVPS on.")
+
+    def hvps_off(self):
+        self._hvps.default()
+        self._log("HVPS off.")
+
+    @property
+    def hvps_is_on(self) -> bool:
+        return self._hvps.is_elevated
+
+    # -- stubbed until ignition hardware is available ------------------------
+    def read_voltage(self) -> float:
+        raise NotImplementedError(
+            "HVPS voltage readback not yet implemented (ignition circuit offline)."
+        )
+
+    def read_current_draw(self) -> float:
+        raise NotImplementedError(
+            "HVPS current-draw readback not yet implemented (ignition circuit offline)."
+        )
+
+    def trigger(self, daq_head_start_ms: float = 15.0):
+        """Fire the spark. Also starts the DAQ with a head start (per procedure).
+        Not implemented until the ignition circuit is working."""
+        raise NotImplementedError(
+            "Ignition trigger + DAQ start not yet implemented (ignition circuit offline)."
+        )
+
+    def discharge_capacitor(self):
+        """Software-commanded capacitor discharge (Appendix I). Stubbed."""
+        raise NotImplementedError(
+            "Software capacitor discharge not yet implemented (ignition circuit offline)."
+        )
