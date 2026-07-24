@@ -104,7 +104,13 @@ class SweepBuilderPanel(QGroupBox):
         note = QLabel("Fuels & gamma from config/fuels_gamma.csv.")
         note.setStyleSheet("color: gray;")
         reload_row.addWidget(note, stretch=1)
+        self.edit_gamma_btn = QPushButton("Edit Gamma Table...")
+        self.edit_gamma_btn.setToolTip("Edit/add fuels directly; saves to "
+                                       "config/fuels_gamma.csv and reloads here.")
+        self.edit_gamma_btn.clicked.connect(self._open_gamma_editor)
+        reload_row.addWidget(self.edit_gamma_btn)
         self.reload_btn = QPushButton("Reload gamma table")
+        self.reload_btn.setToolTip("Re-read the CSV from disk (e.g. after editing it externally).")
         self.reload_btn.clicked.connect(self._reload_gamma)
         reload_row.addWidget(self.reload_btn)
         root.addLayout(reload_row)
@@ -257,6 +263,15 @@ class SweepBuilderPanel(QGroupBox):
         for r in self._fuel_rows:
             r.refresh_fuels(self._gamma)
         self._log(f"Reloaded gamma table ({len(self._gamma.names())} fuels).")
+
+    def _open_gamma_editor(self):
+        if not self._gamma_path:
+            self._log("No gamma-table file path configured; cannot edit.")
+            return
+        from gui.gamma_table_dialog import GammaTableDialog
+        dlg = GammaTableDialog(self._gamma, self._gamma_path, log_fn=self._log, parent=self)
+        if dlg.exec():
+            self._reload_gamma()
 
     # -- preview -------------------------------------------------------------
     def _preview(self):

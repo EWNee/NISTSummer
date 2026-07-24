@@ -91,6 +91,10 @@ class GammaTable:
     def names(self):
         return list(self._entries.keys())
 
+    def entries(self):
+        """FuelEntry list in file order (for the GUI editor)."""
+        return list(self._entries.values())
+
     def get(self, name) -> FuelEntry:
         try:
             return self._entries[name]
@@ -100,6 +104,16 @@ class GammaTable:
 
     def gamma(self, name) -> float:
         return self.get(name).gamma
+
+
+def write_gamma_csv(path, rows):
+    """Write a gamma table CSV from `rows` (iterable of dicts keyed by
+    GammaTable.COLUMNS). Used by the GUI editor. Overwrites `path`."""
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=GammaTable.COLUMNS)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow({k: r.get(k, "") for k in GammaTable.COLUMNS})
 
 
 def _num(v):

@@ -141,10 +141,14 @@ liquid (LIPV). **Queue** turns each row into an ordinary experiment job
 
 **γ (the stoichiometric O2 demand per mole of fuel) lives in
 `config/fuels_gamma.csv`** — one row per fuel (name, chemical name, numH, numF,
-gamma, MW), seeded from `gamma_refrigerants.xlsx`. Add or edit a fuel there and
-hit "Reload gamma table" in the tab; no code change. The math lives in
-`core/combustion.py` and is checked (`tests_manual/check_combustion.py`) against
-the raw formula and the textbook methane–air value (φ=1 → 9.5 % fuel).
+gamma, MW), seeded from `gamma_refrigerants.xlsx`. Edit it right in the GUI:
+**"Edit Gamma Table…"** opens a grid where you can change any value, "Add Fuel"
+appends a row, and "Delete Selected" removes rows; Save validates (unique names,
+numeric fields, gamma required) and writes the CSV, and the dropdowns reload
+immediately. "Reload gamma table" re-reads the file if you edit it externally
+instead. The math lives in `core/combustion.py` and is checked
+(`tests_manual/check_combustion.py`) against the raw formula and the textbook
+methane–air value (φ=1 → 9.5 % fuel).
 
 ## Editing the procedure (for a future V3)
 
