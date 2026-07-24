@@ -1,17 +1,20 @@
-
 import nidaqmx
 
-sens_mult = 1000/10.22
-psi2tor = 51.7149326
+SENSITIVITY_MV_PER_PSI = 10.22
+PSI_TO_TORR = 51.71493
+MULTIPLIER_TORR = (1000.0 / SENSITIVITY_MV_PER_PSI) * PSI_TO_TORR
 
 with nidaqmx.Task() as task:
-    task.ai_channels.add_ai_voltage_chan("cDAQ1Mod1/ai0") # connect to daq
+    task.ai_channels.add_ai_voltage_chan("cDAQ1Mod1/ai0")
     
-    voltage_reading = task.read() # read voltage
-
-    press_psi = voltage_reading * sens_mult
-    press_torr = press_psi * psi2tor
+    # Read ambient baseline voltage offset
+    voltage_offset = task.read() 
     
-    print("-" * 30)
-    print(f"Pressure: {press_torr:.4f} Torr")
-    print("-" * 30)
+    # Read actual signal and subtract offset
+    raw_voltage = task.read()
+    corrected_voltage = raw_voltage - voltage_offset
+    
+    dynamic_pressure_torr = corrected_voltage * MULTIPLIER_TORR
+    
+    print(f"Baseline Offset: {voltage_offset * 1000:.2f} mV")
+    print(f"Dynamic Pressure Change: {dynamic_pressure_torr:.2f} Torr")
