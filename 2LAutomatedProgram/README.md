@@ -119,26 +119,32 @@ relying on you to remember to save. "Insert Timestamp" drops in a
 The **Equivalence Sweep** tab generates a 2D grid of test conditions and queues
 one experiment per point. You configure:
 
-- a **fuel** — one valve, or a blend (set a proportion on several fuel valves,
-  e.g. V2=50, V1=50 for a 50/50 CH4/R1 blend);
-- an **oxidizer / diluent mix** — any combination of the non-fuel valves with
-  proportions (pure air, synthetic O2+N2, O2+CO2, whatever);
-- a fixed **water mole fraction** (added as liquid via LIPV);
-- **equivalence-ratio** and **total-pressure** ranges (from / to / steps);
-- trials per point and ignition energy.
+- **Fuel** — for each fuel valve (V1/V2/V3) pick which fuel it's supplying from
+  the gamma table and its mole fraction `X[j]`; the active fractions must sum to
+  **1.00**. A single fuel is just one valve at X=1; a blend spreads across valves
+  (e.g. V2 METHANE 0.6 / V1 PROPANE 0.4).
+- **Oxidizer** — the O2 and N2 mole fractions (sum to 1.00); the O2 fraction is
+  `XO2ox` (0.21 for air). Entering one auto-fills the other.
+- **Water** — its mole fraction of the wet-oxidizer stream (O2 + N2 + H2O),
+  `XH2Oox`; added as liquid via LIPV.
+- **Equivalence-ratio** and **total-pressure** ranges (from / to / steps; set
+  steps = 1 for a single value).
+- Trials per point and ignition energy.
 
-**Preview Grid** computes, for every (φ, P) point, the exact per-valve partial
-pressures (equivalence ratio pins fuel:O2, the oxidizer mix supplies O2 plus its
-bundled diluents, water is its mole fraction of the total) and shows them in a
-table. **Queue** then turns each row into an ordinary experiment job (identical
-to the Recipe Builder's) — nothing is queued until you press it.
+**Preview Grid** computes, for every (φ, P) point, the per-valve partial
+pressures from the lab's stoichiometry model — with `gammaXsum = Σ X[j]·γ[j]`:
+fuel *j* ∝ `X[j]·φ`, O2 ∝ `gammaXsum`, N2 ∝ `(1/XO2ox − 1)·gammaXsum`, H2O ∝
+`gammaXsum·(1/XO2ox)·XH2Oox/(1 − XH2Oox)`, normalized to the total pressure —
+and shows them in a table. Fuels dose on their valves, O2 → V5, N2 → V6, water →
+liquid (LIPV). **Queue** turns each row into an ordinary experiment job
+(identical to the Recipe Builder's); nothing is queued until you press it.
 
-All the chemistry comes from `config/gases.yaml`: each species' formula (for the
-stoichiometric O2 demand) and what each supply valve currently delivers. **Edit
-that file to set your actual R1/R2/R3 formulas** or to reflect a re-plumbed
-bottle, then hit "Reload gases.yaml" in the tab — no code change. The math lives
-in `core/combustion.py` and is checked against textbook values (methane–air at
-φ=1 → 9.5 % fuel).
+**γ (the stoichiometric O2 demand per mole of fuel) lives in
+`config/fuels_gamma.csv`** — one row per fuel (name, chemical name, numH, numF,
+gamma, MW), seeded from `gamma_refrigerants.xlsx`. Add or edit a fuel there and
+hit "Reload gamma table" in the tab; no code change. The math lives in
+`core/combustion.py` and is checked (`tests_manual/check_combustion.py`) against
+the raw formula and the textbook methane–air value (φ=1 → 9.5 % fuel).
 
 ## Editing the procedure (for a future V3)
 

@@ -1,139 +1,128 @@
 """Combustion stoichiometry for the equivalence-ratio x total-pressure sweep.
 
-Turns a sweep spec -- fuel blend, oxidizer/diluent mix, water mole fraction,
-and target (phi, total pressure) -- into the per-valve partial pressures the
-recipe system fills the chamber to (RecipeParams.gas_targets +
-liquid_target_pressure_torr). All chemistry data is read from config/gases.yaml
-(see GasesConfig), never hardcoded, so re-plumbing a bottle or fixing an R1/R2/R3
-formula is a config edit.
+Turns a sweep spec -- a fuel blend (each fuel on a supply valve, with a mole
+fraction), an oxidizer O2 fraction, a water mole fraction, and a target
+(phi, total pressure) -- into the per-valve partial pressures the recipe system
+fills the chamber to (RecipeParams.gas_targets + liquid_target_pressure_torr).
 
-Model
------
-Equivalence ratio is defined relative to O2:
-    phi = (fuel/O2)_actual / (fuel/O2)_stoich = D * (n_fuel / n_O2)
-where D is the fuel blend's stoichiometric O2 demand (mol O2 per mol fuel).
+Gamma (the stoichiometric O2 demand per mole of a fuel) is looked up per fuel
+from config/fuels_gamma.csv (GammaTable), so adding a fuel or fixing a value is
+a table edit -- no code change.
 
-The mixture is fuel + an "oxidizer/diluent stream" + water. The stream is any
-configured combination of valves (pure O2, air, O2+N2, O2+CO2, ...) with an
-overall O2 mole fraction y_O2; scaling the stream so it supplies exactly n_O2
-pins every diluent along with it. With water as a fixed mole fraction w of the
-total, and working in partial pressures (Torr, ideal gas so P ~ moles):
+Formula (as specified by the lab)
+---------------------------------
+For fuel reactants j with mole fractions X[j] (summing to 1) and gammas g[j]:
 
-    P_water  = w * P_total
-    P_rest   = P_total - P_water                       # fuel + stream
-    P_O2     = P_rest / (phi/D + 1/y_O2)                # solve fuel+stream = P_rest
-    P_fuel   = (phi/D) * P_O2
-    P_stream = P_O2 / y_O2
+    gammaXsum = sum_j X[j] * g[j]
 
-Each fuel valve gets P_fuel split by its blend proportion; each stream valve
-gets P_stream split by its proportion. Sanity check baked into the tests:
-CH4 + air at phi=1 -> 9.5% fuel, the textbook stoichiometric methane-air value.
+Relative molar amounts of every species:
+
+    fuel j :  X[j] * phi
+    O2     :  gammaXsum
+    N2     :  (1/XO2ox - 1) * gammaXsum
+    H2O    :  gammaXsum * (1/XO2ox) * XH2Oox / (1 - XH2Oox)
+
+where
+    XO2ox  = O2 mole fraction of the oxidizer (0.21 for air)
+    XH2Oox = water mole fraction of the wet-oxidizer stream (O2 + N2 + H2O)
+
+Partial pressure of each species = (its amount / sum of all amounts) x P_total.
+Fuels dose on their assigned valves; O2 -> V5, N2 -> V6, H2O -> liquid (LIPV).
+
+Sanity check baked into the tests: a single fuel at phi=1 with XO2ox=0.21 and no
+water gives fuel mole fraction gammaXsum-dependent -- for methane (gamma 2) that
+is 9.5%, the textbook stoichiometric methane-air value.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import csv
+from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
+# Supply valves that can carry a fuel, and where the oxidizer species dose.
+# (Water doses as liquid via LIPV -> RecipeParams.liquid_target_pressure_torr.)
+FUEL_VALVES = ["V1", "V2", "V3"]
+O2_VALVE = "V5"
+N2_VALVE = "V6"
 
-_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "gases.yaml"
-
-
-def o2_demand(formula: dict) -> float:
-    """Stoichiometric O2 per mole of a species, complete combustion to CO2+H2O:
-    demand = C + H/4 - O/2. Non-fuels come out <= 0."""
-    return formula.get("C", 0) + formula.get("H", 0) / 4.0 - formula.get("O", 0) / 2.0
+_GAMMA_CSV = Path(__file__).resolve().parent.parent / "config" / "fuels_gamma.csv"
 
 
 @dataclass
-class GasesConfig:
-    species: dict            # name -> {element: count}
-    supply_valves: dict      # valve -> {species: mole_fraction}
-    liquid: dict             # {species: mole_fraction}
-    display_names: dict      # valve -> friendly label (optional; falls back to species list)
+class FuelEntry:
+    name: str
+    chemical_name: str = ""
+    numH: float = 0.0
+    numF: float = 0.0
+    gamma: float = 0.0
+    mw: float = 0.0
+
+
+class GammaTable:
+    """Fuel-name -> gamma (and formula/MW) lookup, loaded from a CSV so it can be
+    edited/extended from the GUI later."""
+
+    COLUMNS = ["name", "chemical_name", "numH", "numF", "gamma", "MW"]
+
+    def __init__(self, entries):
+        self._entries = {e.name: e for e in entries}
 
     @classmethod
-    def load(cls, path=_CONFIG_PATH) -> "GasesConfig":
-        data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-        return cls(
-            species=data.get("species", {}),
-            supply_valves=data.get("supply_valves", {}),
-            liquid=data.get("liquid", {}),
-            display_names=data.get("display_names", {}),
-        )
+    def load(cls, path=_GAMMA_CSV) -> "GammaTable":
+        entries = []
+        with open(path, newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                name = (row.get("name") or "").strip()
+                if not name:
+                    continue
+                entries.append(FuelEntry(
+                    name=name,
+                    chemical_name=(row.get("chemical_name") or "").strip(),
+                    numH=_num(row.get("numH")),
+                    numF=_num(row.get("numF")),
+                    gamma=_num(row.get("gamma")),
+                    mw=_num(row.get("MW")),
+                ))
+        if not entries:
+            raise ValueError(f"No fuel rows found in {path}.")
+        return cls(entries)
 
-    def valve_display(self, valve: str) -> str:
-        """Friendly label for a valve's contents -- the configured display_name
-        if set, else the species list (e.g. 'O2/N2')."""
-        if valve in self.display_names:
-            return str(self.display_names[valve])
-        comp = self.supply_valves.get(valve, {})
-        return "/".join(comp.keys()) if comp else valve
+    def names(self):
+        return list(self._entries.keys())
 
-    # -- per-valve properties ------------------------------------------------
-    def valve_o2_demand(self, valve: str) -> float:
-        """O2 demand of what `valve` delivers (mole-fraction-weighted over its
-        species). > 0 means it carries fuel."""
-        comp = self.supply_valves[valve]
-        return sum(frac * o2_demand(self.species.get(sp, {}))
-                   for sp, frac in comp.items())
+    def get(self, name) -> FuelEntry:
+        try:
+            return self._entries[name]
+        except KeyError:
+            raise KeyError(f"Fuel {name!r} is not in the gamma table "
+                           f"(config/fuels_gamma.csv).")
 
-    def valve_o2_fraction(self, valve: str) -> float:
-        """Mole fraction of O2 in what `valve` delivers."""
-        return self.supply_valves[valve].get("O2", 0.0)
-
-    def is_fuel_valve(self, valve: str) -> bool:
-        return self.valve_o2_demand(valve) > 1e-9
-
-    def fuel_valves(self) -> list:
-        return [v for v in self.supply_valves if self.is_fuel_valve(v)]
-
-    def oxidizer_valves(self) -> list:
-        """Valves that carry no fuel (pure oxidizer and/or diluent)."""
-        return [v for v in self.supply_valves if not self.is_fuel_valve(v)]
-
-    def species_formula_str(self, name: str) -> str:
-        f = self.species.get(name, {})
-        return "".join(f"{el}{n if n != 1 else ''}" for el, n in f.items()) or name
+    def gamma(self, name) -> float:
+        return self.get(name).gamma
 
 
-def _normalize(components: dict) -> dict:
-    """Proportions -> mole fractions summing to 1. Ignores non-positive entries."""
-    clean = {k: float(v) for k, v in components.items() if float(v) > 0}
-    total = sum(clean.values())
-    if total <= 0:
-        raise ValueError("At least one component must have a positive proportion.")
-    return {k: v / total for k, v in clean.items()}
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
 
 
-def blended_fuel_demand(fuel_components: dict, gases: GasesConfig) -> float:
-    """O2 demand of a (possibly blended) fuel. fuel_components: valve -> proportion."""
-    fractions = _normalize(fuel_components)
-    demand = sum(frac * gases.valve_o2_demand(v) for v, frac in fractions.items())
-    if demand <= 0:
-        raise ValueError("Selected fuel valves carry no fuel (O2 demand <= 0). "
-                         "Check config/gases.yaml formulas / valve compositions.")
-    return demand
-
-
-def blended_o2_fraction(ox_components: dict, gases: GasesConfig) -> float:
-    """Overall O2 mole fraction of the oxidizer/diluent stream.
-    ox_components: valve -> proportion."""
-    fractions = _normalize(ox_components)
-    y_o2 = sum(frac * gases.valve_o2_fraction(v) for v, frac in fractions.items())
-    if y_o2 <= 0:
-        raise ValueError("Oxidizer/diluent mix contains no O2 -- nothing to burn "
-                         "against. Include an O2-bearing valve (O2 or air).")
-    return y_o2
+@dataclass
+class FuelChoice:
+    valve: str          # e.g. "V1"
+    fuel_name: str      # a name in the gamma table
+    mole_fraction: float  # X[j]; the active choices' fractions sum to 1
 
 
 @dataclass
 class GridPoint:
     phi: float
     total_pressure_torr: float
-    valve_pressures: dict     # valve -> partial pressure (Torr), fuel + stream
+    valve_pressures: dict            # valve -> partial pressure (fuels + O2/N2)
     water_pressure_torr: float
+    labels: dict = field(default_factory=dict)   # valve -> display label (fuel name / "O2" / "N2")
 
     def gas_targets(self) -> list:
         """RecipeParams.gas_targets form, smallest partial pressure first
@@ -143,44 +132,64 @@ class GridPoint:
                 for v, p in items if p > 0]
 
 
-def compute_grid_point(*, phi, total_pressure_torr, fuel_components, ox_components,
-                       water_mole_fraction, gases: GasesConfig) -> GridPoint:
-    """Partial pressures for one (phi, total pressure) point. See module docstring
-    for the derivation."""
+def _validate_fuels(fuels):
+    active = [f for f in fuels if f.mole_fraction > 0]
+    if not active:
+        raise ValueError("Select at least one fuel with a mole fraction > 0.")
+    valves = [f.valve for f in active]
+    if len(set(valves)) != len(valves):
+        raise ValueError("Each fuel valve can carry only one fuel.")
+    total = sum(f.mole_fraction for f in active)
+    if abs(total - 1.0) > 1e-6:
+        raise ValueError(f"Fuel mole fractions must sum to 1.00 (got {total:.4f}).")
+    return active
+
+
+def compute_grid_point(*, phi, total_pressure_torr, fuels, x_o2_ox,
+                       x_h2o_ox, gamma_table: GammaTable) -> GridPoint:
+    """Partial pressures for one (phi, total pressure) point. See module docstring."""
     if phi <= 0:
         raise ValueError("Equivalence ratio must be > 0.")
     if total_pressure_torr <= 0:
         raise ValueError("Total pressure must be > 0.")
-    if not (0.0 <= water_mole_fraction < 1.0):
+    if not (0.0 < x_o2_ox <= 1.0):
+        raise ValueError("Oxidizer O2 mole fraction must be in (0, 1].")
+    if not (0.0 <= x_h2o_ox < 1.0):
         raise ValueError("Water mole fraction must be in [0, 1).")
 
-    fuel_fracs = _normalize(fuel_components)
-    ox_fracs = _normalize(ox_components)
-    overlap = set(fuel_fracs) & set(ox_fracs)
-    if overlap:
-        raise ValueError(f"Valve(s) {sorted(overlap)} used as both fuel and "
-                         f"oxidizer/diluent -- pick one role each.")
+    active = _validate_fuels(fuels)
+    gamma_x_sum = sum(f.mole_fraction * gamma_table.gamma(f.fuel_name) for f in active)
+    if gamma_x_sum <= 0:
+        raise ValueError("Selected fuels have zero total O2 demand (all gamma = 0); "
+                         "nothing to burn.")
 
-    D = blended_fuel_demand(fuel_components, gases)
-    y_o2 = blended_o2_fraction(ox_components, gases)
+    # relative molar amounts
+    amounts = {}          # valve -> amount
+    labels = {}
+    for f in active:
+        amounts[f.valve] = f.mole_fraction * phi
+        labels[f.valve] = f.fuel_name
 
-    p_water = water_mole_fraction * total_pressure_torr
-    p_rest = total_pressure_torr - p_water
-    p_o2 = p_rest / (phi / D + 1.0 / y_o2)
-    p_fuel_total = (phi / D) * p_o2
-    p_stream_total = p_o2 / y_o2
+    a_o2 = gamma_x_sum
+    a_n2 = (1.0 / x_o2_ox - 1.0) * gamma_x_sum
+    a_h2o = (gamma_x_sum * (1.0 / x_o2_ox) * x_h2o_ox / (1.0 - x_h2o_ox)
+             if x_h2o_ox > 0 else 0.0)
 
-    valve_pressures = {}
-    for v, frac in fuel_fracs.items():
-        valve_pressures[v] = p_fuel_total * frac
-    for v, frac in ox_fracs.items():
-        valve_pressures[v] = p_stream_total * frac
+    amounts[O2_VALVE] = amounts.get(O2_VALVE, 0.0) + a_o2
+    labels[O2_VALVE] = "O2"
+    amounts[N2_VALVE] = amounts.get(N2_VALVE, 0.0) + a_n2
+    labels[N2_VALVE] = "N2"
 
+    total = sum(amounts.values()) + a_h2o
+    scale = total_pressure_torr / total
+
+    valve_pressures = {v: a * scale for v, a in amounts.items()}
     return GridPoint(
         phi=phi,
         total_pressure_torr=total_pressure_torr,
         valve_pressures=valve_pressures,
-        water_pressure_torr=p_water,
+        water_pressure_torr=a_h2o * scale,
+        labels=labels,
     )
 
 
@@ -191,17 +200,14 @@ def linspace(lo: float, hi: float, steps: int) -> list:
     return [lo + (hi - lo) * i / (steps - 1) for i in range(steps)]
 
 
-def build_grid(*, phi_range, pressure_range, fuel_components, ox_components,
-               water_mole_fraction, gases: GasesConfig) -> list:
-    """Full 2D sweep. phi_range / pressure_range are (lo, hi, steps) tuples.
-    Returns GridPoints ordered by phi then pressure."""
-    phis = linspace(*phi_range)
-    pressures = linspace(*pressure_range)
+def build_grid(*, phi_range, pressure_range, fuels, x_o2_ox, x_h2o_ox,
+               gamma_table: GammaTable) -> list:
+    """Full 2D sweep. phi_range / pressure_range are (lo, hi, steps) tuples;
+    a single value is just steps=1. Returns GridPoints ordered by phi then pressure."""
     points = []
-    for phi in phis:
-        for p in pressures:
+    for phi in linspace(*phi_range):
+        for p in linspace(*pressure_range):
             points.append(compute_grid_point(
-                phi=phi, total_pressure_torr=p,
-                fuel_components=fuel_components, ox_components=ox_components,
-                water_mole_fraction=water_mole_fraction, gases=gases))
+                phi=phi, total_pressure_torr=p, fuels=fuels,
+                x_o2_ox=x_o2_ox, x_h2o_ox=x_h2o_ox, gamma_table=gamma_table))
     return points

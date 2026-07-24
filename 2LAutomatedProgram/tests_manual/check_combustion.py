@@ -1,8 +1,8 @@
-"""Headless checks for core/combustion.py against known combustion values.
+"""Headless checks for core/combustion.py against the lab's stoichiometry model.
 
     python -m tests_manual.check_combustion
 
-No hardware, no Qt. Verifies the equivalence-ratio stoichiometry that the
+No hardware, no Qt. Verifies the gamma-based partial-pressure formula the
 Equivalence Sweep tab relies on.
 """
 
@@ -15,12 +15,10 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
 from core.combustion import (  # noqa: E402
-    GasesConfig,
-    blended_fuel_demand,
-    blended_o2_fraction,
+    FuelChoice,
+    GammaTable,
     build_grid,
     compute_grid_point,
-    o2_demand,
 )
 
 
@@ -29,57 +27,64 @@ def _approx(a, b, tol=1e-3):
 
 
 def main():
-    g = GasesConfig.load()
+    gt = GammaTable.load()
 
-    # O2 demands
-    _approx(o2_demand(g.species["CH4"]), 2.0)
-    _approx(o2_demand(g.species["CO2"]), 0.0)
+    # methane gamma from the table
+    _approx(gt.gamma("METHANE"), 2.0)
+    _approx(gt.gamma("PROPANE"), 5.0)
 
-    # methane-air phi=1 -> 9.5% fuel (textbook stoichiometric)
+    # methane + air (XO2ox=0.21), phi=1, no water -> 9.5% fuel (textbook)
     gp = compute_grid_point(phi=1.0, total_pressure_torr=760.0,
-                            fuel_components={"V2": 1.0}, ox_components={"V4": 1.0},
-                            water_mole_fraction=0.0, gases=g)
+                            fuels=[FuelChoice("V2", "METHANE", 1.0)],
+                            x_o2_ox=0.21, x_h2o_ox=0.0, gamma_table=gt)
     _approx(gp.valve_pressures["V2"] / 760.0, 0.095, tol=0.001)
+    o2, n2 = gp.valve_pressures["V5"], gp.valve_pressures["V6"]
+    _approx(o2 / (o2 + n2), 0.21, tol=1e-6)                       # non-fuel O2 frac == XO2ox
     _approx(sum(gp.valve_pressures.values()) + gp.water_pressure_torr, 760.0, tol=1e-6)
 
-    # methane-O2 phi=1 -> fuel fraction 1/3
-    gp2 = compute_grid_point(phi=1.0, total_pressure_torr=760.0,
-                             fuel_components={"V2": 1.0}, ox_components={"V5": 1.0},
-                             water_mole_fraction=0.0, gases=g)
-    _approx(gp2.valve_pressures["V2"] / 760.0, 1.0 / 3.0, tol=0.001)
+    # independent recompute of the raw formula (phi=1.3, 3% water)
+    X, gamma, phi, xo2, xh2o, P = 1.0, 2.0, 1.3, 0.21, 0.03, 600.0
+    gxs = X * gamma
+    amt = {"fuel": X * phi, "O2": gxs, "N2": (1 / xo2 - 1) * gxs}
+    a_h2o = gxs * (1 / xo2) * xh2o / (1 - xh2o)
+    tot = sum(amt.values()) + a_h2o
+    gp2 = compute_grid_point(phi=phi, total_pressure_torr=P,
+                             fuels=[FuelChoice("V2", "METHANE", 1.0)],
+                             x_o2_ox=xo2, x_h2o_ox=xh2o, gamma_table=gt)
+    _approx(gp2.valve_pressures["V2"], amt["fuel"] / tot * P, tol=1e-6)
+    _approx(gp2.valve_pressures["V5"], amt["O2"] / tot * P, tol=1e-6)
+    _approx(gp2.valve_pressures["V6"], amt["N2"] / tot * P, tol=1e-6)
+    _approx(gp2.water_pressure_torr, a_h2o / tot * P, tol=1e-6)
+    # water is XH2Oox of the wet-oxidizer (O2+N2+H2O) stream
+    wet = gp2.valve_pressures["V5"] + gp2.valve_pressures["V6"] + gp2.water_pressure_torr
+    _approx(gp2.water_pressure_torr / wet, 0.03, tol=1e-9)
 
-    # rich phi=2 doubles fuel:O2 vs phi=1
-    o2f = g.valve_o2_fraction("V4")
-    r1 = gp.valve_pressures["V2"] / (gp.valve_pressures["V4"] * o2f)
-    gp3 = compute_grid_point(phi=2.0, total_pressure_torr=760.0,
-                             fuel_components={"V2": 1.0}, ox_components={"V4": 1.0},
-                             water_mole_fraction=0.0, gases=g)
-    r2 = gp3.valve_pressures["V2"] / (gp3.valve_pressures["V4"] * o2f)
-    _approx(r2 / r1, 2.0, tol=1e-6)
+    # 50/50 methane+propane blend -> gammaXsum 3.5
+    gp3 = compute_grid_point(phi=1.0, total_pressure_torr=760.0,
+                             fuels=[FuelChoice("V2", "METHANE", 0.5),
+                                    FuelChoice("V1", "PROPANE", 0.5)],
+                             x_o2_ox=0.21, x_h2o_ox=0.0, gamma_table=gt)
+    gxs3 = 0.5 * 2 + 0.5 * 5
+    tot3 = 1.0 + gxs3 / 0.21
+    _approx(gp3.valve_pressures["V5"], gxs3 / tot3 * 760.0, tol=1e-6)
 
-    # water mole fraction respected + total conserved
-    gp4 = compute_grid_point(phi=1.0, total_pressure_torr=1000.0,
-                             fuel_components={"V2": 1.0}, ox_components={"V4": 1.0},
-                             water_mole_fraction=0.1, gases=g)
-    _approx(gp4.water_pressure_torr, 100.0, tol=1e-6)
-    _approx(sum(gp4.valve_pressures.values()) + gp4.water_pressure_torr, 1000.0, tol=1e-6)
+    # fuel fractions must sum to 1
+    try:
+        compute_grid_point(phi=1.0, total_pressure_torr=760.0,
+                           fuels=[FuelChoice("V2", "METHANE", 0.5),
+                                  FuelChoice("V1", "PROPANE", 0.4)],
+                           x_o2_ox=0.21, x_h2o_ox=0.0, gamma_table=gt)
+        raise AssertionError("expected a sum!=1 rejection")
+    except ValueError:
+        pass
 
-    # fuel blend demand: 50/50 R1(assume propane, D=5) + CH4(D=2) = 3.5
-    g2 = GasesConfig.load()
-    g2.supply_valves["V1"] = {"R1": 1.0}
-    _approx(blended_fuel_demand({"V1": 0.5, "V2": 0.5}, g2), 3.5, tol=1e-9)
+    # grid dims incl. single-value pressure axis
+    grid = build_grid(phi_range=(0.7, 1.3, 4), pressure_range=(500, 500, 1),
+                      fuels=[FuelChoice("V2", "METHANE", 1.0)],
+                      x_o2_ox=0.21, x_h2o_ox=0.0, gamma_table=gt)
+    assert len(grid) == 4, len(grid)
 
-    # custom 3-gas oxidizer O2:N2:CO2 = 30:50:20 -> y_O2 = 0.30
-    _approx(blended_o2_fraction({"V5": 30, "V6": 50, "V1": 20}, GasesConfig.load()),
-            0.30, tol=1e-9)
-
-    # grid dimensions
-    grid = build_grid(phi_range=(0.6, 1.4, 5), pressure_range=(400, 760, 4),
-                      fuel_components={"V2": 1.0}, ox_components={"V4": 1.0},
-                      water_mole_fraction=0.0, gases=g)
-    assert len(grid) == 20, len(grid)
-
-    print("OK -- combustion stoichiometry matches expected values.")
+    print("OK -- gamma-based stoichiometry matches expected values.")
 
 
 if __name__ == "__main__":

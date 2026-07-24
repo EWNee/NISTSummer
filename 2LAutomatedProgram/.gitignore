@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 logs/
+lab_notes.md
+.hardware.lock

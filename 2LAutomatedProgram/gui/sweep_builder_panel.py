@@ -1,30 +1,32 @@
 """Equivalence Sweep tab: generate a 2D grid of test conditions (equivalence
 ratio x total pressure) and queue one experiment per grid point.
 
-You configure a fuel (single valve or a blend of several), an oxidizer/diluent
-mix (any combination of the non-fuel valves), a fixed water mole fraction, and
-the phi / total-pressure ranges. core.combustion turns each (phi, P) point into
-the per-valve partial pressures + water, which become a RecipeParams ->
-build_experiment_job, exactly like the Recipe Builder's single experiments.
+Inputs (per the lab's stoichiometry model, see core.combustion):
+  - Fuel: pick which fuel each fuel valve (V1/V2/V3) is supplying from the gamma
+    table (config/fuels_gamma.csv) and its mole fraction X[j]; the active
+    fractions must sum to 1.00. gamma (O2 demand) is looked up per fuel.
+  - Oxidizer: O2 and N2 mole fractions (sum to 1.00) -> XO2ox = O2 fraction.
+  - Water: mole fraction of water in the wet-oxidizer stream (O2+N2+H2O).
+  - Equivalence-ratio and total-pressure ranges (each a single value or a sweep).
 
-Flow: configure -> Preview Grid (review the computed partial pressures in a
-table) -> Queue (enqueues N x M jobs, x trials each). Nothing is queued until
-you press Queue.
+core.combustion turns each (phi, P) point into per-valve partial pressures
+(fuels on their valves, O2 -> V5, N2 -> V6, water -> liquid/LIPV), which become
+a RecipeParams -> build_experiment_job, exactly like a Recipe Builder run.
 
-Fuel/oxidizer options and their chemistry come entirely from config/gases.yaml
-(reloadable with the button), so re-plumbing a bottle or fixing an R1/R2/R3
-formula needs no code change.
+Flow: configure -> Preview Grid (review the table) -> Queue. Nothing is queued
+until you press Queue. Edit config/fuels_gamma.csv to add/adjust fuels, then
+"Reload gamma table".
 """
 
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -34,79 +36,122 @@ from PySide6.QtWidgets import (
 )
 
 from core.combustion import (
-    GasesConfig,
-    blended_fuel_demand,
-    blended_o2_fraction,
+    FUEL_VALVES,
+    FuelChoice,
+    GammaTable,
     build_grid,
 )
 from procedures.jobs import RecipeParams, build_experiment_job
 
 _MAX_CAPACITOR_KV = 15.0
+_NONE = "(none)"
 
 
-def _valve_label(valve, gases):
-    return f"{valve} ({gases.valve_display(valve)})"
+class _FuelRow:
+    """One fuel valve: a fuel dropdown (from the gamma table) + mole fraction."""
 
-
-class _ComponentRow:
-    """One valve's checkbox-like inclusion (proportion spinbox; 0 = excluded)."""
-
-    def __init__(self, valve, label, form):
+    def __init__(self, valve, valve_desc, gamma_table, form, on_change):
         self.valve = valve
-        self.spin = QDoubleSpinBox()
-        self.spin.setRange(0.0, 1000.0)
-        self.spin.setDecimals(2)
-        self.spin.setSingleStep(1.0)
-        form.addRow(f"{label} proportion:", self.spin)
+        row = QWidget()
+        h = QHBoxLayout(row)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.combo = QComboBox()
+        self.combo.addItem(_NONE)
+        self.combo.addItems(gamma_table.names())
+        self.combo.currentIndexChanged.connect(on_change)
+        h.addWidget(self.combo, stretch=1)
+        h.addWidget(QLabel("X ="))
+        self.frac = QDoubleSpinBox()
+        self.frac.setRange(0.0, 1.0)
+        self.frac.setDecimals(4)
+        self.frac.setSingleStep(0.05)
+        self.frac.valueChanged.connect(on_change)
+        h.addWidget(self.frac)
+        form.addRow(f"{valve} ({valve_desc}):", row)
 
-    def proportion(self):
-        return self.spin.value()
+    def fuel_name(self):
+        name = self.combo.currentText()
+        return None if name == _NONE else name
+
+    def fraction(self):
+        return self.frac.value()
+
+    def refresh_fuels(self, gamma_table):
+        current = self.combo.currentText()
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        self.combo.addItem(_NONE)
+        self.combo.addItems(gamma_table.names())
+        idx = self.combo.findText(current)
+        self.combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.combo.blockSignals(False)
 
 
 class SweepBuilderPanel(QGroupBox):
-    def __init__(self, engine, gases_path=None, log_fn=None, parent=None):
+    def __init__(self, engine, hardware, gamma_path=None, log_fn=None, parent=None):
         super().__init__("Equivalence-Ratio / Pressure Sweep", parent)
         self._engine = engine
+        self._hw = hardware
         self._log = log_fn or (lambda m: None)
-        self._gases_path = gases_path
-        self._gases = (GasesConfig.load(gases_path) if gases_path
-                       else GasesConfig.load())
-        self._grid = []          # cached from last successful preview
-        self._grid_recipes = []  # parallel list of RecipeParams
+        self._gamma_path = gamma_path
+        self._gamma = (GammaTable.load(gamma_path) if gamma_path else GammaTable.load())
+        self._grid = []
+        self._grid_recipes = []
 
         root = QVBoxLayout(self)
 
         reload_row = QHBoxLayout()
-        self._config_note = QLabel()
-        self._config_note.setStyleSheet("color: gray;")
-        self._config_note.setWordWrap(True)
-        reload_row.addWidget(self._config_note, stretch=1)
-        self.reload_btn = QPushButton("Reload gases.yaml")
-        self.reload_btn.setToolTip("Re-read fuel/oxidizer options and formulas from "
-                                   "config/gases.yaml (e.g. after flipping V1 to R1).")
-        self.reload_btn.clicked.connect(self._reload_gases)
+        note = QLabel("Fuels & gamma from config/fuels_gamma.csv.")
+        note.setStyleSheet("color: gray;")
+        reload_row.addWidget(note, stretch=1)
+        self.reload_btn = QPushButton("Reload gamma table")
+        self.reload_btn.clicked.connect(self._reload_gamma)
         reload_row.addWidget(self.reload_btn)
         root.addLayout(reload_row)
 
-        # -- fuel + oxidizer component boxes (rebuilt on reload) --
-        self._fuel_box = QGroupBox()
-        self._ox_box = QGroupBox()
-        root.addWidget(self._fuel_box)
-        root.addWidget(self._ox_box)
-        self._build_component_boxes()
+        # -- fuel valves --
+        fuel_box = QGroupBox("Fuel (per valve; mole fractions X[j] must sum to 1.00)")
+        fuel_form = QFormLayout(fuel_box)
+        self._fuel_rows = []
+        for valve in FUEL_VALVES:
+            desc = self._hw[valve].description if (self._hw and valve in self._hw) else valve
+            self._fuel_rows.append(
+                _FuelRow(valve, desc, self._gamma, fuel_form, self._update_derived))
+        self.fuel_sum_label = QLabel("fuel X sum: 0.00")
+        self.fuel_sum_label.setStyleSheet("color: gray;")
+        fuel_form.addRow("", self.fuel_sum_label)
+        root.addWidget(fuel_box)
+
+        # -- oxidizer --
+        ox_box = QGroupBox("Oxidizer (O2 + N2 mole fractions, sum to 1.00)")
+        ox_form = QFormLayout(ox_box)
+        self.o2_field = QDoubleSpinBox()
+        self.o2_field.setRange(0.0, 1.0); self.o2_field.setDecimals(4)
+        self.o2_field.setSingleStep(0.01); self.o2_field.setValue(0.21)
+        self.o2_field.valueChanged.connect(self._on_o2_changed)
+        ox_form.addRow("O2 mole fraction (XO2ox):", self.o2_field)
+        self.n2_field = QDoubleSpinBox()
+        self.n2_field.setRange(0.0, 1.0); self.n2_field.setDecimals(4)
+        self.n2_field.setSingleStep(0.01); self.n2_field.setValue(0.79)
+        self.n2_field.valueChanged.connect(self._on_n2_changed)
+        ox_form.addRow("N2 mole fraction:", self.n2_field)
+        self.ox_sum_label = QLabel("O2 + N2 = 1.0000")
+        self.ox_sum_label.setStyleSheet("color: gray;")
+        ox_form.addRow("", self.ox_sum_label)
+        root.addWidget(ox_box)
+        self._syncing_ox = False
 
         # -- water --
-        water_box = QGroupBox("Water (added as liquid, fixed mole fraction)")
+        water_box = QGroupBox("Water (added as liquid, wet-oxidizer basis)")
         water_form = QFormLayout(water_box)
         self.water_field = QDoubleSpinBox()
-        self.water_field.setRange(0.0, 0.99)
-        self.water_field.setDecimals(4)
+        self.water_field.setRange(0.0, 0.99); self.water_field.setDecimals(4)
         self.water_field.setSingleStep(0.01)
-        water_form.addRow("Water mole fraction:", self.water_field)
+        water_form.addRow("Water mole fraction of O2+N2+H2O (XH2Oox):", self.water_field)
         root.addWidget(water_box)
 
         # -- sweep ranges --
-        range_box = QGroupBox("Sweep ranges")
+        range_box = QGroupBox("Sweep ranges (set steps=1 for a single value)")
         range_form = QFormLayout(range_box)
         self.phi_min, self.phi_max, self.phi_steps = self._range_row(
             range_form, "Equivalence ratio (phi)", 0.6, 1.4, 5, decimals=3)
@@ -117,17 +162,14 @@ class SweepBuilderPanel(QGroupBox):
         # -- per-experiment settings --
         exp_box = QGroupBox("Per-experiment settings")
         exp_form = QFormLayout(exp_box)
-        self.trials_field = QSpinBox()
-        self.trials_field.setRange(1, 999)
+        self.trials_field = QSpinBox(); self.trials_field.setRange(1, 999)
         exp_form.addRow("Trials per grid point:", self.trials_field)
         self.voltage_field = QDoubleSpinBox()
-        self.voltage_field.setRange(0.0, _MAX_CAPACITOR_KV)
-        self.voltage_field.setDecimals(2)
+        self.voltage_field.setRange(0.0, _MAX_CAPACITOR_KV); self.voltage_field.setDecimals(2)
         self.voltage_field.setSuffix(" kV")
         exp_form.addRow("Capacitor voltage (<= 15 kV):", self.voltage_field)
         self.capacitance_field = QDoubleSpinBox()
-        self.capacitance_field.setRange(0.0, 10000.0)
-        self.capacitance_field.setDecimals(3)
+        self.capacitance_field.setRange(0.0, 10000.0); self.capacitance_field.setDecimals(3)
         self.capacitance_field.setSuffix(" uF")
         exp_form.addRow("Capacitance:", self.capacitance_field)
         root.addWidget(exp_box)
@@ -151,78 +193,51 @@ class SweepBuilderPanel(QGroupBox):
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         root.addWidget(self.table, stretch=1)
 
-    # -- config-driven component boxes ---------------------------------------
-    def _build_component_boxes(self):
-        self._config_note.setText(
-            f"Fuel/oxidizer options from config/gases.yaml. "
-            f"Fuels: {', '.join(self._gases.fuel_valves()) or '(none)'} | "
-            f"Oxidizer/diluent: {', '.join(self._gases.oxidizer_valves()) or '(none)'}")
+        self._update_derived()
 
-        # fuel box
-        self._fuel_box.setTitle("Fuel (blend by setting >1 proportion; e.g. 50/50)")
-        _clear_box(self._fuel_box)
-        fuel_form = QFormLayout(self._fuel_box)
-        self._fuel_rows = [
-            _ComponentRow(v, _valve_label(v, self._gases), fuel_form)
-            for v in self._gases.fuel_valves()
-        ]
-        self._fuel_demand_label = QLabel("blended O2 demand: —")
-        self._fuel_demand_label.setStyleSheet("color: gray;")
-        fuel_form.addRow("", self._fuel_demand_label)
-        for r in self._fuel_rows:
-            r.spin.valueChanged.connect(self._update_derived)
-
-        # oxidizer box
-        self._ox_box.setTitle("Oxidizer / diluent mix (any combination)")
-        _clear_box(self._ox_box)
-        ox_form = QFormLayout(self._ox_box)
-        self._ox_rows = [
-            _ComponentRow(v, _valve_label(v, self._gases), ox_form)
-            for v in self._gases.oxidizer_valves()
-        ]
-        self._ox_o2_label = QLabel("mix O2 fraction: —")
-        self._ox_o2_label.setStyleSheet("color: gray;")
-        ox_form.addRow("", self._ox_o2_label)
-        for r in self._ox_rows:
-            r.spin.valueChanged.connect(self._update_derived)
-
-    def _reload_gases(self):
-        try:
-            self._gases = (GasesConfig.load(self._gases_path) if self._gases_path
-                           else GasesConfig.load())
-        except Exception as e:
-            self._log(f"Could not reload gases.yaml: {e}")
+    # -- oxidizer O2/N2 auto-complement --------------------------------------
+    def _on_o2_changed(self, val):
+        if self._syncing_ox:
             return
-        self._build_component_boxes()
-        self._log("Reloaded gases.yaml.")
+        self._syncing_ox = True
+        self.n2_field.setValue(round(1.0 - val, 6))
+        self._syncing_ox = False
+        self._update_derived()
 
-    def _components(self, rows):
-        return {r.valve: r.proportion() for r in rows if r.proportion() > 0}
+    def _on_n2_changed(self, val):
+        if self._syncing_ox:
+            return
+        self._syncing_ox = True
+        self.o2_field.setValue(round(1.0 - val, 6))
+        self._syncing_ox = False
+        self._update_derived()
+
+    # -- derived live labels -------------------------------------------------
+    def _active_fuels(self):
+        out = []
+        for r in self._fuel_rows:
+            name = r.fuel_name()
+            if name and r.fraction() > 0:
+                out.append(FuelChoice(valve=r.valve, fuel_name=name,
+                                      mole_fraction=r.fraction()))
+        return out
 
     def _update_derived(self):
-        fuel = self._components(self._fuel_rows)
-        ox = self._components(self._ox_rows)
-        try:
-            self._fuel_demand_label.setText(
-                f"blended O2 demand D = {blended_fuel_demand(fuel, self._gases):.3f}")
-            self._fuel_demand_label.setStyleSheet("color: black;")
-        except Exception:
-            self._fuel_demand_label.setText("blended O2 demand: (select fuel)")
-            self._fuel_demand_label.setStyleSheet("color: gray;")
-        try:
-            self._ox_o2_label.setText(
-                f"mix O2 fraction y = {blended_o2_fraction(ox, self._gases):.4f}")
-            self._ox_o2_label.setStyleSheet("color: black;")
-        except Exception:
-            self._ox_o2_label.setText("mix O2 fraction: (needs an O2-bearing valve)")
-            self._ox_o2_label.setStyleSheet("color: gray;")
+        fuels = self._active_fuels()
+        s = sum(f.mole_fraction for f in fuels)
+        ok = abs(s - 1.0) <= 1e-6 and fuels
+        self.fuel_sum_label.setText(
+            f"fuel X sum: {s:.4f}" + ("" if ok else "  (must be 1.00)"))
+        self.fuel_sum_label.setStyleSheet("color: #27ae60;" if ok else "color: #c0392b;")
+        o2, n2 = self.o2_field.value(), self.n2_field.value()
+        self.ox_sum_label.setText(f"O2 + N2 = {o2 + n2:.4f}")
+        self.ox_sum_label.setStyleSheet(
+            "color: #27ae60;" if abs(o2 + n2 - 1.0) <= 1e-6 else "color: #c0392b;")
 
     # -- helpers -------------------------------------------------------------
     @staticmethod
     def _range_row(form, label, lo, hi, steps, decimals):
-        row = QWidget()
-        h = QHBoxLayout(row)
-        h.setContentsMargins(0, 0, 0, 0)
+        row = QWidget(); h = QHBoxLayout(row); h.setContentsMargins(0, 0, 0, 0)
         lo_s = QDoubleSpinBox(); lo_s.setRange(0.0, 1e6); lo_s.setDecimals(decimals); lo_s.setValue(lo)
         hi_s = QDoubleSpinBox(); hi_s.setRange(0.0, 1e6); hi_s.setDecimals(decimals); hi_s.setValue(hi)
         n_s = QSpinBox(); n_s.setRange(1, 100); n_s.setValue(steps)
@@ -232,27 +247,41 @@ class SweepBuilderPanel(QGroupBox):
         form.addRow(f"{label}:", row)
         return lo_s, hi_s, n_s
 
+    def _reload_gamma(self):
+        try:
+            self._gamma = (GammaTable.load(self._gamma_path) if self._gamma_path
+                           else GammaTable.load())
+        except Exception as e:
+            self._log(f"Could not reload gamma table: {e}")
+            return
+        for r in self._fuel_rows:
+            r.refresh_fuels(self._gamma)
+        self._log(f"Reloaded gamma table ({len(self._gamma.names())} fuels).")
+
     # -- preview -------------------------------------------------------------
     def _preview(self):
         self.queue_btn.setEnabled(False)
         self._grid = []
         self._grid_recipes = []
 
-        fuel = self._components(self._fuel_rows)
-        ox = self._components(self._ox_rows)
-        if not fuel:
-            self._fail("Select at least one fuel valve (proportion > 0).")
+        fuels = self._active_fuels()
+        if not fuels:
+            self._fail("Pick at least one fuel (valve + fuel + mole fraction > 0).")
             return
-        if not ox:
-            self._fail("Select at least one oxidizer/diluent valve (proportion > 0).")
+        o2 = self.o2_field.value()
+        if o2 <= 0:
+            self._fail("Oxidizer O2 mole fraction must be > 0.")
+            return
+        if abs(self.o2_field.value() + self.n2_field.value() - 1.0) > 1e-6:
+            self._fail("O2 + N2 mole fractions must sum to 1.00.")
             return
 
         try:
             grid = build_grid(
                 phi_range=(self.phi_min.value(), self.phi_max.value(), self.phi_steps.value()),
                 pressure_range=(self.p_min.value(), self.p_max.value(), self.p_steps.value()),
-                fuel_components=fuel, ox_components=ox,
-                water_mole_fraction=self.water_field.value(), gases=self._gases)
+                fuels=fuels, x_o2_ox=o2, x_h2o_ox=self.water_field.value(),
+                gamma_table=self._gamma)
         except Exception as e:
             self._fail(f"Could not build grid: {e}")
             return
@@ -261,21 +290,18 @@ class SweepBuilderPanel(QGroupBox):
         self._grid_recipes = [self._recipe_for(gp) for gp in grid]
         self._fill_table(grid)
 
-        n_points = len(grid)
-        trials = self.trials_field.value()
-        self.queue_btn.setText(f"Queue {n_points} job(s)  ({n_points * trials} trials)")
+        n = len(grid); trials = self.trials_field.value()
+        self.queue_btn.setText(f"Queue {n} job(s)  ({n * trials} trials)")
         self.queue_btn.setEnabled(True)
         self.status_label.setText(
-            f"{n_points} grid point(s) computed. Review the partial pressures below, "
-            f"then Queue. Each row becomes one experiment ({trials} trial(s) each).")
+            f"{n} grid point(s) computed. Review the partial pressures, then Queue "
+            f"(each row = one experiment, {trials} trial(s)).")
         self.status_label.setStyleSheet("color: #1a5276;")
 
     def _fail(self, message):
         self.status_label.setText(message)
         self.status_label.setStyleSheet("color: #c0392b;")
-        self.table.clear()
-        self.table.setRowCount(0)
-        self.table.setColumnCount(0)
+        self.table.clear(); self.table.setRowCount(0); self.table.setColumnCount(0)
 
     def _recipe_for(self, gp) -> RecipeParams:
         water = gp.water_pressure_torr
@@ -290,12 +316,15 @@ class SweepBuilderPanel(QGroupBox):
         )
 
     def _fill_table(self, grid):
-        # union of valves used (stable order: fuel valves then oxidizer valves)
-        valves = [r.valve for r in self._fuel_rows if r.proportion() > 0]
-        valves += [r.valve for r in self._ox_rows if r.proportion() > 0]
+        # stable valve order: fuel valves (as configured) then O2, N2
+        valves = [f.valve for f in self._active_fuels()]
+        from core.combustion import O2_VALVE, N2_VALVE
+        valves += [O2_VALVE, N2_VALVE]
+        labels = grid[0].labels
         has_water = any(gp.water_pressure_torr > 0 for gp in grid)
 
-        headers = ["phi", "P_total (Torr)"] + [f"{v} (Torr)" for v in valves]
+        headers = ["phi", "P_total (Torr)"]
+        headers += [f"{v} ({labels.get(v, v)}) Torr" for v in valves]
         if has_water:
             headers.append("Water (Torr)")
 
@@ -318,24 +347,10 @@ class SweepBuilderPanel(QGroupBox):
         n = 0
         for gp, params in zip(self._grid, self._grid_recipes):
             name = f"Sweep phi={gp.phi:.2f} P={gp.total_pressure_torr:.0f}Torr"
-            job = build_experiment_job(params, name=name)
-            self._engine.enqueue_job(job)
+            self._engine.enqueue_job(build_experiment_job(params, name=name))
             n += 1
         self._log(f"Queued {n} sweep experiment(s) "
                   f"({n * self.trials_field.value()} trials total).")
         self.status_label.setText(f"Queued {n} experiment(s). See the Job Queue.")
         self.status_label.setStyleSheet("color: #27ae60;")
         self.queue_btn.setEnabled(False)
-
-
-def _clear_box(box):
-    """Remove any existing layout+children from a QGroupBox so it can be rebuilt."""
-    old = box.layout()
-    if old is not None:
-        while old.count():
-            item = old.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.deleteLater()
-        # reparent the old layout to a throwaway widget so a new one can be set
-        QWidget().setLayout(old)
