@@ -49,6 +49,21 @@ class IgnitionSystem:
         return self._hvps.is_elevated
 
     # -- stubbed until ignition hardware is available ------------------------
+    def set_charge_voltage(self, voltage_kv: float):
+        """Set the HVPS charge voltage (kV) for the desired ignition energy.
+
+        The target energy comes from the ignition-energy lookup table
+        (core.ignition), is turned into a (capacitor, voltage) setpoint by
+        IgnitionEnergyTable.recommend_setpoint(), and rides on the recipe as
+        RecipeParams.capacitor_voltage_kv / capacitor_capacitance_uf. The
+        Ignition phase (ignition_post_ignition.py) passes that voltage here
+        before trigger(). Coarse control (the capacitor itself) is a manual
+        swap -- see Appendix I (change_capacitor_bank.py); this sets the fine
+        (voltage) control. Not implemented until the ignition circuit works."""
+        raise NotImplementedError(
+            "HVPS charge-voltage control not yet implemented (ignition circuit offline)."
+        )
+
     def read_voltage(self) -> float:
         raise NotImplementedError(
             "HVPS voltage readback not yet implemented (ignition circuit offline)."

@@ -22,13 +22,28 @@ def _flood_manifold_air_inline(hw, ctx, **_):
     hw["V4"].close()
 
 
-def _ignite_inline(hw, ctx, **_):
+def _ignite_inline(hw, ctx, target_energy_mj=None, capacitance_uf=None,
+                   voltage_kv=None, energy_source="", **_):
     ig = getattr(ctx, "ignition", None)
     t = ctx.timings.get("ignition_post_ignition", {})
 
     if ig is None:
         ctx.error("No ignition system available; skipping ignition.")
         return
+
+    # The target energy + capacitor/voltage setpoint come from the ignition-
+    # energy lookup table via the recipe (see core.ignition / the Equivalence
+    # Sweep). Report them, and (when the circuit is live) charge to voltage_kv.
+    if target_energy_mj is not None:
+        ctx.narrate(f"Target ignition energy: {target_energy_mj:.4g} mJ "
+                    f"[{energy_source}] -> {capacitance_uf} uF @ {voltage_kv} kV.")
+        # FUTURE: if the loaded capacitor != capacitance_uf, prompt for a manual
+        # swap (Appendix I) before charging. Then: ig.set_charge_voltage(voltage_kv).
+        if voltage_kv is not None:
+            try:
+                ig.set_charge_voltage(voltage_kv)
+            except NotImplementedError:
+                ctx.narrate("[STUB] HVPS charge-voltage control not available yet.")
 
     ctx.narrate("Turning HVPS on...")
     ig.hvps_on()
@@ -64,7 +79,11 @@ def build_steps(params, *, trial=0):
         StepSpec("inline", "flood_manifold_air", f"Flood manifold with air{label}",
                  run=_flood_manifold_air_inline),
         StepSpec("inline", "ignite", f"Ignition{label}",
-                 run=_ignite_inline),
+                 run=_ignite_inline,
+                 params={"target_energy_mj": params.target_ignition_energy_mj,
+                         "capacitance_uf": params.capacitor_capacitance_uf,
+                         "voltage_kv": params.capacitor_voltage_kv,
+                         "energy_source": params.ignition_energy_source}),
         appendix_step("C", name=f"Post-Ignition Purge Chamber{label}"),
         appendix_step("R", name=f"Vacuum Vent Chamber{label}"),
         appendix_step("A", name=f"Air Flush Chamber{label}"),

@@ -87,7 +87,8 @@ class MainWindow(QMainWindow):
         self.subprocess_library = SubprocessLibraryPanel(
             self.engine, self.recipe_builder, log_fn=self._log)
         self.sweep_builder = SweepBuilderPanel(
-            self.engine, self.hw, gamma_path=stack.fuels_gamma_path, log_fn=self._log)
+            self.engine, self.hw, gamma_path=stack.fuels_gamma_path,
+            ignition_table=stack.ignition_table, log_fn=self._log)
         self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
 
         self._build_tabs()

@@ -1,0 +1,36 @@
+{
+  "meta": {
+    "energy_unit": "mJ",
+    "energy_formula": "E_mJ = 500 * C_uF * V_kV^2  (i.e. 0.5*C*V^2 in J, x1000)",
+    "voltage_max_kv": 15.0,
+    "voltage_resolution_kv": 0.01,
+    "energy_round_up_mj": 0.01,
+    "phi_scale": 1.0,
+    "pressure_scale_torr": 100.0,
+    "x_o2_match_tol": 0.02,
+    "x_h2o_match_tol": 0.02,
+    "default_energy_mj": 1.0,
+    "PLACEHOLDER_WARNING": "The capacitor inventory and the 'original' records below are PLACEHOLDERS. Set capacitors to your real bank values, and replace/extend records with measured minimum-ignition-energy (MIE) data. The interpolation math is correct regardless of the specific numbers.",
+    "notes": "Ignition-energy lookup keyed by (fuel, phi, total_pressure, x_o2_ox, x_h2o_ox). Sweeps read a target energy from here (interpolated, rounded up); the future minimum-ignition test writes measured points back via core.ignition.IgnitionEnergyTable.record_measurement(). 'source' is 'original' (seeded) or 'empirical' (measured); empirical rows carry a timestamp."
+  },
+  "capacitors": [
+    {"id": "C_1nF",   "capacitance_uf": 0.001, "note": "PLACEHOLDER - set to real bank value"},
+    {"id": "C_10nF",  "capacitance_uf": 0.01,  "note": "PLACEHOLDER"},
+    {"id": "C_100nF", "capacitance_uf": 0.1,   "note": "PLACEHOLDER"},
+    {"id": "C_1uF",   "capacitance_uf": 1.0,   "note": "PLACEHOLDER"}
+  ],
+  "records": [
+    {"conditions": {"fuel": "METHANE", "phi": 1.0, "total_pressure_torr": 760.0, "x_o2_ox": 0.21, "x_h2o_ox": 0.0},
+     "energy_mj": 0.30, "source": "original", "timestamp": null,
+     "note": "PLACEHOLDER anchor (methane-air stoich, ~1 atm). Replace with measured MIE."},
+    {"conditions": {"fuel": "METHANE", "phi": 1.0, "total_pressure_torr": 380.0, "x_o2_ox": 0.21, "x_h2o_ox": 0.0},
+     "energy_mj": 0.65, "source": "original", "timestamp": null,
+     "note": "PLACEHOLDER anchor (methane-air stoich, ~0.5 atm). Replace with measured MIE."},
+    {"conditions": {"fuel": "METHANE", "phi": 0.8, "total_pressure_torr": 760.0, "x_o2_ox": 0.21, "x_h2o_ox": 0.0},
+     "energy_mj": 0.55, "source": "original", "timestamp": null,
+     "note": "PLACEHOLDER anchor (methane-air lean). Replace with measured MIE."},
+    {"conditions": {"fuel": "METHANE", "phi": 1.2, "total_pressure_torr": 760.0, "x_o2_ox": 0.21, "x_h2o_ox": 0.0},
+     "energy_mj": 0.40, "source": "original", "timestamp": null,
+     "note": "PLACEHOLDER anchor (methane-air rich). Replace with measured MIE."}
+  ]
+}

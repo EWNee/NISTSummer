@@ -129,15 +129,18 @@ one experiment per point. You configure:
   `XH2Oox`; added as liquid via LIPV.
 - **Equivalence-ratio** and **total-pressure** ranges (from / to / steps; set
   steps = 1 for a single value).
-- Trials per point and ignition energy.
+- Trials per point. (Ignition energy is **not** entered here — it's looked up per
+  point; see below.)
 
 **Preview Grid** computes, for every (φ, P) point, the per-valve partial
 pressures from the lab's stoichiometry model — with `gammaXsum = Σ X[j]·γ[j]`:
 fuel *j* ∝ `X[j]·φ`, O2 ∝ `gammaXsum`, N2 ∝ `(1/XO2ox − 1)·gammaXsum`, H2O ∝
 `gammaXsum·(1/XO2ox)·XH2Oox/(1 − XH2Oox)`, normalized to the total pressure —
-and shows them in a table. Fuels dose on their valves, O2 → V5, N2 → V6, water →
-liquid (LIPV). **Queue** turns each row into an ordinary experiment job
-(identical to the Recipe Builder's); nothing is queued until you press it.
+and shows them in a table, along with the looked-up ignition energy and its
+capacitor/voltage setpoint (see below). Fuels dose on their valves, O2 → V5,
+N2 → V6, water → liquid (LIPV). **Queue** turns each row into an ordinary
+experiment job (identical to the Recipe Builder's); nothing is queued until you
+press it.
 
 **γ (the stoichiometric O2 demand per mole of fuel) lives in
 `config/fuels_gamma.csv`** — one row per fuel (name, chemical name, numH, numF,
@@ -149,6 +152,39 @@ immediately. "Reload gamma table" re-reads the file if you edit it externally
 instead. The math lives in `core/combustion.py` and is checked
 (`tests_manual/check_combustion.py`) against the raw formula and the textbook
 methane–air value (φ=1 → 9.5 % fuel).
+
+## Ignition energy lookup
+
+Each condition — (fuel, φ, total pressure, O2 fraction, water fraction) — has a
+desired ignition energy, delivered by a capacitor discharge: coarse control by
+**swapping the capacitor**, fine control by the **charge voltage** (≤ 15 kV),
+with `E[mJ] = 500 · C[µF] · V[kV]²`.
+
+The Equivalence Sweep looks up the target energy for each grid point from
+**`config/ignition_energy.json`** (via `core/ignition.py`) — **interpolating and
+extrapolating** from the recorded points and **always rounding up** so the
+delivered energy is ≥ the target (never under-energize). It then picks a
+capacitor + voltage setpoint (`recommend_setpoint`) and shows the energy, its
+**source/provenance**, and the setpoint in the preview; the recipe carries them,
+and the Ignition phase reports them (and, once the circuit is live, will charge
+the HVPS to that voltage — `hardware/hvps_ignition_stub.py::set_charge_voltage`).
+
+Each record is tagged **`original`** (a seeded value) or **`empirical`** (a
+measured one, with a timestamp), so what came from tests vs. seeds is always
+recoverable. **The seeded records and capacitor list in that file are
+PLACEHOLDERS** — set the capacitor inventory to your real bank and replace the
+records with measured data.
+
+**Future minimum-ignition (MIE) test integration** (not built yet): when the MIE
+test exists, for each condition it characterises it calls
+`ignition_table.record_measurement(conditions, energy_mj=<measured>, note=…)`,
+which appends a timestamped `empirical` record and saves. The table instance is
+shared through the engine stack (`EngineStack.ignition_table`), so measurements
+are immediately visible to later sweeps — no other code changes. The read path
+(sweep) and the setpoint/round-up guarantee are already in place and tested
+(`tests_manual/check_ignition.py`). The interpolation itself is isolated in
+`core/ignition.py::_interpolate` (currently inverse-distance weighting) and can
+be swapped without touching callers.
 
 ## Editing the procedure (for a future V3)
 

@@ -72,6 +72,12 @@ class RecipeParams:
     num_trials: int = 1
     fuel_line_swaps: list = field(default_factory=list)   # e.g. ["R1", "R2"] -> Appendix J
     timing_overrides: dict = field(default_factory=dict)
+    # Ignition energy the run targets, and where it came from (set by the
+    # Equivalence Sweep from the ignition-energy lookup table; None for
+    # manually-energy'd Recipe Builder runs). capacitor_voltage_kv /
+    # capacitor_capacitance_uf are the setpoint that delivers >= this energy.
+    target_ignition_energy_mj: float = None
+    ignition_energy_source: str = ""   # provenance string, e.g. "empirical (interpolated)"
 
     @property
     def spark_energy_j(self):
@@ -89,6 +95,8 @@ class RecipeParams:
             "capacitor_voltage_kv": self.capacitor_voltage_kv,
             "capacitor_capacitance_uf": self.capacitor_capacitance_uf,
             "spark_energy_j": self.spark_energy_j,
+            "target_ignition_energy_mj": self.target_ignition_energy_mj,
+            "ignition_energy_source": self.ignition_energy_source,
             "num_trials": self.num_trials,
         }
 

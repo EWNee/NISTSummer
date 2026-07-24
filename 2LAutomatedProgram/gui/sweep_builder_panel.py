@@ -43,7 +43,6 @@ from core.combustion import (
 )
 from procedures.jobs import RecipeParams, build_experiment_job
 
-_MAX_CAPACITOR_KV = 15.0
 _NONE = "(none)"
 
 
@@ -88,15 +87,18 @@ class _FuelRow:
 
 
 class SweepBuilderPanel(QGroupBox):
-    def __init__(self, engine, hardware, gamma_path=None, log_fn=None, parent=None):
+    def __init__(self, engine, hardware, gamma_path=None, ignition_table=None,
+                 log_fn=None, parent=None):
         super().__init__("Equivalence-Ratio / Pressure Sweep", parent)
         self._engine = engine
         self._hw = hardware
         self._log = log_fn or (lambda m: None)
         self._gamma_path = gamma_path
         self._gamma = (GammaTable.load(gamma_path) if gamma_path else GammaTable.load())
+        self._ignition = ignition_table   # shared IgnitionEnergyTable (may be None headless)
         self._grid = []
         self._grid_recipes = []
+        self._grid_ignition = []          # parallel: (LookupResult, Setpoint) per point
 
         root = QVBoxLayout(self)
 
@@ -170,14 +172,14 @@ class SweepBuilderPanel(QGroupBox):
         exp_form = QFormLayout(exp_box)
         self.trials_field = QSpinBox(); self.trials_field.setRange(1, 999)
         exp_form.addRow("Trials per grid point:", self.trials_field)
-        self.voltage_field = QDoubleSpinBox()
-        self.voltage_field.setRange(0.0, _MAX_CAPACITOR_KV); self.voltage_field.setDecimals(2)
-        self.voltage_field.setSuffix(" kV")
-        exp_form.addRow("Capacitor voltage (<= 15 kV):", self.voltage_field)
-        self.capacitance_field = QDoubleSpinBox()
-        self.capacitance_field.setRange(0.0, 10000.0); self.capacitance_field.setDecimals(3)
-        self.capacitance_field.setSuffix(" uF")
-        exp_form.addRow("Capacitance:", self.capacitance_field)
+        ign_note = QLabel(
+            "Ignition energy is looked up per grid point from the ignition-energy "
+            "table (config/ignition_energy.json), interpolated and rounded up, then "
+            "converted to a capacitor + charge voltage. See the Target E / Source / "
+            "Capacitor / Voltage columns in the preview.")
+        ign_note.setStyleSheet("color: gray;")
+        ign_note.setWordWrap(True)
+        exp_form.addRow(ign_note)
         root.addWidget(exp_box)
 
         # -- actions + preview --
@@ -278,6 +280,7 @@ class SweepBuilderPanel(QGroupBox):
         self.queue_btn.setEnabled(False)
         self._grid = []
         self._grid_recipes = []
+        self._grid_ignition = []
 
         fuels = self._active_fuels()
         if not fuels:
@@ -302,31 +305,61 @@ class SweepBuilderPanel(QGroupBox):
             return
 
         self._grid = grid
-        self._grid_recipes = [self._recipe_for(gp) for gp in grid]
+        # look up ignition energy + setpoint per point, then build recipes
+        fuel_key = self._fuel_key(fuels)
+        self._grid_ignition = [self._ignition_for(gp, fuel_key, o2, self.water_field.value())
+                               for gp in grid]
+        self._grid_recipes = [self._recipe_for(gp, ign)
+                              for gp, ign in zip(grid, self._grid_ignition)]
         self._fill_table(grid)
 
         n = len(grid); trials = self.trials_field.value()
+        infeasible = sum(1 for _, sp in self._grid_ignition if sp is not None and not sp.feasible)
         self.queue_btn.setText(f"Queue {n} job(s)  ({n * trials} trials)")
         self.queue_btn.setEnabled(True)
-        self.status_label.setText(
-            f"{n} grid point(s) computed. Review the partial pressures, then Queue "
-            f"(each row = one experiment, {trials} trial(s)).")
-        self.status_label.setStyleSheet("color: #1a5276;")
+        msg = (f"{n} grid point(s) computed. Review partial pressures + ignition "
+               f"setpoints, then Queue (each row = one experiment, {trials} trial(s)).")
+        if infeasible:
+            msg += (f"  WARNING: {infeasible} point(s) need more energy than the "
+                    f"capacitor bank can deliver (see Voltage column).")
+        self.status_label.setText(msg)
+        self.status_label.setStyleSheet("color: #b9770e;" if infeasible else "color: #1a5276;")
 
     def _fail(self, message):
         self.status_label.setText(message)
         self.status_label.setStyleSheet("color: #c0392b;")
         self.table.clear(); self.table.setRowCount(0); self.table.setColumnCount(0)
 
-    def _recipe_for(self, gp) -> RecipeParams:
+    @staticmethod
+    def _fuel_key(fuels):
+        from core.ignition import canonical_fuel_key
+        fractions = {}
+        for f in fuels:
+            fractions[f.fuel_name] = fractions.get(f.fuel_name, 0.0) + f.mole_fraction
+        return canonical_fuel_key(fractions)
+
+    def _ignition_for(self, gp, fuel_key, x_o2, x_h2o):
+        """Return (LookupResult, Setpoint) for a grid point, or (None, None) if no
+        ignition table is configured (headless)."""
+        if self._ignition is None:
+            return None, None
+        conditions = {"fuel": fuel_key, "phi": gp.phi,
+                      "total_pressure_torr": gp.total_pressure_torr,
+                      "x_o2_ox": x_o2, "x_h2o_ox": x_h2o}
+        result = self._ignition.lookup(conditions)
+        setpoint = self._ignition.recommend_setpoint(result.energy_mj)
+        return result, setpoint
+
+    def _recipe_for(self, gp, ignition) -> RecipeParams:
         water = gp.water_pressure_torr
+        result, setpoint = ignition
         return RecipeParams(
             gas_targets=gp.gas_targets(),
             liquid_target_pressure_torr=(round(water, 4) if water > 0 else None),
-            capacitor_voltage_kv=(self.voltage_field.value()
-                                  if self.voltage_field.value() > 0 else None),
-            capacitor_capacitance_uf=(self.capacitance_field.value()
-                                      if self.capacitance_field.value() > 0 else None),
+            capacitor_voltage_kv=(round(setpoint.voltage_kv, 4) if setpoint else None),
+            capacitor_capacitance_uf=(setpoint.capacitor.capacitance_uf if setpoint else None),
+            target_ignition_energy_mj=(result.energy_mj if result else None),
+            ignition_energy_source=(result.provenance if result else ""),
             num_trials=self.trials_field.value(),
         )
 
@@ -342,6 +375,7 @@ class SweepBuilderPanel(QGroupBox):
         headers += [f"{v} ({labels.get(v, v)}) Torr" for v in valves]
         if has_water:
             headers.append("Water (Torr)")
+        headers += ["Target E (mJ)", "Source", "Capacitor (uF)", "Voltage (kV)"]
 
         self.table.setColumnCount(len(headers))
         self.table.setHorizontalHeaderLabels(headers)
@@ -351,6 +385,13 @@ class SweepBuilderPanel(QGroupBox):
             cells += [f"{gp.valve_pressures.get(v, 0.0):.2f}" for v in valves]
             if has_water:
                 cells.append(f"{gp.water_pressure_torr:.2f}")
+            result, setpoint = self._grid_ignition[row]
+            if result is None:
+                cells += ["-", "(no table)", "-", "-"]
+            else:
+                v_txt = f"{setpoint.voltage_kv:.3f}" + ("" if setpoint.feasible else " !!")
+                cells += [f"{result.energy_mj:.4g}", result.provenance,
+                          f"{setpoint.capacitor.capacitance_uf:g}", v_txt]
             for col, text in enumerate(cells):
                 self.table.setItem(row, col, QTableWidgetItem(text))
         self.table.resizeColumnsToContents()
