@@ -17,6 +17,7 @@ def run(hw, ctx, **params):
 
     hw["VP"].on()
     hw["GIV"].open()
+    hw["HFGV"].open()   # V3: high-flow leg open for the full hour of pumpdown
     hw["MPIV"].open()
     ctx.sleep(t["deep_pumpdown_sec"])
     hw["VP"].off()
@@ -33,6 +34,7 @@ def run(hw, ctx, **params):
     hw["SPTV"].close()
     hw["VRV"].close()
     hw["MPIV"].close()
+    hw["HFGV"].close()
     hw["GIV"].close()
 
     evacuate_manifold.run(hw, ctx)

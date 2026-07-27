@@ -1,6 +1,17 @@
 # Hardware component table for the 2L chamber automated procedure.
-# Mirrors Table 1 ("Component Key") in ProcedureV2.docx. Relay numbers match
-# RELAY_LABELS in 2LManualProgram/GUI/control_gui.py exactly.
+# Mirrors Table 1 ("Component Key") in ProcedureV3.docx (July 27, 2026).
+#
+# THE PROCEDURE DOC IS AUTHORITATIVE for what is in this file. Relay numbers
+# here are the PROCEDURE DEFAULTS. To rewire the bench without editing this
+# file, use the "Relay Map" tab in the GUI -- it writes per-component relay and
+# role overrides to config/relay_map.yaml, which is layered on top of this file
+# at load time (see core/relay_map.py). "Reset to Procedure Defaults" in that
+# tab clears the overrides and returns to exactly what is written here.
+#
+# NOTE on relays 19-21: ProcedureV3 Table 1 lists V3/V7/V8 (the R1-R3 fuel
+# supplies) with relay "N/A" -- they are not wired yet. They are assigned the
+# next free relays (19, 20, 21) so the procedure is runnable end-to-end; move
+# them in the Relay Map tab once the real wiring is known.
 #
 # kind values:
 #   valve            - AC, open/close aliases
@@ -8,9 +19,26 @@
 #   pump              - AC, on/off aliases
 #   manual_valve      - ManualAC, no relay, operator confirms via prompt
 #   sensor            - SC, backed by one or more real gauges (see sensor_backends below)
+#   daq_sensor       - SC, backed by the NI cDAQ (DPT; see hardware/dpt.py)
 #   placeholder_actuator - AC-shaped but partially/fully stubbed (HVPS/ignition leads)
-#   placeholder_sensor   - SC-shaped but stubbed (DPT)
 #   reserved          - excluded from the component model entirely (watchdog)
+#
+# valve_type mirrors ProcedureV3's new "Valve Type" column (motor_ball /
+# solenoid / three_way). It is descriptive only -- actuation is identical for
+# all of them -- but it records WHY GCV and LCV are the metering valves: they
+# are the only fast solenoids, so they are the ones the PID dosing loop
+# modulates (Appendix F/G), while the motor/ball valves are opened once and
+# left open for the duration of a step.
+#
+# roles drive which valves the GUI offers for which purpose, so no valve list is
+# hardcoded in Python:
+#   supply       - a manifold gas supply: gets a partial-pressure field in the
+#                  Recipe Builder, is a legal gas_valve for Appendix G/L, and is
+#                  cycled by Appendix O.
+#   fuel         - selectable as a fuel in the Equivalence Sweep (needs a gamma).
+#   oxidizer_o2  - where the sweep doses O2   (exactly one component)
+#   oxidizer_n2  - where the sweep doses N2   (exactly one component)
+# Roles are overridable from the Relay Map tab alongside relay numbers.
 #
 # group values control which QGroupBox a component's button lands in on the
 # Manual Control Panel placeholder layout (see gui/schematic_layout.py):
@@ -18,56 +46,89 @@
 
 components:
   V1:
-    description: "CO2 / R1 Supply"
+    description: "CO2 Supply"
     kind: valve
+    valve_type: motor_ball
     relay: 1
     default_state: closed
     elevated_state: open
     group: gas_supply
+    roles: [supply]
 
   V2:
-    description: "CH4 / R2 Supply"
+    description: "CH4 Supply"
     kind: valve
+    valve_type: motor_ball
     relay: 2
     default_state: closed
     elevated_state: open
     group: gas_supply
+    roles: [supply, fuel]
 
   V3:
     description: "R3 Supply"
     kind: valve
-    relay: 3
+    valve_type: motor_ball
+    relay: 19          # ProcedureV3 says N/A (unwired); next free relay
     default_state: closed
     elevated_state: open
     group: gas_supply
+    roles: [supply, fuel]
 
   V4:
     description: "Air Supply"
     kind: valve
+    valve_type: motor_ball
     relay: 4
     default_state: closed
     elevated_state: open
     group: gas_supply
+    roles: [supply]
 
   V5:
     description: "O2 Supply"
     kind: valve
+    valve_type: motor_ball
     relay: 5
     default_state: closed
     elevated_state: open
     group: gas_supply
+    roles: [supply, oxidizer_o2]
 
   V6:
     description: "N2 Supply"
     kind: valve
+    valve_type: motor_ball
     relay: 6
     default_state: closed
     elevated_state: open
     group: gas_supply
+    roles: [supply, oxidizer_n2]
+
+  V7:
+    description: "R1 Supply"
+    kind: valve
+    valve_type: motor_ball
+    relay: 20          # ProcedureV3 says N/A (unwired); next free relay
+    default_state: closed
+    elevated_state: open
+    group: gas_supply
+    roles: [supply, fuel]
+
+  V8:
+    description: "R2 Supply"
+    kind: valve
+    valve_type: motor_ball
+    relay: 21          # ProcedureV3 says N/A (unwired); next free relay
+    default_state: closed
+    elevated_state: open
+    group: gas_supply
+    roles: [supply, fuel]
 
   MVV:
     description: "Manifold vacuum valve"
     kind: valve
+    valve_type: motor_ball
     relay: 7
     default_state: closed
     elevated_state: open
@@ -76,6 +137,7 @@ components:
   N2IV:
     description: "N2 inlet valve"
     kind: valve
+    valve_type: motor_ball
     relay: 8
     default_state: closed
     elevated_state: open
@@ -84,6 +146,7 @@ components:
   MPIV:
     description: "Mixing pump inlet valve"
     kind: valve
+    valve_type: motor_ball
     relay: 9
     default_state: closed
     elevated_state: open
@@ -92,14 +155,55 @@ components:
   GIV:
     description: "Gas inlet valve"
     kind: valve
+    valve_type: motor_ball
     relay: 10
     default_state: closed
     elevated_state: open
     group: chamber_liquid_injection
 
+  GCV:
+    description: "Gas control valve"
+    kind: valve
+    valve_type: solenoid
+    relay: 17
+    default_state: closed
+    elevated_state: open
+    group: chamber_liquid_injection
+    note: "New in ProcedureV3. Metering valve for gas dosing -- Appendix G modulates THIS (not GIV) to hit a target partial pressure, and Appendix H opens it to evacuate its leg of the manifold."
+
+  HFGV:
+    description: "High flow gas valve"
+    kind: valve
+    valve_type: motor_ball
+    relay: 18
+    default_state: closed
+    elevated_state: open
+    group: chamber_liquid_injection
+    note: "New in ProcedureV3. High-flow bypass around GCV, opened alongside GIV wherever bulk flow (not metering) is wanted: Appendix A, C, D, H, P, R."
+
+  LIPV:
+    description: "Liquid injection port valve"
+    kind: valve
+    valve_type: motor_ball
+    relay: 13
+    default_state: closed
+    elevated_state: open
+    group: chamber_liquid_injection
+
+  LCV:
+    description: "Liquid control valve"
+    kind: valve
+    valve_type: solenoid
+    relay: 3
+    default_state: closed
+    elevated_state: open
+    group: chamber_liquid_injection
+    note: "New in ProcedureV3, and it TAKES RELAY 3 (which was V3's in V2). Metering valve for liquid dosing -- Appendix F modulates THIS, not LIPV."
+
   SPTV:
     description: "Static pressure transducer valve"
     kind: valve
+    valve_type: motor_ball
     relay: 11
     default_state: closed
     elevated_state: open
@@ -108,66 +212,42 @@ components:
   PVV:
     description: "Purge vent valve"
     kind: valve
+    valve_type: motor_ball
     relay: 12
     default_state: closed
     elevated_state: open
     group: manifold_vacuum
 
-  LIPV:
-    description: "Liquid injection port valve"
-    kind: valve
-    relay: 13
-    default_state: closed
-    elevated_state: open
-    group: chamber_liquid_injection
-
   MP31:
     description: "Mixing pump 3-way valve 1"
     kind: three_way_valve
+    valve_type: three_way
     relay: 14
-    default_state: manifold_in_chamber_out
-    elevated_state: mixing_line_in_chamber_out
-    default_label: "Manifold in, chamber out"
-    elevated_label: "Mixing line in, chamber out"
+    default_state: manifold_to_chamber
+    elevated_state: mixing_line_to_chamber
+    default_label: "Manifold to chamber"
+    elevated_label: "Mixing line to chamber"
     group: mixing_line
 
   MP32:
     description: "Mixing pump 3-way valve 2"
     kind: three_way_valve
+    valve_type: three_way
     relay: 15
-    default_state: vacuum_in_chamber_out
-    elevated_state: mixing_line_in_chamber_out
-    default_label: "Vacuum in, chamber out"
-    elevated_label: "Mixing line in, chamber out"
+    default_state: vacuum_to_chamber
+    elevated_state: mixing_line_to_chamber
+    default_label: "Vacuum to chamber"
+    elevated_label: "Mixing line to chamber"
     group: mixing_line
 
   VRV:
     description: "Vacuum relief valve"
     kind: valve
+    valve_type: motor_ball
     relay: 16
     default_state: closed
     elevated_state: open
     group: manifold_vacuum
-
-  MV1:
-    description: "Manual valve 1 (CO2/R1 in, manifold out)"
-    kind: manual_valve
-    relay: null
-    default_state: co2_in_manifold_out
-    elevated_state: r1_in_manifold_out
-    default_label: "CO2 in, manifold out"
-    elevated_label: "R1 in, manifold out"
-    group: gas_supply
-
-  MV2:
-    description: "Manual valve 2 (CH4/R2 in, manifold out)"
-    kind: manual_valve
-    relay: null
-    default_state: ch4_in_manifold_out
-    elevated_state: r2_in_manifold_out
-    default_label: "CH4 in, manifold out"
-    elevated_label: "R2 in, manifold out"
-    group: gas_supply
 
   MEV:
     description: "Manual exhaust valve"
@@ -178,6 +258,7 @@ components:
     default_label: "Chamber in, vent out"
     elevated_label: "Chamber in, vacuum out"
     group: chamber_liquid_injection
+    note: "Dropped from ProcedureV3's Table 1, but the V3 Startup Sequence still says 'Ensure MEV to HF scrubber' -- so the valve is still on the bench and is kept here. Remove only once the procedure stops referencing it."
 
   MP:
     description: "Mixing pump"
@@ -223,11 +304,17 @@ components:
 
   DPT:
     description: "Dynamic pressure transducer"
-    kind: placeholder_sensor
+    kind: daq_sensor
     relay: null
     unit: Torr
     group: ignition
-    note: "Hardware not yet available, see hardware/dpt_stub.py"
+    # PCB piezo -> PCB signal conditioner -> cDAQ analog input. Plain voltage
+    # channel (the conditioner already did charge-to-voltage), calibration from
+    # 2LManualProgram/DAQ/dynOverTime.py. Sample rate / capture window live in
+    # timings.yaml -- those are tuning values, these two are wiring facts.
+    daq_channel: "cDAQ1Mod1/ai0"
+    sensitivity_mv_per_psi: 10.22
+    note: "AC-coupled: reads pressure CHANGE, not absolute pressure (that is SPT). See hardware/dpt.py"
 
   IGT_IGB:
     description: "Ignition leads (trigger / box)"

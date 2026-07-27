@@ -13,7 +13,7 @@ import yaml
 
 from core.ignition import IgnitionEnergyTable
 from core.logging_setup import setup_logging
-from hardware.dpt_stub import DptSensor
+from hardware.dpt import DptRecorder, DptSensor, load_config as load_dpt_config
 from hardware.hvps_ignition_stub import IgnitionSystem
 from hardware.registry import Hardware
 from hardware.sensors import SensorHub
@@ -42,6 +42,11 @@ class EngineStack:
     # back via ignition_table.record_measurement(...). Both should use THIS
     # instance so a measurement is visible to sweeps without a reload.
     ignition_table: IgnitionEnergyTable
+    # Dynamic pressure transducer: `dpt` is the slow SC used for display (and
+    # registered as hw["DPT"]); `dpt_recorder` owns the high-rate capture taken
+    # around each ignition. See hardware/dpt.py.
+    dpt: object = None
+    dpt_recorder: object = None
 
 
 def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
@@ -63,7 +68,13 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
         backend = RelayBackend()
         hub = SensorHub(simulate=False)
 
-    dpt = DptSensor()
+    dpt_config = load_dpt_config(timings)
+    dpt = DptSensor(config=dpt_config, simulate=simulate)
+    # The recorder is separate from the sensor: it owns a buffered high-rate
+    # task for the ignition shot, while the sensor does slow single reads for
+    # the display. They never hold the DAQ channel at the same time -- the
+    # Sensors panel stops polling DPT while a capture is armed.
+    dpt_recorder = DptRecorder(config=dpt_config, simulate=simulate)
     hw = Hardware(backend, sensor_hub=hub, dpt_sensor=dpt)
     ignition = IgnitionSystem(hw["HVPS"])
 
@@ -77,6 +88,10 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
     engine = ProcedureEngine(hw, timings, simulate=simulate, skip_waits=skip_waits,
                              ignition=ignition)
     dpt.bind_context(engine.ctx)
+    dpt_recorder.bind_context(engine.ctx)
+    # The ignition phase reaches the recorder through the context, the same way
+    # it reaches the ignition system.
+    engine.ctx.dpt_recorder = dpt_recorder
 
     ignition_table = IgnitionEnergyTable.load(_IGNITION_TABLE)
 
@@ -91,4 +106,6 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
         timings_path=_TIMINGS,
         fuels_gamma_path=_FUELS_GAMMA,
         ignition_table=ignition_table,
+        dpt=dpt,
+        dpt_recorder=dpt_recorder,
     )

@@ -19,7 +19,11 @@ import yaml
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
-from hardware.dpt_stub import DptSensor                    # noqa: E402
+from hardware.dpt import (                                 # noqa: E402
+    DptRecorder,
+    DptSensor,
+    load_config as load_dpt_config,
+)
 from hardware.hvps_ignition_stub import IgnitionSystem     # noqa: E402
 from hardware.registry import Hardware                     # noqa: E402
 from hardware.relay_link import SimulatedRelayBackend      # noqa: E402
@@ -35,10 +39,14 @@ def main():
     backend = SimulatedRelayBackend()
     hub = SensorHub(simulate=True)
     hub.set_simulated_value("mensor", 50.0)
-    hw = Hardware(backend, sensor_hub=hub, dpt_sensor=DptSensor())
+    dpt_config = load_dpt_config(timings)
+    hw = Hardware(backend, sensor_hub=hub,
+                  dpt_sensor=DptSensor(config=dpt_config, simulate=True))
     ig = IgnitionSystem(hw["HVPS"])
 
     engine = ProcedureEngine(hw, timings, simulate=True, skip_waits=True, ignition=ig)
+    # The ignition phase records a (simulated) DPT trace per trial.
+    engine.ctx.dpt_recorder = DptRecorder(config=dpt_config, simulate=True)
 
     engine.on_step_started.append(lambda job, step: print(f"[STEP ] {step}"))
     engine.on_progress.append(lambda m: print(f"        {m}"))

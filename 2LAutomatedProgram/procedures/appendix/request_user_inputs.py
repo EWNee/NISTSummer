@@ -1,6 +1,6 @@
 """Appendix K. Request User Inputs.
 
-In ProcedureV2 this is "a non-linear process (always showing in the GUI)
+In ProcedureV3 this is "a non-linear process (always showing in the GUI)
 launched on startup" that collects the run parameters. In this program the
 actual collection UI is the Recipe Builder panel; by the time a job runs, its
 RecipeParams are already chosen and travel with the job.

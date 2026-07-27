@@ -3,3 +3,11 @@ __pycache__/
 logs/
 lab_notes.md
 .hardware.lock
+# Captured DPT pressure traces (data/dpt/*.csv) -- raw run output.
+data/
+
+# config/relay_map.yaml is deliberately NOT ignored. It records how the bench is
+# actually wired, which is a fact about the shared rig, not about one machine --
+# if it were hidden, a fresh clone would silently drive the wrong relays. Leaving
+# it visible in `git status` forces a conscious choice about committing it.
+

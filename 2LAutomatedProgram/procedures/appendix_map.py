@@ -11,9 +11,15 @@ Each entry:
     name      - human-readable title
     run       - the run(hw, ctx, **params) callable
     skip_default_state_check_on_failure - True only where a non-default state is
-                expected/allowed (Appendix C after ignition; Appendix O which
-                intentionally leaves valves exercised).
+                expected/allowed (Appendix O, which intentionally leaves valves
+                exercised). ProcedureV2 also granted this to Appendix C; V3
+                dropped that exemption, so C now halts like everything else.
     estimate_sec - rough duration estimate from timings, for the Job Queue ETA.
+
+V3 NOTE: Appendix J ("Additional Fuel Reactants") is GONE. It existed only to
+drive the manual MV1/MV2 flips that shared the CO2 and CH4 lines with R1/R2;
+V3 gives R1/R2 their own valves (V7/V8), so there is nothing to swap. The
+letters K-R are unchanged -- V3 leaves the gap rather than reletter.
 """
 
 from __future__ import annotations
@@ -24,7 +30,6 @@ from typing import Callable
 from procedures.appendix import (
     add_gas_reactants,
     add_liquid_reactants,
-    additional_fuel_reactants,
     air_flush_chamber,
     change_capacitor_bank,
     check_solenoid_actuation,
@@ -88,8 +93,9 @@ APPENDIX_MAP: dict[str, AppendixEntry] = {
     "B": AppendixEntry("B", "Vacuum Test", vacuum_test,
                        estimate_fn=_sum("vacuum_test", "leak_check_duration_sec",
                                         "vrv_relief_duration_sec")),
+    # V3 removed V2's "DO NOT HALT PROGRAM IF DEFAULT STATE CHECK FAILS" note
+    # from this appendix, so it no longer gets the exemption.
     "C": AppendixEntry("C", "Post-Ignition Purge Chamber", post_ignition_purge_chamber,
-                       skip_default_state_check_on_failure=True,
                        estimate_fn=_sum("post_ignition_purge_chamber", "pvv_settle_sec",
                                         "n2_purge_sec", "air_purge_sec")),
     "D": AppendixEntry("D", "Evacuate Chamber with Mixing Pump Lines",
@@ -102,21 +108,18 @@ APPENDIX_MAP: dict[str, AppendixEntry] = {
                        param_hint="target_pressure_torr=<Torr>"),
     "G": AppendixEntry("G", "Add Gas Reactants", add_gas_reactants,
                        estimate_fn=_sum("add_gas_reactants", "manifold_fill_wait_sec"),
-                       param_hint="gas_valve=V1..V6,target_pressure_torr=<Torr>"),
+                       param_hint="gas_valve=V1..V8,target_pressure_torr=<Torr>"),
     "H": AppendixEntry("H", "Evacuate Manifold", evacuate_manifold,
                        estimate_fn=_sum("evacuate_manifold", "mvv_evac_sec",
                                         "vrv_relief_duration_sec")),
     "I": AppendixEntry("I", "Change Capacitor Bank", change_capacitor_bank),
-    "J": AppendixEntry("J", "Additional Fuel Reactants", additional_fuel_reactants,
-                       estimate_fn=_sum("additional_fuel_reactants", "evac_settle_sec",
-                                        "swap_settle_sec", "vrv_relief_duration_sec"),
-                       param_hint="line=R1|R2"),
+    # No "J" -- removed in V3, see the module docstring.
     "K": AppendixEntry("K", "Request User Inputs", request_user_inputs),
     "L": AppendixEntry("L", "Evacuate and Fill Reactant Lines",
                        evacuate_and_fill_reactant_lines,
                        estimate_fn=_sum("evacuate_and_fill_reactant_lines",
                                         "evac_settle_sec", "vrv_relief_duration_sec"),
-                       param_hint="gas_valve=V1..V6"),
+                       param_hint="gas_valve=V1..V8"),
     "M": AppendixEntry("M", "Purge Liquid Line", purge_liquid_line,
                        estimate_fn=_sum("purge_liquid_line", "purge_settle_sec",
                                         "vrv_relief_duration_sec")),

@@ -6,7 +6,7 @@ vacuum pressure, then measure the pressure climb (leak rate) over a fixed window
 Returns {"final_vacuum_torr": float, "leak_rate_torr_per_min": float} so the
 caller can compare against a threshold.
 
-NOTE on procedure ambiguity (ProcedureV2): the doc lists "Close MVV" though MVV
+NOTE on procedure ambiguity (unchanged in V3): the doc lists "Close MVV" though MVV
 is never opened in this appendix, and does not explicitly close SPTV at the end.
 Per the doc's global rule that every subprocess ends in default state, SPTV/MVV
 are returned to default here. Flag for V3 cleanup.

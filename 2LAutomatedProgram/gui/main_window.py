@@ -1,4 +1,4 @@
-"""MainWindow: assembles the automated 2L chamber GUI as a 6-tab layout.
+"""MainWindow: assembles the automated 2L chamber GUI as a 7-tab layout.
 
 Tabs (per the GUI design doc):
   - Control Center:      Manual Control Panel, Job Queue, Timing, Message
@@ -7,6 +7,8 @@ Tabs (per the GUI design doc):
   - Equivalence Sweep:    2D (phi x total pressure) test-condition generator
                           (see gui/sweep_builder_panel.py).
   - Sensors:              every live sensor readout.
+  - Relay Map:            component -> relay / role assignment, defaulting to
+                          ProcedureV3 Table 1 (see gui/relay_map_panel.py).
   - Terminal:             a large view of the Terminal.
   - Lab Notes:            persistent freeform notebook (see gui/lab_notes_panel.py).
 
@@ -41,6 +43,7 @@ from gui.main_window_support import build_engine_stack
 from gui.manual_control_panel import ManualControlPanel
 from gui.message_window import MessageWindow
 from gui.recipe_builder_panel import RecipeBuilderPanel
+from gui.relay_map_panel import RelayMapPanel
 from gui.sensor_panels import SensorGroup, SingleSensorReadout
 from gui.subprocess_library_panel import SubprocessLibraryPanel
 from gui.sweep_builder_panel import SweepBuilderPanel
@@ -51,8 +54,9 @@ _TAB_CONTROL_CENTER = 0
 _TAB_RECIPE_CONFIGURATOR = 1
 _TAB_SWEEP = 2
 _TAB_SENSORS = 3
-_TAB_TERMINAL = 4
-_TAB_LAB_NOTES = 5
+_TAB_RELAY_MAP = 4
+_TAB_TERMINAL = 5
+_TAB_LAB_NOTES = 6
 
 _ROOT = Path(__file__).resolve().parent.parent
 _LAB_NOTES_PATH = _ROOT / "lab_notes.md"
@@ -79,7 +83,8 @@ class MainWindow(QMainWindow):
         self.terminal = TerminalPanel(self.hw)
         self.timing_panel = TimingPanel(self.engine)
         self.message_window = MessageWindow(self.engine)
-        self.sensor_group = SensorGroup(self.hub)
+        self.sensor_group = SensorGroup(self.hub, dpt=stack.dpt,
+                                        dpt_recorder=stack.dpt_recorder)
         self.single_sensor = SingleSensorReadout(self.hub)
         self.job_queue = JobQueuePanel(self.engine, stack.timings)
         self.recipe_builder = RecipeBuilderPanel(self.engine, self.hw, stack.timings,
@@ -90,6 +95,9 @@ class MainWindow(QMainWindow):
             self.engine, self.hw, gamma_path=stack.fuels_gamma_path,
             ignition_table=stack.ignition_table, log_fn=self._log)
         self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
+        self.relay_map = RelayMapPanel(self.hw, log_fn=self._log)
+        # Remapping roles changes which valves the recipe/sweep panels offer.
+        self.relay_map.map_changed.connect(self._on_relay_map_changed)
 
         self._build_tabs()
         self._wire_bridge()
@@ -117,6 +125,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_recipe_configurator_tab(), "Recipe Configurator")
         self.tabs.addTab(self._scroll(self.sweep_builder), "Equivalence Sweep")
         self.tabs.addTab(self._build_sensors_tab(), "Sensors")
+        self.tabs.addTab(self._scroll(self.relay_map), "Relay Map")
         self.tabs.addTab(self._build_terminal_tab(), "Terminal")
         self.tabs.addTab(self.lab_notes, "Lab Notes")
 
@@ -222,6 +231,15 @@ class MainWindow(QMainWindow):
             self.manual_panel.unlock()
             self.terminal.set_commands_enabled(True)
         self.job_queue.on_running_changed(running)
+        # Never let a relay be reassigned out from under a running step.
+        self.relay_map.set_locked(running)
+
+    def _on_relay_map_changed(self):
+        """Roles drive which valves the Equivalence Sweep offers, so rebuild its
+        fuel rows. The Manual Control Panel needs nothing: it renders component
+        labels and states, not relay numbers, and actuation goes through the
+        component object whose relay_num was just updated in place."""
+        self.sweep_builder.refresh_valves()
 
     def _log(self, message):
         self.terminal.log(message)

@@ -1,6 +1,6 @@
 # All wait times in seconds, pressures in Torr, rates in Torr/min unless noted.
 #
-# Per ProcedureV2.docx: every value here is marked "not final" -- these are
+# Per ProcedureV3.docx: every value here is marked "not final" -- these are
 # starting points to be optimized through testing. Edit freely; no code change
 # is needed to retune the procedure.
 #
@@ -50,8 +50,8 @@ add_liquid_reactants:
   dose_timeout_sec: 300
   steady_threshold_torr_per_min: 0.02
   log_interval_sec: 60
-  deviation_threshold_torr: 1.0   # if final pressure is off target by more than this, repeat
-  max_repeat_attempts: 3
+  # V2's deviation_threshold_torr / max_repeat_attempts drove a re-dose loop.
+  # V3 closes the loop on LCV during the dose instead, so there is no retry.
 
 # --- Appendix G ---
 add_gas_reactants:
@@ -71,11 +71,8 @@ change_capacitor_bank:
   # Mostly human-facing; no automated timings. Present for completeness.
   discharge_settle_sec: 5
 
-# --- Appendix J ---
-additional_fuel_reactants:
-  evac_settle_sec: 15
-  swap_settle_sec: 15
-  vrv_relief_duration_sec: 2
+# (No Appendix J -- "Additional Fuel Reactants" was removed in V3; R1/R2 have
+#  their own supply valves now, so there is no manual line swap to time.)
 
 # --- Appendix L ---
 evacuate_and_fill_reactant_lines:
@@ -108,4 +105,13 @@ vacuum_vent_chamber:
 # --- Master phase: Ignition / Post-Ignition ---
 ignition_post_ignition:
   air_flood_duration_sec: 10    # open V4, wait, close V4
-  daq_head_start_ms: 15
+  daq_head_start_ms: 15         # DAQ samples this long BEFORE the spark; those
+                                # samples are the baseline the trace is zeroed to
+
+# --- Dynamic pressure transducer (hardware/dpt.py) ---
+# Wiring (channel, mV/psi) is in components.yaml; these are the tuning values.
+dpt:
+  sample_rate_hz: 50000         # must be <= the cDAQ module's max AI rate
+  capture_duration_sec: 1.0     # total window, INCLUDING the head start above
+  zero_samples: 100             # averaged for the live-display zero offset
+  save_traces: true             # write each shot to data/dpt/*.csv

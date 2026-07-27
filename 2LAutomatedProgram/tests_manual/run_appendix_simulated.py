@@ -21,7 +21,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
 
 from core.context import RunContext                       # noqa: E402
-from hardware.dpt_stub import DptSensor                    # noqa: E402
+from hardware.dpt import DptSensor                         # noqa: E402
 from hardware.hvps_ignition_stub import IgnitionSystem     # noqa: E402
 from hardware.registry import Hardware                     # noqa: E402
 from hardware.sensors import SensorHub                     # noqa: E402
@@ -59,7 +59,8 @@ def main():
         backend = RelayBackend()
         hub = SensorHub(simulate=False)
 
-    hw = Hardware(backend, sensor_hub=hub, dpt_sensor=DptSensor())
+    hw = Hardware(backend, sensor_hub=hub,
+                  dpt_sensor=DptSensor(simulate=args.simulate))
     ctx = RunContext(timings, simulate=args.simulate, skip_waits=args.simulate,
                      ignition=IgnitionSystem(hw["HVPS"]))
     hw.bind_context(ctx)

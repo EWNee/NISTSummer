@@ -1,16 +1,20 @@
 """Appendix F. Add Liquid Reactants.
 
 Adds liquid components for the reaction (must be done before gases to ensure
-sufficient vaporization). Doses through LIPV up to a target partial pressure,
-then waits for the pressure to stabilize; repeats if the settled pressure has
-deviated significantly from target.
+sufficient vaporization).
+
+CHANGED IN V3: dosing is now PID control of the LCV solenoid, not a bang-bang
+open/close of LIPV. LIPV is opened once to put the liquid line on the chamber,
+LCV meters the actual charge, and both then close. V2's "if the settled pressure
+deviated from target, repeat steps 4-7" retry loop is gone from V3 -- closing
+the loop on LCV is what replaces it -- so this runs a single dose and reports
+the settled pressure.
 
 Params:
     target_pressure_torr: desired liquid partial pressure (required)
 
-The "wait until SPT matches desired pressure (partial pressure method + PID)"
-step is delegated to core.sensing.dose_to_pressure -- the future PID controller
-slots in there without touching this file.
+The metering step is delegated to core.sensing.dose_to_pressure, which is where
+the PID controller itself lives.
 """
 
 from core import sensing
@@ -31,29 +35,16 @@ def run(hw, ctx, *, target_pressure_torr=None, **params):
     sensing.wait_until_steady(ctx, spt, t["steady_threshold_torr_per_min"],
                               t["log_interval_sec"])
 
-    attempts = 0
-    max_attempts = t["max_repeat_attempts"]
-    final = None
-    while True:
-        attempts += 1
-        # Dose through LIPV to target (PID hook lives in dose_to_pressure).
-        sensing.dose_to_pressure(ctx, hw["LIPV"], spt, target_pressure_torr,
-                                 tolerance=t["dose_tolerance_torr"],
-                                 timeout=t.get("dose_timeout_sec"))
-        # Wait for stabilization, logging every interval.
-        final = sensing.wait_until_steady(ctx, spt, t["steady_threshold_torr_per_min"],
-                                          t["log_interval_sec"])
+    hw["LIPV"].open()
+    # Meter through LCV, not LIPV (V3). dose_to_pressure opens and closes LCV.
+    sensing.dose_to_pressure(ctx, hw["LCV"], spt, target_pressure_torr,
+                             tolerance=t["dose_tolerance_torr"],
+                             timeout=t.get("dose_timeout_sec"))
+    hw["LIPV"].close()
 
-        if ctx.simulate or final is None:
-            break
-        deviation = abs(final - target_pressure_torr)
-        if deviation <= t["deviation_threshold_torr"]:
-            break
-        if attempts >= max_attempts:
-            ctx.error(f"Liquid dose still off target after {attempts} attempts "
-                      f"(final {final}, target {target_pressure_torr}). Continuing.")
-            break
-        ctx.narrate(f"Liquid pressure off target by {deviation:.3g} Torr; repeating dose.")
+    # Wait for stabilization, logging every interval.
+    final = sensing.wait_until_steady(ctx, spt, t["steady_threshold_torr_per_min"],
+                                      t["log_interval_sec"])
 
     hw["SPTV"].close()
-    return {"final_pressure_torr": final, "attempts": attempts}
+    return {"final_pressure_torr": final}

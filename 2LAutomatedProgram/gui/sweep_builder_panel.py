@@ -2,16 +2,19 @@
 ratio x total pressure) and queue one experiment per grid point.
 
 Inputs (per the lab's stoichiometry model, see core.combustion):
-  - Fuel: pick which fuel each fuel valve (V1/V2/V3) is supplying from the gamma
-    table (config/fuels_gamma.csv) and its mole fraction X[j]; the active
-    fractions must sum to 1.00. gamma (O2 demand) is looked up per fuel.
+  - Fuel: pick which fuel each fuel valve is supplying from the gamma table
+    (config/fuels_gamma.csv) and its mole fraction X[j]; the active fractions
+    must sum to 1.00. gamma (O2 demand) is looked up per fuel. WHICH valves are
+    offered comes from the "fuel" role in components.yaml (editable in the
+    Relay Map tab) -- V2/V3/V7/V8 by default under ProcedureV3.
   - Oxidizer: O2 and N2 mole fractions (sum to 1.00) -> XO2ox = O2 fraction.
   - Water: mole fraction of water in the wet-oxidizer stream (O2+N2+H2O).
   - Equivalence-ratio and total-pressure ranges (each a single value or a sweep).
 
 core.combustion turns each (phi, P) point into per-valve partial pressures
-(fuels on their valves, O2 -> V5, N2 -> V6, water -> liquid/LIPV), which become
-a RecipeParams -> build_experiment_job, exactly like a Recipe Builder run.
+(fuels on their valves, O2/N2 on the valves holding the "oxidizer_o2"/
+"oxidizer_n2" roles, water -> liquid/LIPV), which become a RecipeParams ->
+build_experiment_job, exactly like a Recipe Builder run.
 
 Flow: configure -> Preview Grid (review the table) -> Queue. Nothing is queued
 until you press Queue. Edit config/fuels_gamma.csv to add/adjust fuels, then
@@ -36,10 +39,12 @@ from PySide6.QtWidgets import (
 )
 
 from core.combustion import (
-    FUEL_VALVES,
     FuelChoice,
     GammaTable,
     build_grid,
+    fuel_valves,
+    n2_valve,
+    o2_valve,
 )
 from procedures.jobs import RecipeParams, build_experiment_job
 
@@ -117,17 +122,13 @@ class SweepBuilderPanel(QGroupBox):
         reload_row.addWidget(self.reload_btn)
         root.addLayout(reload_row)
 
-        # -- fuel valves --
+        # -- fuel valves (rebuilt by refresh_valves() when roles are remapped) --
         fuel_box = QGroupBox("Fuel (per valve; mole fractions X[j] must sum to 1.00)")
-        fuel_form = QFormLayout(fuel_box)
+        self._fuel_form = QFormLayout(fuel_box)
         self._fuel_rows = []
-        for valve in FUEL_VALVES:
-            desc = self._hw[valve].description if (self._hw and valve in self._hw) else valve
-            self._fuel_rows.append(
-                _FuelRow(valve, desc, self._gamma, fuel_form, self._update_derived))
         self.fuel_sum_label = QLabel("fuel X sum: 0.00")
         self.fuel_sum_label.setStyleSheet("color: gray;")
-        fuel_form.addRow("", self.fuel_sum_label)
+        self._build_fuel_rows()
         root.addWidget(fuel_box)
 
         # -- oxidizer --
@@ -255,6 +256,27 @@ class SweepBuilderPanel(QGroupBox):
         form.addRow(f"{label}:", row)
         return lo_s, hi_s, n_s
 
+    def _build_fuel_rows(self):
+        """(Re)populate one row per "fuel"-role valve, plus the X-sum label."""
+        while self._fuel_form.rowCount():
+            self._fuel_form.removeRow(0)
+        self._fuel_rows = []
+        for valve in fuel_valves(self._hw):
+            desc = self._hw[valve].description if (self._hw and valve in self._hw) else valve
+            self._fuel_rows.append(
+                _FuelRow(valve, desc, self._gamma, self._fuel_form, self._update_derived))
+        self._fuel_form.addRow("", self.fuel_sum_label)
+
+    def refresh_valves(self):
+        """Rebuild the fuel rows after the Relay Map tab changes valve roles.
+
+        Any fuel/fraction the user had selected is discarded -- the set of
+        valves it referred to no longer exists as configured, and silently
+        carrying a selection onto a differently-roled valve would dose the
+        wrong line."""
+        self._build_fuel_rows()
+        self._update_derived()
+
     def _reload_gamma(self):
         try:
             self._gamma = (GammaTable.load(self._gamma_path) if self._gamma_path
@@ -299,7 +321,8 @@ class SweepBuilderPanel(QGroupBox):
                 phi_range=(self.phi_min.value(), self.phi_max.value(), self.phi_steps.value()),
                 pressure_range=(self.p_min.value(), self.p_max.value(), self.p_steps.value()),
                 fuels=fuels, x_o2_ox=o2, x_h2o_ox=self.water_field.value(),
-                gamma_table=self._gamma)
+                gamma_table=self._gamma,
+                o2_valve=o2_valve(self._hw), n2_valve=n2_valve(self._hw))
         except Exception as e:
             self._fail(f"Could not build grid: {e}")
             return
@@ -366,8 +389,7 @@ class SweepBuilderPanel(QGroupBox):
     def _fill_table(self, grid):
         # stable valve order: fuel valves (as configured) then O2, N2
         valves = [f.valve for f in self._active_fuels()]
-        from core.combustion import O2_VALVE, N2_VALVE
-        valves += [O2_VALVE, N2_VALVE]
+        valves += [o2_valve(self._hw), n2_valve(self._hw)]
         labels = grid[0].labels
         has_water = any(gp.water_pressure_torr > 0 for gp in grid)
 

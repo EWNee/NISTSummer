@@ -16,9 +16,11 @@ def run(hw, ctx, **params):
     hw["VP"].on()
     hw["MPIV"].open()
     hw["GIV"].open()
+    hw["HFGV"].open()   # V3: bulk air flow bypasses the GCV metering valve
     hw["V4"].open()
     ctx.sleep(t["flush_duration_sec"])
     hw["V4"].close()
+    hw["HFGV"].close()
     hw["GIV"].close()
     hw["MPIV"].close()
     hw["VRV"].open()

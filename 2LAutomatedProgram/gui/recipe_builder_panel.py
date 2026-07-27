@@ -1,7 +1,8 @@
 """Recipe Builder: configure an experiment and add it to the Job Queue.
 
 This is the GUI realization of Appendix K ("Request User Inputs"). Configurable:
-per-gas partial pressures (V1-V6), liquid target pressure, capacitor
+per-gas partial pressures (one field per "supply"-role valve), liquid target
+pressure, capacitor
 voltage+capacitance (spark energy shown as computed 1/2 C V^2), number of
 trials, and every individual timing value from timings.yaml -- one labeled text
 box per value, pre-filled with its current default, grouped by appendix (see
@@ -46,7 +47,16 @@ from gui.timing_labels import humanize_key, section_title
 from procedures.jobs import RecipeParams, build_experiment_job
 
 _MAX_CAPACITOR_KV = 15.0
-_SUPPLY_VALVES = ["V1", "V2", "V3", "V4", "V5", "V6"]
+# Fallback only -- the real list comes from the "supply" role on each component
+# (components.yaml + the Relay Map tab), so V7/V8 and any future valve appear
+# here without editing this file.
+_FALLBACK_SUPPLY_VALVES = ["V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8"]
+
+
+def _supply_valves(hw):
+    if hw is None:
+        return list(_FALLBACK_SUPPLY_VALVES)
+    return hw.by_role("supply") or list(_FALLBACK_SUPPLY_VALVES)
 
 
 class RecipeBuilderPanel(QGroupBox):
@@ -64,7 +74,7 @@ class RecipeBuilderPanel(QGroupBox):
         gas_box = QGroupBox("Gas partial pressures (Torr) — leave 0 to skip")
         gas_form = QFormLayout(gas_box)
         self._gas_fields = {}
-        for v in _SUPPLY_VALVES:
+        for v in _supply_valves(self._hw):
             desc = self._hw[v].description if v in self._hw else v
             spin = QDoubleSpinBox()
             spin.setRange(0.0, 10000.0)

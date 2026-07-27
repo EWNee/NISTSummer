@@ -27,7 +27,8 @@ where
     XH2Oox = water mole fraction of the wet-oxidizer stream (O2 + N2 + H2O)
 
 Partial pressure of each species = (its amount / sum of all amounts) x P_total.
-Fuels dose on their assigned valves; O2 -> V5, N2 -> V6, H2O -> liquid (LIPV).
+Fuels dose on their assigned valves; O2 and N2 dose on whichever valves hold the
+"oxidizer_o2" / "oxidizer_n2" roles (V5 / V6 by default), H2O as liquid (LIPV).
 
 Sanity check baked into the tests: a single fuel at phi=1 with XO2ox=0.21 and no
 water gives fuel mole fraction gammaXsum-dependent -- for methane (gamma 2) that
@@ -40,11 +41,38 @@ import csv
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# Supply valves that can carry a fuel, and where the oxidizer species dose.
+# FALLBACK valve assignments, used only when no Hardware registry is available
+# (headless math checks, doctests). The real answer comes from component roles:
+#   hw.by_role("fuel")            -> which valves can carry a fuel
+#   hw.role_holder("oxidizer_o2") -> where O2 doses
+#   hw.role_holder("oxidizer_n2") -> where N2 doses
+# so that reassigning a valve in the GUI's Relay Map tab changes the sweep too.
 # (Water doses as liquid via LIPV -> RecipeParams.liquid_target_pressure_torr.)
-FUEL_VALVES = ["V1", "V2", "V3"]
-O2_VALVE = "V5"
-N2_VALVE = "V6"
+#
+# These defaults match ProcedureV3's Table 1: V1 is CO2-only now, so it is NOT a
+# fuel valve; CH4 (V2) plus the R1-R3 reactant lines (V7/V8/V3) are.
+DEFAULT_FUEL_VALVES = ["V2", "V3", "V7", "V8"]
+DEFAULT_O2_VALVE = "V5"
+DEFAULT_N2_VALVE = "V6"
+
+
+def fuel_valves(hw=None):
+    """Valves that can carry a fuel, from component roles when hw is given."""
+    if hw is None:
+        return list(DEFAULT_FUEL_VALVES)
+    return hw.by_role("fuel") or list(DEFAULT_FUEL_VALVES)
+
+
+def o2_valve(hw=None):
+    if hw is None:
+        return DEFAULT_O2_VALVE
+    return hw.role_holder("oxidizer_o2") or DEFAULT_O2_VALVE
+
+
+def n2_valve(hw=None):
+    if hw is None:
+        return DEFAULT_N2_VALVE
+    return hw.role_holder("oxidizer_n2") or DEFAULT_N2_VALVE
 
 _GAMMA_CSV = Path(__file__).resolve().parent.parent / "config" / "fuels_gamma.csv"
 
@@ -140,7 +168,7 @@ class GridPoint:
 
     def gas_targets(self) -> list:
         """RecipeParams.gas_targets form, smallest partial pressure first
-        (ProcedureV2 fills gases smallest -> largest partial pressure)."""
+        (ProcedureV3 fills gases smallest -> largest partial pressure)."""
         items = sorted(self.valve_pressures.items(), key=lambda kv: kv[1])
         return [{"gas_valve": v, "target_pressure_torr": round(p, 4)}
                 for v, p in items if p > 0]
@@ -160,8 +188,14 @@ def _validate_fuels(fuels):
 
 
 def compute_grid_point(*, phi, total_pressure_torr, fuels, x_o2_ox,
-                       x_h2o_ox, gamma_table: GammaTable) -> GridPoint:
-    """Partial pressures for one (phi, total pressure) point. See module docstring."""
+                       x_h2o_ox, gamma_table: GammaTable,
+                       o2_valve=None, n2_valve=None) -> GridPoint:
+    """Partial pressures for one (phi, total pressure) point. See module docstring.
+
+    o2_valve / n2_valve default to the fallbacks above; callers with a Hardware
+    registry should pass the role holders so a remapped bench is honored."""
+    o2_v = o2_valve or DEFAULT_O2_VALVE
+    n2_v = n2_valve or DEFAULT_N2_VALVE
     if phi <= 0:
         raise ValueError("Equivalence ratio must be > 0.")
     if total_pressure_torr <= 0:
@@ -189,10 +223,10 @@ def compute_grid_point(*, phi, total_pressure_torr, fuels, x_o2_ox,
     a_h2o = (gamma_x_sum * (1.0 / x_o2_ox) * x_h2o_ox / (1.0 - x_h2o_ox)
              if x_h2o_ox > 0 else 0.0)
 
-    amounts[O2_VALVE] = amounts.get(O2_VALVE, 0.0) + a_o2
-    labels[O2_VALVE] = "O2"
-    amounts[N2_VALVE] = amounts.get(N2_VALVE, 0.0) + a_n2
-    labels[N2_VALVE] = "N2"
+    amounts[o2_v] = amounts.get(o2_v, 0.0) + a_o2
+    labels[o2_v] = "O2"
+    amounts[n2_v] = amounts.get(n2_v, 0.0) + a_n2
+    labels[n2_v] = "N2"
 
     total = sum(amounts.values()) + a_h2o
     scale = total_pressure_torr / total
@@ -215,7 +249,7 @@ def linspace(lo: float, hi: float, steps: int) -> list:
 
 
 def build_grid(*, phi_range, pressure_range, fuels, x_o2_ox, x_h2o_ox,
-               gamma_table: GammaTable) -> list:
+               gamma_table: GammaTable, o2_valve=None, n2_valve=None) -> list:
     """Full 2D sweep. phi_range / pressure_range are (lo, hi, steps) tuples;
     a single value is just steps=1. Returns GridPoints ordered by phi then pressure."""
     points = []
@@ -223,5 +257,6 @@ def build_grid(*, phi_range, pressure_range, fuels, x_o2_ox, x_h2o_ox,
         for p in linspace(*pressure_range):
             points.append(compute_grid_point(
                 phi=phi, total_pressure_torr=p, fuels=fuels,
-                x_o2_ox=x_o2_ox, x_h2o_ox=x_h2o_ox, gamma_table=gamma_table))
+                x_o2_ox=x_o2_ox, x_h2o_ox=x_h2o_ox, gamma_table=gamma_table,
+                o2_valve=o2_valve, n2_valve=n2_valve))
     return points

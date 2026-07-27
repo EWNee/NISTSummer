@@ -1,6 +1,6 @@
 """Component abstractions for the 2L chamber.
 
-Every physical component in Table 1 of ProcedureV2.docx is modeled here as
+Every physical component in Table 1 of ProcedureV3.docx is modeled here as
 either an AC (Action Component -- something you actuate) or an SC (Sensor
 Component -- something you read). Procedure code operates on these objects
 (hw["V1"].open(), hw["SPT"].read()) and never touches relays or serial ports
@@ -119,8 +119,9 @@ class PlaceholderActuator(AC):
 
 
 class ManualAC(AC):
-    """A valve with no relay (MV1, MV2, MEV). elevate()/default() cannot move
-    hardware -- they emit an operator prompt and block until acknowledged.
+    """A valve with no relay (MEV; V2 also had MV1/MV2, dropped in V3).
+    elevate()/default() cannot move hardware -- they emit an operator prompt and
+    block until acknowledged.
 
     is_default_state() returns None ("unknown -- no feedback"), and
     check_default_state() excludes manual components for that reason.

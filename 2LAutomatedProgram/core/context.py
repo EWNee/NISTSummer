@@ -32,7 +32,7 @@ class AbortedProcedure(Exception):
 class RunContext:
     def __init__(self, timings, *, simulate=False,
                  log_fn=None, narrate_fn=None, prompt_fn=None, error_fn=None,
-                 skip_waits=False, ignition=None):
+                 skip_waits=False, ignition=None, dpt_recorder=None):
         """
         :param timings: parsed timings.yaml dict
         :param simulate: no real hardware; sensor waits short-circuit
@@ -43,11 +43,15 @@ class RunContext:
                           acknowledges. If None, prompts auto-acknowledge (CLI/sim).
         :param ignition: optional IgnitionSystem, so inline ignition steps and
                          Appendix I can reach it without build-time coupling.
+        :param dpt_recorder: optional DptRecorder (hardware/dpt.py), reached the
+                             same way by the ignition phase for the pressure
+                             trace. None simply means the shot isn't recorded.
         """
         self.timings = timings or {}
         self.simulate = simulate
         self.skip_waits = skip_waits
         self.ignition = ignition
+        self.dpt_recorder = dpt_recorder
         self._log_fn = log_fn
         self._narrate_fn = narrate_fn
         self._prompt_fn = prompt_fn

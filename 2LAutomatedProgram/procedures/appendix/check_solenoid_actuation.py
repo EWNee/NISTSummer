@@ -7,16 +7,21 @@ line, manifold, and gas lines afterward.
 
 Because this appendix ends in a non-default state on purpose, APPENDIX_MAP marks
 it skip_default_state_check_on_failure so its post-check doesn't halt.
+
+CHANGED IN V3: LCV, GCV, and HFGV joined the list, and the supply-valve sweep
+covers V1-V8 rather than V1-V6. The supply valves are resolved from the "supply"
+role rather than hardcoded, so adding a valve in the Relay Map tab puts it in
+this check automatically.
 """
 
 NAME = "Check Solenoid Actuation"
 
-# Literal order from ProcedureV2. Excludes manual valves (no relay) and the
-# reserved watchdog.
+# Literal order from ProcedureV3. Excludes manual valves (no relay) and the
+# reserved watchdog. Supply valves are appended from the "supply" role.
 _SOLENOID_ORDER = [
-    "MVV", "VRV", "PVV", "SPTV", "LIPV", "N2IV", "MPIV", "MP32", "GIV", "MP31",
+    "MVV", "VRV", "PVV", "SPTV", "LIPV", "LCV", "N2IV", "MPIV", "MP32",
+    "GIV", "GCV", "HFGV", "MP31",
 ]
-_SUPPLY_VALVES = ["V1", "V2", "V3", "V4", "V5", "V6"]
 
 
 def _cycle(hw, ctx, label):
@@ -33,5 +38,5 @@ def run(hw, ctx, **params):
 
     for label in _SOLENOID_ORDER:
         _cycle(hw, ctx, label)
-    for label in _SUPPLY_VALVES:
+    for label in hw.by_role("supply"):
         _cycle(hw, ctx, label)

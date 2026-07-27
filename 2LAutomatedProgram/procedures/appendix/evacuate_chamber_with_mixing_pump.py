@@ -24,6 +24,7 @@ def run(hw, ctx, **params):
     hw["VP"].on()
     hw["MVV"].open()
     hw["GIV"].open()
+    hw["HFGV"].open()   # V3: high-flow leg, so pumpdown isn't throttled by GCV
     hw["MPIV"].open()
     hw["MP32"].elevate()
     ctx.sleep(t["mp32_settle_sec"])
@@ -34,6 +35,7 @@ def run(hw, ctx, **params):
     )
 
     hw["MPIV"].close()
+    hw["HFGV"].close()
     hw["GIV"].close()
     hw["MVV"].close()
     hw["MP32"].default()

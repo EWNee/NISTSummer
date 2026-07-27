@@ -1,15 +1,19 @@
 """Default-state safety check.
 
-ProcedureV2.docx requires that all components be in their default state (Table 1)
+ProcedureV3.docx requires that all components be in their default state (Table 1)
 before AND after every appendix subprocess. If the check fails, the program
-throws an error and pauses -- except Appendix C (Post-Ignition Purge Chamber),
-which explicitly must NOT halt on a failed check (the chamber isn't in default
-state right after ignition, which is the whole reason C runs).
+throws an error and pauses. The only standing exemption is Appendix O (Check
+Solenoid Actuation), which deliberately leaves every valve exercised.
+
+V2 also exempted Appendix C (Post-Ignition Purge Chamber) via an explicit "DO
+NOT HALT PROGRAM IF DEFAULT STATE CHECK FAILS" note; V3 dropped that note, so C
+now halts like any other appendix. Exemptions are declared per-appendix in
+procedures/appendix_map.py, not here.
 
 State is software-tracked (the relay modules have no coil-status readback), so
 this verifies each AC's last-commanded state, not verified hardware state.
-Manual components (MV1, MV2, MEV) have no feedback and are excluded -- the
-appendices that flip them prompt the operator explicitly instead.
+Manual components (MEV) have no feedback and are excluded -- the appendices that
+flip them prompt the operator explicitly instead.
 """
 
 from __future__ import annotations

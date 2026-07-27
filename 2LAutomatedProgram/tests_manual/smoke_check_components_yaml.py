@@ -1,14 +1,25 @@
 """Smoke test: validate config/components.yaml without touching hardware or Qt.
 
+This checks the PROCEDURE MIRROR specifically -- the registry is loaded with
+apply_overrides=False, so a local config/relay_map.yaml can never make this
+pass or fail. Validating the user's overrides is the Relay Map tab's job
+(core.relay_map.validate); validating the doc mirror is this file's.
+
 Checks:
   - every relay number is unique
   - relay numbers are in range 1-32
   - each relay/label pairing matches RELAY_LABELS in 2LManualProgram/GUI/control_gui.py
   - default_state/elevated_state are present for actuated components
+  - declared roles are known, and the singleton roles have exactly one holder
   - the registry loads cleanly against a fake backend
 
 Run:  python -m tests_manual.smoke_check_components_yaml
 (from the 2LAutomatedProgram directory)
+
+EXPECTED WARNINGS after the V3 update: relays 17-21 (GCV, HFGV, V3, V7, V8) have
+no entry in control_gui.RELAY_LABELS yet, and relay 3 now maps to LCV here but
+still says "V3 (R3)" there. 2LManualProgram is Michael's -- these warnings are
+the prompt to reconcile it, not a failure of this config.
 """
 
 from __future__ import annotations
@@ -21,6 +32,8 @@ import yaml
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parent
 sys.path.insert(0, str(_ROOT))
+
+from core import relay_map  # noqa: E402  (needs _ROOT on sys.path first)
 
 # control_gui.py lives in the sibling 2LManualProgram tree.
 _MANUAL_GUI = _ROOT.parent / "2LManualProgram" / "GUI"
@@ -88,10 +101,28 @@ def main():
             if "default_state" not in spec or "elevated_state" not in spec:
                 errors.append(f"{label}: {kind} missing default_state/elevated_state")
 
-    # registry must load cleanly
+        for role in spec.get("roles") or []:
+            if role not in relay_map.ALL_ROLES:
+                errors.append(f"{label}: unknown role {role!r} "
+                              f"(known: {', '.join(relay_map.ALL_ROLES)})")
+
+    # roles the procedure expects exactly one holder for
+    for role in relay_map.SINGLETON_ROLES:
+        holders = [label for label, spec in components.items()
+                   if role in (spec.get("roles") or [])]
+        if len(holders) != 1:
+            errors.append(f"role {role!r} must be on exactly one component, "
+                          f"found {len(holders)}: {holders}")
+
+    if not any("fuel" in (spec.get("roles") or []) for spec in components.values()):
+        errors.append("no component carries the 'fuel' role; the Equivalence "
+                      "Sweep would have no valves to offer")
+
+    # registry must load cleanly (procedure defaults only -- see module docstring)
     try:
         from hardware.registry import Hardware
-        hw = Hardware(_FakeBackend(), sensor_hub=None, config_path=CONFIG)
+        hw = Hardware(_FakeBackend(), sensor_hub=None, config_path=CONFIG,
+                      apply_overrides=False)
         n_actuators = len(hw.actuators())
         n_sensors = len(hw.sensors())
         n_manual = len(hw.manual_components())

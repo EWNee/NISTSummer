@@ -4,9 +4,9 @@ build_steps(params) expands this phase into a flat list of StepSpecs. The
 ordering here -- together with the letters in appendix_map.py -- is the seam a
 V3 revision edits; the appendix bodies never change.
 
-NOTE (ProcedureV2 gap): the master sequence lists "Air Purge Mixing Lines" but
-V2 defines no matching appendix (A-R). It's represented here as an inline
-placeholder that narrates the gap and continues, flagged for V3.
+NOTE (procedure gap, still open in V3): the master sequence lists "Air Purge
+Mixing Lines" but neither V2 nor V3 defines a matching appendix (A-R). It's
+represented here as an inline placeholder that narrates the gap and continues.
 """
 
 from core.safety import check_default_state
@@ -28,13 +28,14 @@ def _startup_prompts_inline(hw, ctx, **_):
 
 
 def _open_bottles_inline(hw, ctx, **_):
-    ctx.prompt("Open the required reactant bottles (N2, Air, O2, CO2, CH4, "
-               "and/or fuel reactant 3).")
+    # V3 dropped V2's parenthetical gas list here; the bottles that matter are
+    # whatever the recipe actually doses, so name those instead of a fixed list.
+    ctx.prompt("Open the required reactant bottles.")
 
 
 def _air_purge_mixing_lines_placeholder(hw, ctx, **_):
     ctx.narrate("[PLACEHOLDER] 'Air Purge Mixing Lines' has no defined appendix "
-                "in ProcedureV2 -- skipping. Define it in V3.")
+                "in ProcedureV3 (A-R) -- skipping.")
 
 
 def _open_liquid_container_inline(hw, ctx, **_):
@@ -58,9 +59,9 @@ def build_steps(params):
                  run=_open_bottles_inline),
     ]
 
-    # If fuel reactants 1-2 are required, swap them in (Appendix J), per line.
-    for line in params.fuel_line_swaps:
-        steps.append(appendix_step("J", name=f"Additional Fuel Reactants ({line})", line=line))
+    # V2 swapped R1/R2 onto the shared CO2/CH4 lines here via Appendix J. V3
+    # gives them their own valves (V7/V8), so there is no swap step any more --
+    # they just get bled like any other reactant line below.
 
     # Bleed each reactant line in use (Appendix L), one per configured gas.
     for target in params.gas_targets:
