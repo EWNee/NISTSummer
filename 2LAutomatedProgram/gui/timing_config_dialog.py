@@ -40,7 +40,7 @@ class TimingConfigDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Edit Default Timings (permanent)")
         self.resize(600, 750)
-        self._timings = timings   # SAME dict object shared by engine/job_queue/recipe_builder
+        self._timings = timings   # SAME dict object shared by engine/job_queue/overrides panel
         self._timings_path = timings_path
         self._log = log_fn or (lambda m: None)
         self._fields: dict[tuple, QLineEdit] = {}

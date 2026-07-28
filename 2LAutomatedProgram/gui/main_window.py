@@ -1,26 +1,34 @@
-"""MainWindow: assembles the automated 2L chamber GUI as a 7-tab layout.
+"""MainWindow: assembles the automated 2L chamber GUI as a 4-tab layout.
 
-Tabs (per the GUI design doc):
-  - Control Center:      Manual Control Panel, Job Queue, Timing, Message
-                          Window, Terminal, a single selectable pressure readout.
-  - Recipe Configurator:  Job Queue, Subprocess Library, Recipe Builder.
-  - Equivalence Sweep:    2D (phi x total pressure) test-condition generator
-                          (see gui/sweep_builder_panel.py).
-  - Sensors:              every live sensor readout.
-  - Relay Map:            component -> relay / role assignment, defaulting to
-                          ProcedureV3 Table 1 (see gui/relay_map_panel.py).
-  - Terminal:             a large view of the Terminal.
-  - Lab Notes:            persistent freeform notebook (see gui/lab_notes_panel.py).
+  - Control Center:     the live-experiment cockpit. Manual Control, Job Queue,
+                        Timing, Message Window, Terminal, and the selectable
+                        Pressure Monitoring deck -- everything you watch or
+                        touch while a run is going, on one screen.
+  - Equivalence Sweep:  configure the experiment. The (phi x total pressure)
+                        grid generator plus the timing overrides that apply to
+                        the jobs it queues. Setting steps=1 on both ranges makes
+                        this a single-recipe form.
+  - Procedures:         start-of-session and end-of-session sequences, the
+                        individual appendices grouped by when you'd use them,
+                        and the Relay Map (collapsed) for rig wiring.
+  - Ignition Energy:    the condition -> ignition-energy map the sweep reads
+                        from, plus a lookup query and manual MIE entry.
+  - Lab Notes:          persistent freeform notebook.
 
-Job Queue and Terminal each appear on two tabs. Since a Qt widget can only
-live in one layout at a time, they're not duplicated -- each tab page has a
-placeholder layout ("slot"), and _activate_tab() reparents the single shared
-widget into whichever slot the newly-selected tab needs it in. Their internal
-state (log text, tree contents, background timers) is untouched by this move.
+WHAT HAPPENED TO THE RECIPE CONFIGURATOR: it's gone. Every experiment now comes
+from the Equivalence Sweep (a single condition is just a 1x1 grid), so a second,
+manual recipe form was a duplicate entry path that could silently disagree with
+the sweep. Its two genuinely useful parts were rehomed rather than deleted --
+the timing overrides moved to the Sweep tab (gui/timing_overrides_panel.py) and
+the Subprocess Library became the Procedures tab (gui/procedures_panel.py).
+
+Job Queue and Terminal used to be shared between two tabs each, with a
+reparenting dance on tab switch. Both now live in Control Center only, so that
+machinery is gone too.
 
 The engine runs on its own worker thread; EngineBridge marshals its callbacks
-onto the GUI thread. When automation is running, the Manual Control Panel and
-Terminal lock; aborting a sub-process unlocks them.
+onto the GUI thread. When automation is running, the Manual Control Panel,
+Terminal and Relay Map lock; aborting a sub-process unlocks them.
 """
 
 from __future__ import annotations
@@ -37,26 +45,25 @@ from PySide6.QtWidgets import (
 )
 
 from gui.engine_bridge import EngineBridge
+from gui.ignition_energy_panel import IgnitionEnergyPanel
 from gui.job_queue_panel import JobQueuePanel
 from gui.lab_notes_panel import LabNotesPanel
 from gui.main_window_support import build_engine_stack
 from gui.manual_control_panel import ManualControlPanel
 from gui.message_window import MessageWindow
-from gui.recipe_builder_panel import RecipeBuilderPanel
+from gui.procedures_panel import ProceduresPanel
 from gui.relay_map_panel import RelayMapPanel
-from gui.sensor_panels import SensorGroup, SingleSensorReadout
-from gui.subprocess_library_panel import SubprocessLibraryPanel
+from gui.sensor_deck import SensorDeck
 from gui.sweep_builder_panel import SweepBuilderPanel
 from gui.terminal_panel import TerminalPanel
+from gui.timing_overrides_panel import TimingOverridesPanel
 from gui.timing_panel import TimingPanel
 
 _TAB_CONTROL_CENTER = 0
-_TAB_RECIPE_CONFIGURATOR = 1
-_TAB_SWEEP = 2
-_TAB_SENSORS = 3
-_TAB_RELAY_MAP = 4
-_TAB_TERMINAL = 5
-_TAB_LAB_NOTES = 6
+_TAB_SWEEP = 1
+_TAB_PROCEDURES = 2
+_TAB_IGNITION_ENERGY = 3
+_TAB_LAB_NOTES = 4
 
 _ROOT = Path(__file__).resolve().parent.parent
 _LAB_NOTES_PATH = _ROOT / "lab_notes.md"
@@ -78,33 +85,44 @@ class MainWindow(QMainWindow):
 
         self.bridge = EngineBridge(self.engine)
 
-        # -- shared singleton panels (each lives in exactly one tab at a time) --
+        # -- panels --
         self.manual_panel = ManualControlPanel(self.hw, log_fn=self._log)
         self.terminal = TerminalPanel(self.hw)
         self.timing_panel = TimingPanel(self.engine)
         self.message_window = MessageWindow(self.engine)
-        self.sensor_group = SensorGroup(self.hub, dpt=stack.dpt,
-                                        dpt_recorder=stack.dpt_recorder)
-        self.single_sensor = SingleSensorReadout(self.hub)
+        self.sensor_deck = SensorDeck(self.hub, dpt=stack.dpt,
+                                      dpt_recorder=stack.dpt_recorder)
         self.job_queue = JobQueuePanel(self.engine, stack.timings)
-        self.recipe_builder = RecipeBuilderPanel(self.engine, self.hw, stack.timings,
-                                                 stack.timings_path, log_fn=self._log)
-        self.subprocess_library = SubprocessLibraryPanel(
-            self.engine, self.recipe_builder, log_fn=self._log)
+
+        # One shared TimingOverridesPanel: lives in the Sweep tab, also read by
+        # the Procedures tab so Startup/End honour the same overrides.
+        self.timing_overrides = TimingOverridesPanel(
+            stack.timings, stack.timings_path, log_fn=self._log)
+
         self.sweep_builder = SweepBuilderPanel(
             self.engine, self.hw, gamma_path=stack.fuels_gamma_path,
-            ignition_table=stack.ignition_table, log_fn=self._log)
-        self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
+            ignition_table=stack.ignition_table,
+            timing_panel=self.timing_overrides, log_fn=self._log)
+
         self.relay_map = RelayMapPanel(self.hw, log_fn=self._log)
-        # Remapping roles changes which valves the recipe/sweep panels offer.
         self.relay_map.map_changed.connect(self._on_relay_map_changed)
+
+        self.procedures = ProceduresPanel(
+            self.engine, sweep_builder=self.sweep_builder,
+            timing_panel=self.timing_overrides, relay_map_panel=self.relay_map,
+            log_fn=self._log)
+
+        self.ignition_energy = IgnitionEnergyPanel(
+            stack.ignition_table, gamma_table=self.sweep_builder._gamma,
+            sweep_builder=self.sweep_builder, log_fn=self._log)
+
+        self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
 
         self._build_tabs()
         self._wire_bridge()
 
         # start background services
-        self.sensor_group.start()
-        self.single_sensor.start()
+        self.sensor_deck.start()
         self.watchdog.start()
         self.engine.start()
         self.job_queue.refresh_queue()
@@ -114,25 +132,16 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
 
-        # Placeholder layouts that Job Queue / Terminal get moved into on
-        # activation -- see _activate_tab().
-        self._cc_job_queue_slot = QVBoxLayout()
-        self._cc_terminal_slot = QVBoxLayout()
-        self._rc_job_queue_slot = QVBoxLayout()
-        self._term_terminal_slot = QVBoxLayout()
-
         self.tabs.addTab(self._build_control_center_tab(), "Control Center")
-        self.tabs.addTab(self._build_recipe_configurator_tab(), "Recipe Configurator")
         self.tabs.addTab(self._scroll(self.sweep_builder), "Equivalence Sweep")
-        self.tabs.addTab(self._build_sensors_tab(), "Sensors")
-        self.tabs.addTab(self._scroll(self.relay_map), "Relay Map")
-        self.tabs.addTab(self._build_terminal_tab(), "Terminal")
+        self.tabs.addTab(self._scroll(self.procedures), "Procedures")
+        self.tabs.addTab(self._scroll(self.ignition_energy), "Ignition Energy")
         self.tabs.addTab(self.lab_notes, "Lab Notes")
 
-        self.tabs.currentChanged.connect(self._activate_tab)
-        self._activate_tab(self.tabs.currentIndex())
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
     def _build_control_center_tab(self):
+        """Three columns: what you touch | what's running | what you watch."""
         page = QWidget()
         root = QHBoxLayout(page)
 
@@ -141,70 +150,27 @@ class MainWindow(QMainWindow):
         root.addLayout(left, stretch=3)
 
         middle = QVBoxLayout()
-        middle.addLayout(self._cc_job_queue_slot, stretch=2)
+        middle.addWidget(self.job_queue, stretch=2)
         middle.addWidget(self.timing_panel)
         middle.addWidget(self.message_window)
         root.addLayout(middle, stretch=2)
 
         right = QVBoxLayout()
-        right.addLayout(self._cc_terminal_slot, stretch=2)
-        right.addWidget(self.single_sensor)
+        right.addWidget(self.sensor_deck, stretch=3)
+        right.addWidget(self.terminal, stretch=2)
         root.addLayout(right, stretch=2)
 
         return page
 
-    def _build_recipe_configurator_tab(self):
-        page = QWidget()
-        root = QHBoxLayout(page)
-
-        left = QVBoxLayout()
-        left.addLayout(self._rc_job_queue_slot)
-        root.addLayout(left, stretch=2)
-
-        middle = QVBoxLayout()
-        middle.addWidget(self._scroll(self.subprocess_library))
-        root.addLayout(middle, stretch=2)
-
-        right = QVBoxLayout()
-        right.addWidget(self._scroll(self.recipe_builder))
-        root.addLayout(right, stretch=2)
-
-        return page
-
-    def _build_sensors_tab(self):
-        return self._scroll(self.sensor_group)
-
-    def _build_terminal_tab(self):
-        page = QWidget()
-        root = QVBoxLayout(page)
-        root.addLayout(self._term_terminal_slot)
-        return page
-
-    def _activate_tab(self, index):
-        """Reparent Job Queue / Terminal into whichever tab needs them.
-        Defaults both to their Control Center slot, since that's their home
-        tab whenever the newly-active tab doesn't specifically need them."""
+    def _on_tab_changed(self, index):
         # Flush lab notes on every tab switch (no-op if nothing's unsaved) --
         # don't rely solely on the debounce timer for data as easy to lose as
         # handwritten lab findings.
         self.lab_notes.flush()
-
-        job_queue_target = (self._rc_job_queue_slot if index == _TAB_RECIPE_CONFIGURATOR
-                            else self._cc_job_queue_slot)
-        self._move_widget(self.job_queue, job_queue_target)
-
-        terminal_target = (self._term_terminal_slot if index == _TAB_TERMINAL
-                           else self._cc_terminal_slot)
-        self._move_widget(self.terminal, terminal_target)
-
-    @staticmethod
-    def _move_widget(widget, target_layout):
-        old_parent = widget.parentWidget()
-        if old_parent is not None:
-            old_layout = old_parent.layout()
-            if old_layout is not None:
-                old_layout.removeWidget(widget)
-        target_layout.addWidget(widget)
+        if index == _TAB_PROCEDURES:
+            # Startup's line-bleed list comes from the sweep; re-read it so the
+            # label can't show a valve set the sweep has since moved off.
+            self.procedures.refresh()
 
     @staticmethod
     def _scroll(widget):
@@ -240,6 +206,7 @@ class MainWindow(QMainWindow):
         labels and states, not relay numbers, and actuation goes through the
         component object whose relay_num was just updated in place."""
         self.sweep_builder.refresh_valves()
+        self.procedures.refresh()
 
     def _log(self, message):
         self.terminal.log(message)
@@ -254,8 +221,7 @@ class MainWindow(QMainWindow):
             self.engine.shutdown()
         except Exception:
             pass
-        self.sensor_group.stop()
-        self.single_sensor.stop()
+        self.sensor_deck.stop()
         self.watchdog.stop()
         self._deenergize_all()
         try:

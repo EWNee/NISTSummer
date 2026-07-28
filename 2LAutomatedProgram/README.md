@@ -39,29 +39,50 @@ warnings so it stays visible until reconciled.
 
 ## GUI layout
 
-Seven tabs (`gui/main_window.py`):
+Four tabs (`gui/main_window.py`), following the shape of a session:
 
-- **Control Center** — Manual Control Panel, Job Queue, Timing, Message
-  Window, Terminal, and a single pressure readout (pick which gauge from a
-  dropdown). The day-to-day operating view.
-- **Recipe Configurator** — Job Queue, the Subprocess Library (every master
-  phase and Appendix A-R, addable individually), and the Recipe Builder
-  (gas/liquid targets, ignition energy, trial count, timing overrides). Where
-  you plan a single run before it starts.
-- **Equivalence Sweep** — generate a 2D grid of test conditions (equivalence
-  ratio × total pressure) and queue one experiment per point; see below.
-- **Sensors** — every live gauge readout at once, including the DPT (with its
-  Zero button); see below.
-- **Relay Map** — which relay drives which component, and which valves carry
-  which role; see below.
-- **Terminal** — a large view of the terminal, for when you're mostly typing
-  manual commands.
+- **Control Center** — the live-experiment cockpit. Manual Control, Job Queue,
+  Timing, Message Window, Terminal, and the Pressure Monitoring deck, in three
+  columns: *what you touch | what's running | what you watch*. Everything you
+  need while a run is going, without switching tabs.
+- **Equivalence Sweep** — configure the experiment: the (φ × total pressure)
+  grid generator plus the timing overrides that apply to the jobs it queues.
+  **Set both ranges to steps = 1 and this is your single-recipe form.**
+- **Procedures** — start-of-session and end-of-session sequences as one click
+  each, the individual appendices grouped by when you'd use them, and the Relay
+  Map (collapsed) for rig wiring.
+- **Ignition Energy** — the condition → ignition-energy map: browse and edit
+  records, ask what energy a given condition needs, and log measured MIEs; see
+  below.
 - **Lab Notes** — a persistent freeform notebook; see below.
 
-Job Queue and Terminal each appear on two tabs (Control Center + Recipe
-Configurator / Terminal respectively) — there's only one instance of each;
-switching tabs moves the widget into the active tab rather than duplicating it,
-so its log/tree contents and background polling are untouched by the move.
+### Pressure Monitoring deck
+
+Every gauge (Mensor / Baratron / OMEGA / DPT) has a toggle; the selected ones
+share the display area and the type scales to how many are showing — one
+selected fills the panel at large type, four split into a 2×2. So the same
+widget covers "watch the Mensor closely while dosing" and "watch everything".
+
+**Only selected gauges are polled.** That matters on real hardware: each read is
+a serial round-trip or a camera frame, and the DPT read touches the same DAQ
+channel the ignition capture needs (the DPT tile shows *capturing…* and stops
+reading while a shot is armed).
+
+### There is no Recipe Configurator
+
+It was removed. Every experiment now comes from the Equivalence Sweep — a single
+condition is just a 1×1 grid — so a second, manual recipe form was a duplicate
+entry path that could silently disagree with the sweep. Its two genuinely useful
+parts were rehomed, not deleted:
+
+- the **timing overrides** moved to the Sweep tab (`gui/timing_overrides_panel.py`),
+- the **Subprocess Library** became the Procedures tab (`gui/procedures_panel.py`).
+
+One consequence worth knowing: **Startup Sequence bleeds one reactant line
+(Appendix L) per gas in use, and that valve list now comes from the Equivalence
+Sweep.** Configure the sweep first, then queue Startup, and it bleeds exactly the
+lines that run will use. The Procedures tab shows which valves it resolved to, so
+it's never a silent guess.
 
 ## Running
 
@@ -82,26 +103,30 @@ python run_headless.py --simulate --gas V6=20 --gas V5=100 --liquid 5 --trials 1
 Only one program may drive the hardware at a time — `main.py` and
 `2LManualProgram/control_gui.py` take the same OS lock (`2LManualProgram/.hardware.lock`).
 
-## Queuing subprocesses individually
+## Procedures tab
 
-The **Subprocess Library** panel (collapsible, in the Recipe Configurator tab)
-lists every master phase and every Appendix A-R, each addable to the Job Queue
-on its own — useful for anything short of a full experiment: running just a
-startup check, re-cleaning the chamber, swapping a fuel line, etc.
+Grouped in the order a session runs, so the two things done most often aren't
+buried among the fourteen done rarely:
 
-Startup Sequence, Change Capacitor Bank (Appendix I), Clean System (Appendix P),
-and Hand Clean Chamber (Appendix Q) are **only** available this way — they are
-not bundled into the Recipe Builder's "Add to Queue" experiment job (which is
-just Filling Chamber -> Ignition/Post-Ignition). Queue them explicitly, in
-whatever order a given run actually needs (e.g. Startup Sequence once at the
-start of a session, then several experiments back-to-back, then Clean System
-once at the end — not after every single trial). There's no separate "End
-Sequence" master phase; it was only a default-state check (the engine already
-runs one after every step) plus Clean System, so Appendix P covers it directly.
+- **Start of session** — *Queue Full Startup Sequence* (one click), plus the
+  checks and bleeds it's made of: O, N, L, M, A, B.
+- **End of session** — *Queue Full End Sequence* (default-state check → Clean
+  System), a separate *End Sequence + Hand Clean* that also queues Appendix Q,
+  plus P, Q, C, R individually. `end_sequence` is a real master phase again
+  (`procedures/master_phases/end_sequence.py`) — "end the session" is one action
+  an operator takes, not something to reassemble from a list each time.
+- **Other subprocesses** (collapsed) — the remaining appendices, and the
+  mid-experiment master phases (Filling Chamber, Ignition/Post-Ignition) for
+  exercising one stage on its own. Those two need a real recipe, so they borrow
+  the **first point of the currently previewed sweep**; press Preview Grid first
+  or they'll tell you to.
 
-A few appendices need extra parameters (which gas valve, target pressure, which
-fuel line) — their row in the library has a small `key=value,key=value` field;
-the placeholder text shows what's expected.
+A typical session: Startup once, then several experiments back-to-back from the
+sweep, then End Sequence once — not a full startup before every trial.
+
+Appendices needing parameters (which gas valve, target pressure) have a small
+`key=value,key=value` field; the placeholder shows what's expected, and queueing
+without them is refused with the hint in the terminal rather than failing mid-run.
 
 ## Relay Map (rewiring without editing code)
 
@@ -124,44 +149,44 @@ lists:
 
 | role | what it controls |
 |---|---|
-| `supply` | gets a Recipe Builder partial-pressure field, is a legal `gas_valve` for Appendix G/L, and is cycled by Appendix O |
+| `supply` | is a legal `gas_valve` for Appendix G/L and is cycled by Appendix O |
 | `fuel` | selectable as a fuel in the Equivalence Sweep (needs a gamma entry) |
 | `oxidizer_o2` / `oxidizer_n2` | where the sweep doses O2 / N2 — exactly one component each |
 
-So adding a valve, or re-roling one, updates the Recipe Builder, the sweep's fuel
-rows, and Appendix O automatically. Under V3 the fuel valves default to
+So adding a valve, or re-roling one, updates the sweep's fuel rows, the startup
+line-bleeds, and Appendix O automatically. Under V3 the fuel valves default to
 **V2 (CH4), V3 (R3), V7 (R1), V8 (R2)** — V1 is CO2-only now and is not a fuel.
 
-## Per-recipe timing overrides
+## Timing overrides
 
-Recipe Builder's collapsible "Timing Configuration" section has one labeled
-text box per value in `config/timings.yaml` (~50 of them), grouped under
-headers like "Appendix A: Air Flush Chamber" — no need to know the underlying
-YAML key names. Every box is pre-filled with its current default; editing one
-overrides that value for this recipe only, `timings.yaml` itself is untouched.
-Labels and group headers are generated from `procedures/appendix_map.py` and
-the key names themselves (`gui/timing_labels.py`) rather than hand-maintained,
-so a future V3 that adds or renames timing keys gets labeled fields for free.
+The Sweep tab's collapsible **"Timing Configuration"** section
+(`gui/timing_overrides_panel.py`) has one labeled text box per value in
+`config/timings.yaml` (~50 of them), grouped under headers like "Appendix A: Air
+Flush Chamber" — no need to know the underlying YAML key names. Every box is
+pre-filled with its current default; editing one overrides that value for the
+jobs you queue next, and `timings.yaml` itself is untouched. Labels and group
+headers are generated from `procedures/appendix_map.py` and the key names
+themselves (`gui/timing_labels.py`), so added or renamed timing keys get labeled
+fields for free.
 
-Startup Sequence, Filling Chamber, and Ignition/Post-Ignition added from the
-Subprocess Library reuse whatever's currently set here too
-(`core.context.merge_timings` does the merge; the engine restores the base
-timings once the job finishes).
+There is exactly **one instance** of this panel. The Procedures tab reads the
+same one, so a Startup/End job honours the same overrides as the sweep's jobs —
+two independent copies would silently disagree about what "the current
+overrides" are. (`core.context.merge_timings` does the merge; the engine
+restores the base timings once the job finishes.)
 
-## Permanently changing a default timing
+### Permanently changing a default
 
-The fields above are per-recipe only. To actually change a default so every
-future run starts from it, use one of the two buttons right above the
-collapsible "Timing Configuration" section in Recipe Builder:
+Those fields are temporary. To change a default so every future run starts from
+it, use the two buttons at the top of the same collapsible section:
 
 - **"Edit Default Timings..."** — pops out a form with the same labeled fields,
   grouped by appendix. Save writes straight to `config/timings.yaml`
   (`core/timings_file.py` patches only the changed lines, so every comment and
   the rest of the file's formatting is left completely untouched) and takes
   effect immediately for the rest of the running session — no restart needed.
-  Recipe Builder's own fields resync automatically afterward, so a stale
-  per-recipe box can't silently undo the permanent change on your next "Add to
-  Queue".
+  The temporary fields resync automatically afterward, so stale override text
+  can't silently undo the permanent change the next time you queue.
 - **"Open timings.yaml"** — a shortcut to open the raw file in your default
   editor, for anyone who'd rather hand-edit the YAML directly.
 
@@ -201,8 +226,7 @@ and shows them in a table, along with the looked-up ignition energy and its
 capacitor/voltage setpoint (see below). Fuels dose on their valves, O2 and N2 on
 whichever valves hold the `oxidizer_o2` / `oxidizer_n2` roles (V5 / V6 by
 default), water → liquid (LIPV). **Queue** turns each row into an ordinary
-experiment job (identical to the Recipe Builder's); nothing is queued until you
-press it.
+experiment job; nothing is queued until you press it.
 
 **γ (the stoichiometric O2 demand per mole of fuel) lives in
 `config/fuels_gamma.csv`** — one row per fuel (name, chemical name, numH, numF,
@@ -237,16 +261,97 @@ recoverable. **The seeded records and capacitor list in that file are
 PLACEHOLDERS** — set the capacitor inventory to your real bank and replace the
 records with measured data.
 
-**Future minimum-ignition (MIE) test integration** (not built yet): when the MIE
-test exists, for each condition it characterises it calls
-`ignition_table.record_measurement(conditions, energy_mj=<measured>, note=…)`,
-which appends a timestamped `empirical` record and saves. The table instance is
-shared through the engine stack (`EngineStack.ignition_table`), so measurements
-are immediately visible to later sweeps — no other code changes. The read path
-(sweep) and the setpoint/round-up guarantee are already in place and tested
-(`tests_manual/check_ignition.py`). The interpolation itself is isolated in
-`core/ignition.py::_interpolate` (currently inverse-distance weighting) and can
-be swapped without touching callers.
+### Fuel blends
+
+Composition is a **third continuous axis**, alongside φ and pressure. A blend is
+stored as a canonical key (`METHANE:0.600+PROPANE:0.400`) but **matched by
+component set, not by string**:
+
+- a record is eligible if its components are a **subset** of the query's, so
+  pure-METHANE and pure-PROPANE data both inform a METHANE/PROPANE blend;
+- neighbouring ratios are neighbours — 0.601/0.399 interpolates against a
+  0.600/0.400 record instead of being a different fuel;
+- a fuel the query doesn't contain never contributes (ETHANE data says nothing
+  about a methane/propane blend).
+
+`composition_scale` in the table meta (default 0.25) is the composition distance
+treated as comparable to one φ unit; pure-vs-pure distance is √2. A blend further
+than `composition_scale` from every record is reported as **extrapolated** even
+when φ and pressure are bracketed, because composition extrapolation is the
+shakiest of the three axes.
+
+> This was previously an exact-match string key: any blend ratio you hadn't
+> measured to three decimals fell silently through to the table default.
+
+### No data means no queue
+
+When a grid point has no matching records, the lookup returns the table
+**default** — a placeholder, not a measurement. The sweep now flags those points
+in red in the preview and **blocks Queue until you explicitly acknowledge them**,
+because that placeholder would otherwise become a real charge voltage on a real
+capacitor bank.
+
+### The Ignition Energy tab
+
+The map is the point of the rig, so it gets a tab rather than a modal — you can
+see what's already covered while planning a sweep.
+
+- **Records** — a spreadsheet over `ignition_energy.json`: every (fuel, φ, P,
+  XO2ox, XH2Oox) → energy point, editable. Its job is visibility, correction and
+  annotation; the **query box** is what answers "what energy should I use".
+  `source` and `timestamp` are **deliberately not editable** — they're the only
+  record of what's measured versus seeded, and a relabelled seed would be
+  indistinguishable from real data. "Delete Selected" removes grid rows only;
+  nothing changes on disk until Save, so Reload undoes it. A coverage line
+  reports how many rows are measured rather than seeded.
+
+  **Concurrent-write safety:** the grid remembers which table revision it was
+  loaded at. If a measurement is recorded while you have unsaved edits, Save is
+  **refused** rather than silently discarding it — measured data is
+  irreplaceable, a pending edit isn't.
+- **Query** — "what energy should I use?" for any condition, resolved exactly as
+  a sweep would (interpolated, rounded up) with its provenance and the
+  capacitor + voltage setpoint that delivers it. Nothing is queued. If no
+  records match, it says so rather than passing off the table default as an
+  answer.
+- **Record a measured MIE** — logs an `empirical`, timestamped record using the
+  conditions in the query box. **Use this to populate the table from bench tests
+  now**, rather than waiting on the automated test.
+- **Capacitor bank** — what the setpoint solver picks from. Seeded with
+  **placeholders**; until these are your real bank, every recommended voltage is
+  fiction.
+
+### MIE test integration (the test itself is future work)
+
+The write path is wired end to end and tested. When the minimum-ignition test
+exists, for each condition it characterises it calls:
+
+```python
+ctx.ignition_table.record_measurement(
+    {"fuel": canonical_fuel_key({...}), "phi": ..., "total_pressure_torr": ...,
+     "x_o2_ox": ..., "x_h2o_ox": ...},
+    energy_mj=<measured MIE>, note="how it was measured")
+```
+
+Everything that call needs already exists:
+
+- **The table is on the `RunContext`**, so procedure code can reach it — same as
+  `ctx.ignition` and `ctx.dpt_recorder`.
+- **One shared instance** across the sweep (read), the Ignition Energy tab
+  (display/edit) and the engine (write), so a measurement is visible to the next
+  sweep and to the GUI with no reload.
+- **Listeners** fire on every mutation; the panel marshals them onto the GUI
+  thread, so a record written from the engine thread mid-run appears live.
+- **Thread-safe and atomic** — mutations take a lock and `save()` writes to a
+  temp file then `os.replace`s it, so a crash or a concurrent read can never see
+  a half-written table. `check_ignition.py` covers concurrent appends.
+
+**The DPT is the natural go/no-go detector for that test** — a pressure rise
+clearing the baseline noise is exactly "did it light?", and the ignition phase
+already computes peak-versus-3×-noise per shot.
+
+The interpolation is isolated in `core/ignition.py::_interpolate` (currently
+inverse-distance weighting) and can be swapped without touching callers.
 
 ## Editing the procedure (for a future V4)
 
@@ -283,9 +388,9 @@ and the config checks run on a machine with no NI driver.
 tell you absolute chamber pressure (that's SPT).** Every reading is relative to
 a baseline, and the two consumers get theirs differently:
 
-- **Live readout** (Sensors tab) subtracts an offset captured by its **Zero**
-  button, and says so when it hasn't been zeroed. Drift means a stale zero
-  slowly wanders.
+- **Live readout** (the DPT tile in Control Center's monitoring deck) subtracts
+  an offset captured by its **Zero** button, and shows "not zeroed —
+  drift-relative" until you press it. A stale zero slowly wanders.
 - **The ignition shot** derives its baseline from the **pre-trigger samples of
   the capture itself**. This is what ProcedureV3's *"triggers DAQ with 15 ms
   head start"* is actually for: those pre-spark milliseconds are the only

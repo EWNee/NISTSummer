@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -93,7 +94,7 @@ class _FuelRow:
 
 class SweepBuilderPanel(QGroupBox):
     def __init__(self, engine, hardware, gamma_path=None, ignition_table=None,
-                 log_fn=None, parent=None):
+                 timing_panel=None, log_fn=None, parent=None):
         super().__init__("Equivalence-Ratio / Pressure Sweep", parent)
         self._engine = engine
         self._hw = hardware
@@ -101,6 +102,9 @@ class SweepBuilderPanel(QGroupBox):
         self._gamma_path = gamma_path
         self._gamma = (GammaTable.load(gamma_path) if gamma_path else GammaTable.load())
         self._ignition = ignition_table   # shared IgnitionEnergyTable (may be None headless)
+        # Shared TimingOverridesPanel -- also read by the Procedures tab, so a
+        # Startup/End job honours the same overrides as the sweep's jobs.
+        self._timing_panel = timing_panel
         self._grid = []
         self._grid_recipes = []
         self._grid_ignition = []          # parallel: (LookupResult, Setpoint) per point
@@ -182,6 +186,10 @@ class SweepBuilderPanel(QGroupBox):
         ign_note.setWordWrap(True)
         exp_form.addRow(ign_note)
         root.addWidget(exp_box)
+
+        # -- timing overrides (shared instance; see TimingOverridesPanel) --
+        if self._timing_panel is not None:
+            root.addWidget(self._timing_panel)
 
         # -- actions + preview --
         btn_row = QHBoxLayout()
@@ -338,15 +346,28 @@ class SweepBuilderPanel(QGroupBox):
 
         n = len(grid); trials = self.trials_field.value()
         infeasible = sum(1 for _, sp in self._grid_ignition if sp is not None and not sp.feasible)
+        nodata = self._nodata_count()
         self.queue_btn.setText(f"Queue {n} job(s)  ({n * trials} trials)")
         self.queue_btn.setEnabled(True)
         msg = (f"{n} grid point(s) computed. Review partial pressures + ignition "
                f"setpoints, then Queue (each row = one experiment, {trials} trial(s)).")
+        if nodata:
+            msg += (f"  NO IGNITION DATA for {nodata} of {n} point(s) — those use the "
+                    f"table default, which is a placeholder, not a measurement. "
+                    f"Add records on the Ignition Energy tab.")
         if infeasible:
             msg += (f"  WARNING: {infeasible} point(s) need more energy than the "
                     f"capacitor bank can deliver (see Voltage column).")
         self.status_label.setText(msg)
-        self.status_label.setStyleSheet("color: #b9770e;" if infeasible else "color: #1a5276;")
+        self.status_label.setStyleSheet(
+            "color: #c0392b;" if nodata else
+            ("color: #b9770e;" if infeasible else "color: #1a5276;"))
+
+    def _nodata_count(self):
+        """Grid points whose ignition energy is the table default rather than
+        anything derived from a record."""
+        return sum(1 for res, _sp in self._grid_ignition
+                   if res is None or not res.has_data)
 
     def _fail(self, message):
         self.status_label.setText(message)
@@ -384,7 +405,34 @@ class SweepBuilderPanel(QGroupBox):
             target_ignition_energy_mj=(result.energy_mj if result else None),
             ignition_energy_source=(result.provenance if result else ""),
             num_trials=self.trials_field.value(),
+            timing_overrides=self._timing_overrides(),
         )
+
+    # -- what other tabs ask this panel for ----------------------------------
+    def _timing_overrides(self):
+        if self._timing_panel is None:
+            return {}
+        return self._timing_panel.collect_overrides()
+
+    def configured_valves(self) -> list:
+        """Every supply valve this sweep will dose: the selected fuels plus the
+        O2 and N2 valves. Used by the Procedures tab to decide which reactant
+        lines Startup Sequence should bleed.
+
+        Deliberately reads the CURRENT form state, not the last preview -- you
+        should be able to set the fuels and immediately queue a matching Startup
+        without pressing Preview first."""
+        valves = [f.valve for f in self._active_fuels()]
+        for v in (o2_valve(self._hw), n2_valve(self._hw)):
+            if v and v not in valves:
+                valves.append(v)
+        return valves
+
+    def first_recipe(self):
+        """The first previewed grid point as a RecipeParams, or None if nothing
+        has been previewed. Lets the Procedures tab queue a single mid-experiment
+        phase without a second recipe form existing anywhere."""
+        return self._grid_recipes[0] if self._grid_recipes else None
 
     def _fill_table(self, grid):
         # stable valve order: fuel valves (as configured) then O2, N2
@@ -422,6 +470,33 @@ class SweepBuilderPanel(QGroupBox):
     def _queue(self):
         if not self._grid_recipes:
             return
+
+        # A point with no matching records gets the table's default energy --
+        # a placeholder number that would otherwise become a real charge
+        # voltage on a real capacitor bank. Make that an explicit decision.
+        nodata = self._nodata_count()
+        if nodata:
+            total = len(self._grid_recipes)
+            answer = QMessageBox.warning(
+                self, "No ignition-energy data",
+                f"{nodata} of {total} grid point(s) have NO matching records in the "
+                f"ignition-energy table.\n\n"
+                f"Those points will use the table default "
+                f"({self._ignition.meta.get('default_energy_mj', '?')} mJ if configured), "
+                f"which is a placeholder — not a measurement, and not derived from "
+                f"one. The recommended capacitor and charge voltage for them are "
+                f"arithmetic on that placeholder.\n\n"
+                f"Add records on the Ignition Energy tab, or queue anyway?",
+                QMessageBox.Cancel | QMessageBox.Ok, QMessageBox.Cancel)
+            if answer != QMessageBox.Ok:
+                self.status_label.setText(
+                    f"Not queued — {nodata} point(s) have no ignition-energy data. "
+                    f"Add records on the Ignition Energy tab.")
+                self.status_label.setStyleSheet("color: #c0392b;")
+                return
+            self._log(f"Queueing {nodata} point(s) with NO ignition-energy data "
+                      f"(operator acknowledged; energies are table defaults).")
+
         n = 0
         for gp, params in zip(self._grid, self._grid_recipes):
             name = f"Sweep phi={gp.phi:.2f} P={gp.total_pressure_torr:.0f}Torr"

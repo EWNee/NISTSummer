@@ -82,7 +82,7 @@ def build_steps(params):
     ]
 
     # Change Capacitor Bank (Appendix I) is its own standalone subprocess now
-    # (see gui/subprocess_library_panel.py) -- queue it separately when needed,
-    # rather than bundling it into every startup run.
+    # (see the Procedures tab, gui/procedures_panel.py) -- queue it separately
+    # when needed, rather than bundling it into every startup run.
 
     return steps

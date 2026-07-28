@@ -7,11 +7,13 @@
     "energy_round_up_mj": 0.01,
     "phi_scale": 1.0,
     "pressure_scale_torr": 100.0,
+    "composition_scale": 0.25,
     "x_o2_match_tol": 0.02,
     "x_h2o_match_tol": 0.02,
     "default_energy_mj": 1.0,
     "PLACEHOLDER_WARNING": "The capacitor inventory and the 'original' records below are PLACEHOLDERS. Set capacitors to your real bank values, and replace/extend records with measured minimum-ignition-energy (MIE) data. The interpolation math is correct regardless of the specific numbers.",
-    "notes": "Ignition-energy lookup keyed by (fuel, phi, total_pressure, x_o2_ox, x_h2o_ox). Sweeps read a target energy from here (interpolated, rounded up); the future minimum-ignition test writes measured points back via core.ignition.IgnitionEnergyTable.record_measurement(). 'source' is 'original' (seeded) or 'empirical' (measured); empirical rows carry a timestamp."
+    "notes": "Ignition-energy lookup keyed by (fuel, phi, total_pressure, x_o2_ox, x_h2o_ox). Sweeps read a target energy from here (interpolated, rounded up); the future minimum-ignition test writes measured points back via core.ignition.IgnitionEnergyTable.record_measurement(). 'source' is 'original' (seeded) or 'empirical' (measured); empirical rows carry a timestamp.",
+    "blend_notes": "Fuel BLENDS interpolate over composition as a third continuous axis (alongside phi and pressure), so pure-component records inform a blend and neighbouring blend ratios are neighbours. A record is eligible for a query if its components are a SUBSET of the query's. composition_scale is the composition distance treated as comparable to one phi unit; pure-vs-pure distance is sqrt(2)."
   },
   "capacitors": [
     {"id": "C_1nF",   "capacitance_uf": 0.001, "note": "PLACEHOLDER - set to real bank value"},

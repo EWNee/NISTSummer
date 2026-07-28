@@ -32,7 +32,8 @@ class AbortedProcedure(Exception):
 class RunContext:
     def __init__(self, timings, *, simulate=False,
                  log_fn=None, narrate_fn=None, prompt_fn=None, error_fn=None,
-                 skip_waits=False, ignition=None, dpt_recorder=None):
+                 skip_waits=False, ignition=None, dpt_recorder=None,
+                 ignition_table=None):
         """
         :param timings: parsed timings.yaml dict
         :param simulate: no real hardware; sensor waits short-circuit
@@ -46,12 +47,21 @@ class RunContext:
         :param dpt_recorder: optional DptRecorder (hardware/dpt.py), reached the
                              same way by the ignition phase for the pressure
                              trace. None simply means the shot isn't recorded.
+        :param ignition_table: the shared IgnitionEnergyTable (core/ignition.py).
+                             This is how a procedure step WRITES a measurement --
+                             the future minimum-ignition test calls
+                             ctx.ignition_table.record_measurement(...), and the
+                             GUI updates via the table's listeners. It is the
+                             same instance the Equivalence Sweep reads from, so
+                             a measurement is visible to the next sweep with no
+                             reload.
         """
         self.timings = timings or {}
         self.simulate = simulate
         self.skip_waits = skip_waits
         self.ignition = ignition
         self.dpt_recorder = dpt_recorder
+        self.ignition_table = ignition_table
         self._log_fn = log_fn
         self._narrate_fn = narrate_fn
         self._prompt_fn = prompt_fn

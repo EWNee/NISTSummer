@@ -102,13 +102,10 @@ class RecipeParams:
 
 def build_experiment_job(params: RecipeParams, *, name=None) -> Job:
     """Compose Filling Chamber -> Ignition/Post-Ignition (xN trials) into a flat
-    Job. Startup Sequence, Clean System (Appendix P), and Hand Clean Chamber
-    (Appendix Q) are each their own standalone subprocess (see
-    gui/subprocess_library_panel.py) -- queue them separately, in whatever
-    order the run needs, instead of bundling them here. There's little enough
-    to an "end sequence" (just a default-state check the engine already runs
-    after every step, plus Clean System) that it isn't worth keeping as its
-    own master phase -- Appendix P covers it directly.
+    Job. Startup Sequence and End Sequence are their own master phases, queued
+    from the Procedures tab (gui/procedures_panel.py) -- they bracket a session,
+    not each experiment, so bundling them here would re-run a full startup
+    before every point of a sweep.
 
     Master phases are imported here (not at module top) to avoid a circular
     import (phases build StepSpecs from this module)."""

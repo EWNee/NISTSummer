@@ -93,7 +93,13 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
     # it reaches the ignition system.
     engine.ctx.dpt_recorder = dpt_recorder
 
+    # ONE table instance, shared three ways: the Equivalence Sweep reads target
+    # energies from it, the Ignition Energy tab displays/edits it, and procedure
+    # code writes measurements to it via ctx (the future MIE test). Sharing the
+    # instance is what makes a measurement visible to the next sweep, and to the
+    # GUI, without a reload.
     ignition_table = IgnitionEnergyTable.load(_IGNITION_TABLE)
+    engine.ctx.ignition_table = ignition_table
 
     return EngineStack(
         hardware=hw,
