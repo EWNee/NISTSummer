@@ -151,20 +151,67 @@ class Capacitor:
 
 
 @dataclass
-class IgnitionRecord:
-    conditions: dict          # {fuel, phi, total_pressure_torr, x_o2_ox, x_h2o_ox}
+class Shot:
+    """One firing during an MIE bracketing run.
+
+    Kept because the derived MIE is one number squeezed out of several shots --
+    if the derivation rule ever changes, the shots let it be recomputed instead
+    of re-tested. Storage is cheap; a firing on the rig is not."""
     energy_mj: float
+    ignited: bool
+    timestamp: str = None
+    note: str = ""
+
+    def as_dict(self):
+        return {"energy_mj": self.energy_mj, "ignited": self.ignited,
+                "timestamp": self.timestamp, "note": self.note}
+
+    @classmethod
+    def from_dict(cls, d):
+        return cls(energy_mj=float(d.get("energy_mj", 0.0)),
+                   ignited=bool(d.get("ignited", False)),
+                   timestamp=d.get("timestamp"), note=d.get("note", ""))
+
+
+@dataclass
+class IgnitionRecord:
+    """One characterised condition.
+
+    energy_mj is the MEASURED ignition energy -- the raw datum. It is NOT the
+    energy to apply: the safety factor (meta.safety_factor, x2 by default) is
+    applied at lookup, so changing the factor never means re-measuring. See
+    IgnitionEnergyTable.lookup.
+    """
+    conditions: dict          # {fuel, phi, total_pressure_torr, x_o2_ox, x_h2o_ox}
+    energy_mj: float          # measured ignition energy, pre-safety-factor
     source: str = "original"  # 'original' (seed) | 'empirical' (measured)
     timestamp: str = None      # ISO-8601 on empirical rows
     note: str = ""
+    shots: list = field(default_factory=list)   # [Shot] -- the bracketing run
+
+    @property
+    def n_shots(self):
+        return len(self.shots)
+
+    @property
+    def ignited_shots(self):
+        return [s for s in self.shots if s.ignited]
 
 
 @dataclass
 class LookupResult:
-    energy_mj: float
+    """What to charge the bank to, and where the number came from.
+
+    energy_mj is the TARGET (what to deliver) -- i.e. the interpolated measured
+    energy times the safety factor. measured_energy_mj is that interpolated
+    measurement before the factor. Callers that drive hardware want energy_mj;
+    the GUI shows both so the factor is never invisible."""
+    energy_mj: float                 # target = measured x safety_factor
     method: str               # 'exact' | 'interpolated' | 'extrapolated' | 'default'
     provenance: str           # e.g. 'empirical (interpolated)', 'original (exact)', 'default (no data)'
     contributing: list = field(default_factory=list)   # IgnitionRecords used
+    measured_energy_mj: float = None   # pre-safety-factor
+    safety_factor: float = 1.0
 
     @property
     def has_data(self) -> bool:
@@ -242,9 +289,13 @@ class IgnitionEnergyTable:
         caps = [Capacitor(id=c["id"], capacitance_uf=float(c["capacitance_uf"]),
                           note=c.get("note", ""))
                 for c in data.get("capacitors", [])]
+        # `shots` is optional -- records written before the shot log existed
+        # simply have none, which is different from "a test with zero shots"
+        # only in that we can't re-derive their MIE. Nothing else changes.
         recs = [IgnitionRecord(conditions=r["conditions"], energy_mj=float(r["energy_mj"]),
                                source=r.get("source", "original"),
-                               timestamp=r.get("timestamp"), note=r.get("note", ""))
+                               timestamp=r.get("timestamp"), note=r.get("note", ""),
+                               shots=[Shot.from_dict(s) for s in (r.get("shots") or [])])
                 for r in data.get("records", [])]
         return cls(meta=data.get("meta", {}), capacitors=caps, records=recs, path=path)
 
@@ -257,7 +308,9 @@ class IgnitionEnergyTable:
                 "capacitors": [{"id": c.id, "capacitance_uf": c.capacitance_uf, "note": c.note}
                                for c in self.capacitors],
                 "records": [{"conditions": r.conditions, "energy_mj": r.energy_mj,
-                             "source": r.source, "timestamp": r.timestamp, "note": r.note}
+                             "source": r.source, "timestamp": r.timestamp,
+                             "note": r.note,
+                             **({"shots": [s.as_dict() for s in r.shots]} if r.shots else {})}
                             for r in self.records],
             }
             payload = json.dumps(data, indent=2)
@@ -275,6 +328,15 @@ class IgnitionEnergyTable:
     def voltage_max_kv(self):
         return float(self._m("voltage_max_kv", 15.0))
 
+    @property
+    def safety_factor(self) -> float:
+        """Multiplier from MEASURED ignition energy to the energy actually
+        applied. The lab's rule is "whatever ignited it, times two".
+
+        Applied at LOOKUP, never at record time, so records stay raw
+        measurements and changing this number never means re-testing."""
+        return float(self._m("safety_factor", 2.0))
+
     # -- lookup --------------------------------------------------------------
     def lookup(self, conditions: dict) -> LookupResult:
         """Target ignition energy (mJ) for a condition, interpolated + rounded up.
@@ -282,13 +344,17 @@ class IgnitionEnergyTable:
         conditions: {fuel, phi, total_pressure_torr, x_o2_ox, x_h2o_ox}. fuel must
         be a canonical_fuel_key. Returns a LookupResult carrying how the value was
         obtained and which records contributed (with their provenance)."""
+        factor = self.safety_factor
         matched = self._matching_records(conditions)
         if not matched:
+            default = float(self._m("default_energy_mj", 1.0))
             return LookupResult(
-                energy_mj=float(self._m("default_energy_mj", 1.0)),
+                energy_mj=default,          # the default is already a target
                 method="default",
                 provenance="default (no matching data)",
-                contributing=[])
+                contributing=[],
+                measured_energy_mj=None,
+                safety_factor=factor)
 
         energy, method, contributing = _interpolate(
             matched, conditions["phi"], conditions["total_pressure_torr"],
@@ -297,10 +363,17 @@ class IgnitionEnergyTable:
             pressure_scale=float(self._m("pressure_scale_torr", 100.0)),
             composition_scale=float(self._m("composition_scale", 0.25)))
 
-        energy = _round_up(energy, float(self._m("energy_round_up_mj", 0.0)))
-        return LookupResult(energy_mj=energy, method=method,
+        # Records hold MEASURED ignition energy; the applied target is that
+        # times the safety factor. Interpolate first, then scale -- the scaling
+        # is linear so the order doesn't change the number, but doing it here
+        # keeps `measured_energy_mj` meaningful for display.
+        measured = energy
+        target = _round_up(energy * factor, float(self._m("energy_round_up_mj", 0.0)))
+        return LookupResult(energy_mj=target, method=method,
                             provenance=_provenance(contributing, method),
-                            contributing=contributing)
+                            contributing=contributing,
+                            measured_energy_mj=measured,
+                            safety_factor=factor)
 
     def _matching_records(self, conditions):
         """Records eligible to inform this query.
@@ -371,7 +444,8 @@ class IgnitionEnergyTable:
 
     # -- write path ----------------------------------------------------------
     def record_measurement(self, conditions: dict, energy_mj: float, *,
-                           timestamp: str = None, note: str = "", save: bool = True):
+                           timestamp: str = None, note: str = "", save: bool = True,
+                           shots=None):
         """Append a measured ('empirical') ignition-energy point and (by default)
         save to disk.
 
@@ -397,7 +471,8 @@ class IgnitionEnergyTable:
             conditions=dict(conditions), energy_mj=float(energy_mj),
             source="empirical",
             timestamp=timestamp or datetime.datetime.now().isoformat(timespec="seconds"),
-            note=note)
+            note=note,
+            shots=list(shots or []))
         with self._lock:
             self.records.append(rec)
         if save:
@@ -451,11 +526,80 @@ class IgnitionEnergyTable:
         with self._lock:
             return list(self.records), list(self.capacitors)
 
+    # -- export --------------------------------------------------------------
+    CSV_COLUMNS = ["fuel", "phi", "total_pressure_torr", "x_o2_ox", "x_h2o_ox",
+                   "measured_energy_mj", "target_energy_mj", "source", "timestamp",
+                   "n_shots", "note"]
+
+    def export_csv(self, path):
+        """Flatten the records to CSV for external analysis.
+
+        JSON is the source of truth (it nests the shot logs); this is the shape
+        you actually want in a plotting script or spreadsheet at 1000 points.
+        Both the measured energy and the safety-factored target are written, so
+        the factor is explicit in the export rather than implied."""
+        import csv as _csv
+        path = Path(path)
+        factor = self.safety_factor
+        with self._lock:
+            records = list(self.records)
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = _csv.writer(f)
+            w.writerow(self.CSV_COLUMNS)
+            for r in records:
+                c = r.conditions
+                w.writerow([
+                    c.get("fuel", ""), c.get("phi", ""), c.get("total_pressure_torr", ""),
+                    c.get("x_o2_ox", ""), c.get("x_h2o_ox", ""),
+                    r.energy_mj, r.energy_mj * factor,
+                    r.source, r.timestamp or "", r.n_shots, r.note or "",
+                ])
+        return path
+
+    def export_shots_csv(self, path):
+        """One row per SHOT, joined to its condition -- the raw firing log."""
+        import csv as _csv
+        path = Path(path)
+        with self._lock:
+            records = list(self.records)
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = _csv.writer(f)
+            w.writerow(["fuel", "phi", "total_pressure_torr", "x_o2_ox", "x_h2o_ox",
+                        "shot_energy_mj", "ignited", "shot_timestamp", "shot_note"])
+            for r in records:
+                c = r.conditions
+                for s in r.shots:
+                    w.writerow([c.get("fuel", ""), c.get("phi", ""),
+                                c.get("total_pressure_torr", ""), c.get("x_o2_ox", ""),
+                                c.get("x_h2o_ox", ""),
+                                s.energy_mj, s.ignited, s.timestamp or "", s.note or ""])
+        return path
+
     # -- coverage ------------------------------------------------------------
     def fuels(self):
         """Distinct fuel keys present, sorted -- what the map actually covers."""
         with self._lock:
             return sorted({r.conditions.get("fuel", "") for r in self.records})
+
+    def condition_groups(self):
+        """[(fuel, x_o2_ox, x_h2o_ox)] present, sorted.
+
+        Each is one selectable phi-vs-pressure surface on the coverage map --
+        the unit you actually browse at 1000 records, since you never look at
+        every fuel at once."""
+        with self._lock:
+            seen = {(r.conditions.get("fuel", ""),
+                     round(float(r.conditions.get("x_o2_ox", 0.0)), 4),
+                     round(float(r.conditions.get("x_h2o_ox", 0.0)), 4))
+                    for r in self.records}
+        return sorted(seen)
+
+    def records_in_group(self, fuel, x_o2_ox, x_h2o_ox, *, tol=1e-4):
+        with self._lock:
+            return [r for r in self.records
+                    if r.conditions.get("fuel") == fuel
+                    and abs(float(r.conditions.get("x_o2_ox", 0.0)) - x_o2_ox) <= tol
+                    and abs(float(r.conditions.get("x_h2o_ox", 0.0)) - x_h2o_ox) <= tol]
 
     def coverage(self):
         """{fuel: (n_records, n_empirical)} -- how much of the map is measured

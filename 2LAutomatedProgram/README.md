@@ -291,35 +291,87 @@ in red in the preview and **blocks Queue until you explicitly acknowledge them**
 because that placeholder would otherwise become a real charge voltage on a real
 capacitor bank.
 
+### The safety factor: measured vs. target
+
+The lab's rule is *"whatever energy ignited the mixture, times two"*. That
+factor (`meta.safety_factor`, default **2.0**) is applied **at lookup, never at
+record time**:
+
+- every `energy_mj` in the file is the **raw measured ignition energy**;
+- the lookup returns `measured × factor` as the **target** to actually deliver;
+- changing the factor re-reads one config value instead of re-measuring 1000
+  conditions, and the stored number stays the scientific datum.
+
+The query shows both (`0.6 mJ target (0.3 mJ measured × 2)`) so the factor is
+never invisible. `default_energy_mj` is already a target and is **not**
+multiplied.
+
 ### The Ignition Energy tab
 
-The map is the point of the rig, so it gets a tab rather than a modal — you can
-see what's already covered while planning a sweep.
+Laid out for ~1000 conditions, which is a different problem from the handful it
+started with. Three zones, top to bottom:
 
-- **Records** — a spreadsheet over `ignition_energy.json`: every (fuel, φ, P,
-  XO2ox, XH2Oox) → energy point, editable. Its job is visibility, correction and
-  annotation; the **query box** is what answers "what energy should I use".
-  `source` and `timestamp` are **deliberately not editable** — they're the only
-  record of what's measured versus seeded, and a relabelled seed would be
-  indistinguishable from real data. "Delete Selected" removes grid rows only;
-  nothing changes on disk until Save, so Reload undoes it. A coverage line
-  reports how many rows are measured rather than seeded.
+1. **Query** — "what energy should I use?", always visible because it's the read
+   path you use every time you plan a sweep. Shows measured → target,
+   provenance, and the capacitor + voltage setpoint. If nothing matches it says
+   **TABLE DEFAULT — not a measurement** in red rather than quietly answering.
+2. **Coverage map** — a φ-vs-pressure scatter of one (fuel, oxidizer) *surface*,
+   selected from a dropdown. Colour is the measured energy (5-step ramp, doubling
+   as the legend), circles are measured and squares are seeded, and a hollow
+   marker shows where the query is pointing — so "am I inside my data?" is
+   answerable at a glance. Clicking a point selects it in the list below.
+   *At a thousand records the useful question is where the holes are, which is
+   spatial; a list can say a point exists but only a map shows a region doesn't.*
+3. **Records** — a **filtered** view (current surface / all, and measured /
+   seeded), never the whole table by default. `View Shots…` opens a record's
+   firing log; `Edit Note…` annotates one; `Delete Selected` warns before losing
+   measured data.
 
-  **Concurrent-write safety:** the grid remembers which table revision it was
-  loaded at. If a measurement is recorded while you have unsaved edits, Save is
-  **refused** rather than silently discarding it — measured data is
-  irreplaceable, a pending edit isn't.
-- **Query** — "what energy should I use?" for any condition, resolved exactly as
-  a sweep would (interpolated, rounded up) with its provenance and the
-  capacitor + voltage setpoint that delivers it. Nothing is queued. If no
-  records match, it says so rather than passing off the table default as an
-  answer.
-- **Record a measured MIE** — logs an `empirical`, timestamped record using the
-  conditions in the query box. **Use this to populate the table from bench tests
-  now**, rather than waiting on the automated test.
-- **Capacitor bank** — what the setpoint solver picks from. Seeded with
-  **placeholders**; until these are your real bank, every recommended voltage is
-  fiction.
+**The grid is read-only.** Records are measurements: you append, you delete ones
+you don't trust, you annotate. Inline cell editing over a thousand rows meant a
+stray keystroke could silently change a value you'd never scroll past again, and
+rebuilding an editable 1000-row grid on every change stalled the UI whenever a
+measurement was recorded. Notes change through an explicit action; everything
+else is immutable once recorded.
+
+**Concurrent-write safety:** every mutation goes through a revision check, so an
+edit built against a stale snapshot is refused rather than silently discarding a
+measurement recorded in the meantime.
+
+**Raw data:** `View Raw Data` opens `ignition_energy.json` (the source of truth
+— it nests the shot logs). `Export CSV…` flattens one row per condition with
+both measured and target energy; `Export Shots CSV…` gives one row per firing.
+
+Measured at 1005 records: panel build 0.06 s, surface switch 0.03 s, full
+all-records view 0.14 s.
+
+### Two ways in
+
+- **Record Measurement…** — manual entry (`gui/record_measurement_dialog.py`).
+  Conditions, the measured ignition energy, and an optional **shot log** (each
+  firing's energy and whether it ignited). "Use lowest ignited as the
+  measurement" derives the number from the log, and recording a value below
+  every ignited shot asks for confirmation. This is a dedicated dialog rather
+  than fields borrowed from the query box, because "what should I use?" and
+  "here's what I measured" are different tasks.
+- **Run MIE Test…** — the automated bracketing subprocess. **Not implemented
+  yet**; the button says so. It will write through the same
+  `record_measurement(..., shots=[...])` call, so nothing else changes when it
+  lands.
+
+### Shot logs
+
+One record per **condition**, with the individual firings nested under it. The
+derived MIE is one number squeezed out of several shots — keeping the shots means
+a changed derivation rule can be recomputed instead of re-tested. Storage is
+cheap; a firing on the rig is not. Records written before shot logs existed
+simply have none, and load unchanged.
+
+### Capacitor bank
+
+What the setpoint solver picks from. Still seeded with **placeholders** — until
+these are your real bank, every recommended voltage is fiction. Edit them via
+`View Raw Data`.
 
 ### MIE test integration (the test itself is future work)
 
@@ -330,7 +382,9 @@ exists, for each condition it characterises it calls:
 ctx.ignition_table.record_measurement(
     {"fuel": canonical_fuel_key({...}), "phi": ..., "total_pressure_torr": ...,
      "x_o2_ox": ..., "x_h2o_ox": ...},
-    energy_mj=<measured MIE>, note="how it was measured")
+    energy_mj=<measured ignition energy, RAW — no safety factor>,
+    shots=[Shot(energy_mj=..., ignited=True/False), ...],
+    note="how it was measured")
 ```
 
 Everything that call needs already exists:

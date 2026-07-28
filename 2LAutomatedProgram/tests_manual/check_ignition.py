@@ -20,6 +20,7 @@ sys.path.insert(0, str(_ROOT))
 
 from core.ignition import (  # noqa: E402
     IgnitionEnergyTable,
+    Shot,
     StaleTableError,
     composition_distance,
     parse_fuel_key,
@@ -77,7 +78,72 @@ def main():
         assert sum(1 for r in reloaded.records if r.source == "original") == n_original
         res = reloaded.lookup({**C, "total_pressure_torr": 600.0})
         assert "empirical" in res.provenance
-        _approx(res.energy_mj, 0.42)
+        # The RECORD holds the raw measurement; the LOOKUP returns it scaled by
+        # the safety factor. Both must be visible and consistent.
+        _approx(rec.energy_mj, 0.42)                       # stored raw
+        _approx(res.measured_energy_mj, 0.42)              # interpolated raw
+        _approx(res.energy_mj, 0.42 * reloaded.safety_factor)   # applied target
+        assert res.safety_factor == reloaded.safety_factor
+
+    # -- safety factor is applied at lookup, never stored --------------------
+    with tempfile.TemporaryDirectory() as d:
+        scratch = Path(d) / "ign.json"
+        shutil.copy(_TABLE, scratch)
+        tf = IgnitionEnergyTable.load(scratch)
+        assert tf.safety_factor == 2.0, "default safety factor should be x2"
+
+        exact = tf.lookup(C)
+        _approx(exact.energy_mj, exact.measured_energy_mj * 2.0)
+        # the record on disk must still be the raw measurement
+        raw = [r for r in tf.records
+               if abs(r.conditions["total_pressure_torr"] - 760.0) < 1e-9
+               and r.conditions["fuel"] == "METHANE" and r.conditions["phi"] == 1.0][0]
+        _approx(raw.energy_mj, exact.measured_energy_mj)
+
+        # changing the factor must change the target WITHOUT touching records
+        before = [r.energy_mj for r in tf.records]
+        tf.meta["safety_factor"] = 3.0
+        after = tf.lookup(C)
+        _approx(after.energy_mj, after.measured_energy_mj * 3.0)
+        assert [r.energy_mj for r in tf.records] == before, \
+            "changing the safety factor must not rewrite stored measurements"
+
+        # the no-data default is already a target and must NOT be multiplied
+        nod = tf.lookup({**C, "fuel": "NOSUCHFUEL"})
+        _approx(nod.energy_mj, float(tf.meta["default_energy_mj"]))
+        assert nod.measured_energy_mj is None
+
+    # -- shot log round-trips -------------------------------------------------
+    with tempfile.TemporaryDirectory() as d:
+        scratch = Path(d) / "ign.json"
+        shutil.copy(_TABLE, scratch)
+        ts = IgnitionEnergyTable.load(scratch)
+
+        # records predating the shot log must still load
+        assert all(r.n_shots == 0 for r in ts.records), \
+            "seeded records should have no shots"
+
+        rec = ts.record_measurement(
+            {**C, "total_pressure_torr": 640.0}, energy_mj=0.21, note="bracket",
+            shots=[Shot(0.10, False), Shot(0.15, False), Shot(0.21, True)])
+        assert rec.n_shots == 3 and len(rec.ignited_shots) == 1
+
+        back = IgnitionEnergyTable.load(scratch)
+        got = [r for r in back.records if r.n_shots == 3][0]
+        assert [s.ignited for s in got.shots] == [False, False, True]
+        _approx(min(s.energy_mj for s in got.ignited_shots), 0.21)
+
+        # CSV exports: one row per condition, one row per shot
+        recs_csv = Path(d) / "recs.csv"
+        back.export_csv(recs_csv)
+        lines = recs_csv.read_text().splitlines()
+        assert len(lines) == len(back.records) + 1, "one CSV row per record + header"
+        assert "measured_energy_mj" in lines[0] and "target_energy_mj" in lines[0]
+
+        shots_csv = Path(d) / "shots.csv"
+        back.export_shots_csv(shots_csv)
+        n_shots = sum(r.n_shots for r in back.records)
+        assert len(shots_csv.read_text().splitlines()) == n_shots + 1
 
     # -- runtime-write behaviour (the table is now edited while the app runs) --
     with tempfile.TemporaryDirectory() as d:
@@ -194,14 +260,14 @@ def main():
         # neighbouring blend ratios must be neighbours, not unrelated keys
         tb.record_measurement({**BASE, "fuel": blend}, energy_mj=0.55, note="measured blend")
         exact = tb.lookup({**BASE, "fuel": blend})
-        _approx(exact.energy_mj, 0.55)
+        _approx(exact.measured_energy_mj, 0.55)     # compare the RAW measurement
         assert exact.method == "exact"
         for m, p in [(0.601, 0.399), (0.61, 0.39), (0.65, 0.35)]:
             k = canonical_fuel_key({"METHANE": m, "PROPANE": p})
             r = tb.lookup({**BASE, "fuel": k})
             assert r.has_data, f"blend {k} fell through to the default"
-            assert abs(r.energy_mj - 0.55) < 0.1, \
-                f"blend {k} gave {r.energy_mj}, expected near the 0.55 neighbour"
+            assert abs(r.measured_energy_mj - 0.55) < 0.1, \
+                f"blend {k} gave {r.measured_energy_mj}, expected near the 0.55 neighbour"
 
         # a fuel the query doesn't contain must NOT contribute.
         # NB: compare PARSED COMPONENTS, never substrings -- "ETHANE" is a
@@ -221,9 +287,9 @@ def main():
                    for rc in r_pure.contributing), \
             "a pure-fuel lookup pulled in blend records"
 
-    print("OK -- ignition energy lookup, setpoint round-up, write-path, listeners, "
-          "atomic save, concurrent appends, stale-edit guard and blend "
-          "composition interpolation verified.")
+    print("OK -- ignition energy lookup, setpoint round-up, safety factor, shot log, "
+          "CSV export, write-path, listeners, atomic save, concurrent appends, "
+          "stale-edit guard and blend composition interpolation verified.")
 
 
 if __name__ == "__main__":

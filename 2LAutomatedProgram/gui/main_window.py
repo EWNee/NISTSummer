@@ -114,7 +114,7 @@ class MainWindow(QMainWindow):
 
         self.ignition_energy = IgnitionEnergyPanel(
             stack.ignition_table, gamma_table=self.sweep_builder._gamma,
-            sweep_builder=self.sweep_builder, log_fn=self._log)
+            sweep_builder=self.sweep_builder, engine=self.engine, log_fn=self._log)
 
         self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
 
