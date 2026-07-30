@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import relay_map
+from gui import theme
 
 # Column indices.
 _COL_LABEL = 0
@@ -115,7 +116,7 @@ class RelayMapPanel(QGroupBox):
             "(V3/V7/V8) are seeded onto relays 19–21; move them here once the "
             "real wiring is known.")
         blurb.setWordWrap(True)
-        blurb.setStyleSheet("color: gray;")
+        blurb.setStyleSheet(f"color: {theme.hint()};")
         root.addWidget(blurb)
 
         self.table = QTableWidget(0, len(_HEADERS))
@@ -209,9 +210,9 @@ class RelayMapPanel(QGroupBox):
                 changed += 1
             item = self.table.item(row, _COL_LABEL)
             if relay is not None and relay in clashing:
-                item.setForeground(QBrush(QColor("#c0392b")))   # collision
+                item.setForeground(QBrush(QColor(theme.error())))   # collision
             elif differs:
-                item.setForeground(QBrush(QColor("#b9770e")))   # overridden
+                item.setForeground(QBrush(QColor(theme.warning())))   # overridden
             else:
                 item.setForeground(QBrush())
 

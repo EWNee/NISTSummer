@@ -684,6 +684,33 @@ and the Terminal's typed commands all lock while *either* is running, from one
 shared `MainWindow._refresh_hw_lock_ui()` so the two triggers can't disagree
 about the lock state.
 
+## Dark-mode / theme contrast (`gui/theme.py`)
+
+Every status color in the GUI (hint/success/warning/error/accent) used to be a
+single hardcoded hex picked to read on a **white** background. On a dark Qt
+palette those same colors are dark-on-dark and unreadable. Separately,
+`manual_control_panel.py`'s valve buttons set a fixed `background-color` with
+**no paired text color at all**, so the text quietly inherited the palette's
+default — fine in light mode, invisible (light text on the same light
+background) in dark mode.
+
+`gui/theme.py` resolves each semantic color from the **current** `QPalette`
+(`hint()`, `success()`, `warning()`, `error()`, `accent()`), and every call site
+across the GUI goes through it instead of a literal hex. The valve buttons pair
+their intentionally fixed, theme-independent background with an explicit,
+matching text color instead of leaving it to inherit anything.
+
+Two things this does **not** touch, deliberately: the matplotlib canvases
+(`mie_surface_view.py`, `fill_test_chart.py`) render on their own white figure
+background regardless of the Qt palette — a different surface with no
+mismatch to fix — and there's no live theme-switching; colors resolve once at
+widget construction, matching how the rest of the app already works.
+
+`tests_manual/check_theme.py` verifies `theme.py` resolves distinct, brighter
+colors under a dark palette, and scans every `gui/*.py` file for the two
+patterns that caused the original bug (a bare hardcoded color, or a
+`background-color` with no paired `color:`) so neither can silently return.
+
 ## Verifying
 
 ```
@@ -693,6 +720,7 @@ python -m tests_manual.check_dpt                         # DPT calibration + cap
 python -m tests_manual.check_combustion                  # stoichiometry math
 python -m tests_manual.check_ignition                    # energy lookup + setpoint
 python -m tests_manual.check_fill_control                # fill controllers, plant, hardware-lock safety
+python -m tests_manual.check_theme                        # dark-mode contrast, no hardcoded colors
 python -m tests_manual.run_appendix_simulated <name> --simulate
 python -m tests_manual.run_master_phase_simulated        # full engine run, headless
 ```

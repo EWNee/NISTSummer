@@ -24,6 +24,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from gui import theme
+
 # relay number (1-32) -> component label, built from the registry at construction.
 _CMD_RE = re.compile(r"([edt])(\d{1,2})")
 
@@ -51,7 +53,7 @@ class TerminalPanel(QGroupBox):
 
         help_label = QLabel("Commands: e<N> energize, d<N> de-energize, t<N> toggle, "
                             "clr = all off (N = 1-32). Locked during automation.")
-        help_label.setStyleSheet("color: gray;")
+        help_label.setStyleSheet(f"color: {theme.hint()};")
         layout.addWidget(help_label)
 
         self.input = QLineEdit()

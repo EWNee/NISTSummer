@@ -34,7 +34,30 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui import theme
+
 _POLL_SEC = 1.0
+
+# Semantic states for the big value readout, resolved to an actual colour at
+# stylesheet-build time (see _state_color) rather than stored as a literal hex
+# -- "black" was hardcoded here for the normal-reading case, which is invisible
+# on a dark palette. NORMAL now means "inherit the palette's default text
+# colour" (no color: rule at all), which is correct in either theme by
+# construction rather than by picking the right hex ourselves.
+_STATE_IDLE = "idle"
+_STATE_NORMAL = "normal"
+_STATE_WARN = "warn"
+_STATE_ERROR = "error"
+
+
+def _state_color(state):
+    if state == _STATE_IDLE:
+        return theme.hint()
+    if state == _STATE_WARN:
+        return theme.warning()
+    if state == _STATE_ERROR:
+        return theme.error()
+    return None   # normal: inherit the palette's default text colour
 
 # (key, button text, tile title, decimals). The three hub gauges plus the DPT,
 # which is not a hub gauge -- see hardware/dpt.py.
@@ -97,29 +120,34 @@ class _SensorTile(QGroupBox):
         v = _VALUE_PT.get(tile_count, 20)
         s = _LABEL_PT.get(tile_count, 10)
         self._value_pt = v
-        self.value_label.setStyleSheet(
-            f"font-size: {v}px; font-weight: bold; color: {self._value_color};")
-        self.rate_label.setStyleSheet(f"font-size: {s}px; color: gray;")
-        self.status_label.setStyleSheet(f"font-size: {s}px; color: gray;")
+        self._apply_value_style()
+        self.rate_label.setStyleSheet(f"font-size: {s}px; color: {theme.hint()};")
+        self.status_label.setStyleSheet(f"font-size: {s}px; color: {theme.hint()};")
 
-    _value_color = "gray"
+    _value_state = _STATE_IDLE
 
-    def _set_value_color(self, color):
-        self._value_color = color
-        self.value_label.setStyleSheet(
-            f"font-size: {self._value_pt}px; font-weight: bold; color: {color};")
+    def _set_value_state(self, state):
+        self._value_state = state
+        self._apply_value_style()
+
+    def _apply_value_style(self):
+        rule = f"font-size: {self._value_pt}px; font-weight: bold;"
+        color = _state_color(self._value_state)
+        if color:
+            rule += f" color: {color};"
+        self.value_label.setStyleSheet(rule)
 
     # -- updates -------------------------------------------------------------
     def show_busy(self, message):
         self.value_label.setText("capturing…")
-        self._set_value_color("#b9770e")
+        self._set_value_state(_STATE_WARN)
         self.rate_label.setText("")
         self.status_label.setText(message)
 
     def show_value(self, value, *, unit="Torr", signed=False, note=""):
         if value is None:
             self.value_label.setText(f"-- {unit}")
-            self._set_value_color("#c0392b")
+            self._set_value_state(_STATE_ERROR)
             self.rate_label.setText("")
             self.status_label.setText(note or "No reading")
             self._last_value = None
@@ -137,14 +165,14 @@ class _SensorTile(QGroupBox):
 
         fmt = f"{{:+.{self._decimals}f}}" if signed else f"{{:.{self._decimals}f}}"
         self.value_label.setText(f"{fmt.format(value)} {unit}")
-        self._set_value_color("black")
+        self._set_value_state(_STATE_NORMAL)
         self.status_label.setText(note or "OK")
 
     def reset(self):
         self._last_value = None
         self._last_time = None
         self.value_label.setText("--")
-        self._set_value_color("gray")
+        self._set_value_state(_STATE_IDLE)
         self.rate_label.setText("")
         self.status_label.setText("Idle")
 
@@ -192,7 +220,7 @@ class SensorDeck(QGroupBox):
 
         self._empty_label = QLabel("No gauge selected — pick one above.")
         self._empty_label.setAlignment(Qt.AlignCenter)
-        self._empty_label.setStyleSheet("color: gray; font-style: italic;")
+        self._empty_label.setStyleSheet(f"color: {theme.hint()}; font-style: italic;")
         root.addWidget(self._empty_label)
 
         self._tiles = {}

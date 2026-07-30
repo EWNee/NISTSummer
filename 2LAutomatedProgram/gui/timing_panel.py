@@ -10,6 +10,8 @@ from __future__ import annotations
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QGridLayout, QGroupBox, QLabel
 
+from gui import theme
+
 
 def _fmt(seconds):
     seconds = max(0, int(seconds))
@@ -44,7 +46,7 @@ class TimingPanel(QGroupBox):
             self._labels[elapsed_key] = elapsed
             if remaining_key:
                 remaining = QLabel("(-00:00 to go)")
-                remaining.setStyleSheet("color: gray;")
+                remaining.setStyleSheet(f"color: {theme.hint()};")
                 grid.addWidget(remaining, i, 2)
                 self._labels[remaining_key] = remaining
 
@@ -63,10 +65,10 @@ class TimingPanel(QGroupBox):
             job = snap.get("job_name") or "?"
             step = snap.get("step_name") or "?"
             self.current_label.setText(f"Running: {job} — {step}")
-            self.current_label.setStyleSheet("font-weight: bold; color: #1a5276;")
+            self.current_label.setStyleSheet(f"font-weight: bold; color: {theme.accent()};")
         else:
             self.current_label.setText("Idle")
-            self.current_label.setStyleSheet("font-weight: bold; color: gray;")
+            self.current_label.setStyleSheet(f"font-weight: bold; color: {theme.hint()};")
 
         self._labels["session_elapsed"].setText(_fmt(snap["session_elapsed"]))
         self._labels["job_elapsed"].setText(_fmt(snap["job_elapsed"]))

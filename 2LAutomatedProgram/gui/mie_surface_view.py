@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (                           # noqa: E402
 )
 
 from core import mie_model
+from gui import theme
 
 # Background resolution per axis. Gouraud shading interpolates between mesh
 # points, so the field looks smooth well below the resolution you'd need for
@@ -165,7 +166,7 @@ class MieSurfaceView(QWidget):
 
         self.status = QLabel("")
         self.status.setWordWrap(True)
-        self.status.setStyleSheet("color: gray;")
+        self.status.setStyleSheet(f"color: {theme.hint()};")
         root.addWidget(self.status)
 
     # -- public --------------------------------------------------------------

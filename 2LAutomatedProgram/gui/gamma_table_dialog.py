@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.combustion import GammaTable, write_gamma_csv
+from gui import theme
 
 # (csv key, column header). gamma flagged as the one value the math uses.
 _COLUMNS = [
@@ -55,7 +56,7 @@ class GammaTableDialog(QDialog):
             "mole of fuel — the only column the sweep math uses. Names must be "
             "unique. Saved changes reload into the Sweep Builder immediately.")
         info.setWordWrap(True)
-        info.setStyleSheet("color: gray;")
+        info.setStyleSheet(f"color: {theme.hint()};")
         root.addWidget(info)
 
         self.table = QTableWidget(0, len(_COLUMNS))

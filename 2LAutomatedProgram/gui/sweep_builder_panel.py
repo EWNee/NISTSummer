@@ -47,6 +47,7 @@ from core.combustion import (
     n2_valve,
     o2_valve,
 )
+from gui import theme
 from procedures.jobs import RecipeParams, build_experiment_job
 
 _NONE = "(none)"
@@ -113,7 +114,7 @@ class SweepBuilderPanel(QGroupBox):
 
         reload_row = QHBoxLayout()
         note = QLabel("Fuels & gamma from config/fuels_gamma.csv.")
-        note.setStyleSheet("color: gray;")
+        note.setStyleSheet(f"color: {theme.hint()};")
         reload_row.addWidget(note, stretch=1)
         self.edit_gamma_btn = QPushButton("Edit Gamma Table...")
         self.edit_gamma_btn.setToolTip("Edit/add fuels directly; saves to "
@@ -131,7 +132,7 @@ class SweepBuilderPanel(QGroupBox):
         self._fuel_form = QFormLayout(fuel_box)
         self._fuel_rows = []
         self.fuel_sum_label = QLabel("fuel X sum: 0.00")
-        self.fuel_sum_label.setStyleSheet("color: gray;")
+        self.fuel_sum_label.setStyleSheet(f"color: {theme.hint()};")
         self._build_fuel_rows()
         root.addWidget(fuel_box)
 
@@ -149,7 +150,7 @@ class SweepBuilderPanel(QGroupBox):
         self.n2_field.valueChanged.connect(self._on_n2_changed)
         ox_form.addRow("N2 mole fraction:", self.n2_field)
         self.ox_sum_label = QLabel("O2 + N2 = 1.0000")
-        self.ox_sum_label.setStyleSheet("color: gray;")
+        self.ox_sum_label.setStyleSheet(f"color: {theme.hint()};")
         ox_form.addRow("", self.ox_sum_label)
         root.addWidget(ox_box)
         self._syncing_ox = False
@@ -182,7 +183,7 @@ class SweepBuilderPanel(QGroupBox):
             "table (config/ignition_energy.json), interpolated and rounded up, then "
             "converted to a capacitor + charge voltage. See the Target E / Source / "
             "Capacitor / Voltage columns in the preview.")
-        ign_note.setStyleSheet("color: gray;")
+        ign_note.setStyleSheet(f"color: {theme.hint()};")
         ign_note.setWordWrap(True)
         exp_form.addRow(ign_note)
         root.addWidget(exp_box)
@@ -245,11 +246,13 @@ class SweepBuilderPanel(QGroupBox):
         ok = abs(s - 1.0) <= 1e-6 and fuels
         self.fuel_sum_label.setText(
             f"fuel X sum: {s:.4f}" + ("" if ok else "  (must be 1.00)"))
-        self.fuel_sum_label.setStyleSheet("color: #27ae60;" if ok else "color: #c0392b;")
+        self.fuel_sum_label.setStyleSheet(
+            f"color: {theme.success()};" if ok else f"color: {theme.error()};")
         o2, n2 = self.o2_field.value(), self.n2_field.value()
         self.ox_sum_label.setText(f"O2 + N2 = {o2 + n2:.4f}")
         self.ox_sum_label.setStyleSheet(
-            "color: #27ae60;" if abs(o2 + n2 - 1.0) <= 1e-6 else "color: #c0392b;")
+            f"color: {theme.success()};" if abs(o2 + n2 - 1.0) <= 1e-6
+            else f"color: {theme.error()};")
 
     # -- helpers -------------------------------------------------------------
     @staticmethod
@@ -360,8 +363,8 @@ class SweepBuilderPanel(QGroupBox):
                     f"capacitor bank can deliver (see Voltage column).")
         self.status_label.setText(msg)
         self.status_label.setStyleSheet(
-            "color: #c0392b;" if nodata else
-            ("color: #b9770e;" if infeasible else "color: #1a5276;"))
+            f"color: {theme.error()};" if nodata else
+            (f"color: {theme.warning()};" if infeasible else f"color: {theme.accent()};"))
 
     def _nodata_count(self):
         """Grid points whose ignition energy is the table default rather than
@@ -371,7 +374,7 @@ class SweepBuilderPanel(QGroupBox):
 
     def _fail(self, message):
         self.status_label.setText(message)
-        self.status_label.setStyleSheet("color: #c0392b;")
+        self.status_label.setStyleSheet(f"color: {theme.error()};")
         self.table.clear(); self.table.setRowCount(0); self.table.setColumnCount(0)
 
     @staticmethod
@@ -492,7 +495,7 @@ class SweepBuilderPanel(QGroupBox):
                 self.status_label.setText(
                     f"Not queued — {nodata} point(s) have no ignition-energy data. "
                     f"Add records on the Ignition Energy tab.")
-                self.status_label.setStyleSheet("color: #c0392b;")
+                self.status_label.setStyleSheet(f"color: {theme.error()};")
                 return
             self._log(f"Queueing {nodata} point(s) with NO ignition-energy data "
                       f"(operator acknowledged; energies are table defaults).")
@@ -505,5 +508,5 @@ class SweepBuilderPanel(QGroupBox):
         self._log(f"Queued {n} sweep experiment(s) "
                   f"({n * self.trials_field.value()} trials total).")
         self.status_label.setText(f"Queued {n} experiment(s). See the Job Queue.")
-        self.status_label.setStyleSheet("color: #27ae60;")
+        self.status_label.setStyleSheet(f"color: {theme.success()};")
         self.queue_btn.setEnabled(False)

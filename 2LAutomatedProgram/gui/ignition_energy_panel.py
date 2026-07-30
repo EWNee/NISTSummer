@@ -33,6 +33,7 @@ panel writes a pre-multiplied number.
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -55,6 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.ignition import StaleTableError, canonical_fuel_key, parse_fuel_key
+from gui import theme
 from gui.mie_surface_view import MieSurfaceView
 from gui.record_measurement_dialog import RecordMeasurementDialog
 
@@ -167,15 +169,15 @@ class IgnitionEnergyPanel(QWidget):
     def _do_query(self):
         conditions = self._query_conditions()
         if not conditions["fuel"]:
-            self.q_result.setText("<span style='color:#c0392b;'>Pick a fuel.</span>")
+            self.q_result.setText(f"<span style='color:{theme.error()};'>Pick a fuel.</span>")
             return
         result = self._table.lookup(conditions)
         setpoint = self._table.recommend_setpoint(result.energy_mj)
 
         if not result.has_data:
             self.q_result.setText(
-                f"<b style='font-size:15px;color:#c0392b;'>{result.energy_mj:.4g} mJ "
-                f"— TABLE DEFAULT</b> <span style='color:#c0392b;'>nothing "
+                f"<b style='font-size:15px;color:{theme.error()};'>{result.energy_mj:.4g} mJ "
+                f"— TABLE DEFAULT</b> <span style='color:{theme.error()};'>nothing "
                 f"characterises this fuel; a placeholder, not a measurement.</span>")
             return
 
@@ -186,23 +188,23 @@ class IgnitionEnergyPanel(QWidget):
         if result.factor_transform != 1.0:
             factors += f" × {result.factor_transform:g} (transform)"
         head = (f"<b style='font-size:15px;'>{result.energy_mj:.4g} mJ</b> target "
-                f"&nbsp;<span style='color:gray;'>= {result.measured_energy_mj:.4g} mJ "
+                f"&nbsp;<span style='color:{theme.hint()};'>= {result.measured_energy_mj:.4g} mJ "
                 f"estimated {factors}</span>")
 
-        colour = {"reference": "#1a5276", "derived": "#b9770e",
-                  "blend": "#b9770e"}.get(result.path, "#c0392b")
+        colour = {"reference": theme.accent(), "derived": theme.warning(),
+                  "blend": theme.warning()}.get(result.path, theme.error())
         lines = [head, f"<span style='color:{colour};'>{result.provenance}</span>"]
         if result.extrapolated:
-            lines.append("<span style='color:#c0392b;'>Outside the measured range on at "
+            lines.append(f"<span style='color:{theme.error()};'>Outside the measured range on at "
                          "least one axis — the estimate is an extrapolation.</span>")
         if setpoint is not None:
             lines.append(f"Setpoint: <b>{setpoint.capacitor.capacitance_uf} µF "
                          f"@ {setpoint.voltage_kv:.2f} kV</b> "
                          f"(delivers {setpoint.delivered_energy_mj:.4g} mJ)"
-                         + (f" &nbsp;<span style='color:#c0392b;'>{setpoint.note}</span>"
+                         + (f" &nbsp;<span style='color:{theme.error()};'>{setpoint.note}</span>"
                             if not setpoint.feasible else ""))
         if result.contributing:
-            lines.append(f"<span style='color:gray;'>from {len(result.contributing)} "
+            lines.append(f"<span style='color:{theme.hint()};'>from {len(result.contributing)} "
                          f"record(s)</span>")
         self.q_result.setText("<br>".join(lines))
 
@@ -267,7 +269,7 @@ class IgnitionEnergyPanel(QWidget):
 
         self.coverage_label = QLabel()
         self.coverage_label.setWordWrap(True)
-        self.coverage_label.setStyleSheet("color: gray;")
+        self.coverage_label.setStyleSheet(f"color: {theme.hint()};")
         outer.addWidget(self.coverage_label)
         return box
 
@@ -305,7 +307,7 @@ class IgnitionEnergyPanel(QWidget):
         self.source_combo.currentIndexChanged.connect(self._refresh_records)
         filt.addWidget(self.source_combo)
         self.count_label = QLabel("")
-        self.count_label.setStyleSheet("color: gray;")
+        self.count_label.setStyleSheet(f"color: {theme.hint()};")
         filt.addWidget(self.count_label)
         filt.addStretch(1)
 
@@ -339,7 +341,7 @@ class IgnitionEnergyPanel(QWidget):
         raw = QHBoxLayout()
         note = QLabel("Stored as JSON (nests the shot logs). Export flattens it for "
                       "analysis elsewhere.")
-        note.setStyleSheet("color: gray;")
+        note.setStyleSheet(f"color: {theme.hint()};")
         note.setWordWrap(True)
         raw.addWidget(note, stretch=1)
         for label, slot, tip in [
@@ -393,7 +395,7 @@ class IgnitionEnergyPanel(QWidget):
             for col, (key, _h) in enumerate(_REC_COLUMNS):
                 item = QTableWidgetItem(values[key])
                 if key == "source" and rec.source == "empirical":
-                    item.setForeground(Qt.darkGreen)
+                    item.setForeground(QColor(theme.success()))
                 self.records_table.setItem(row, col, item)
         self.records_table.setSortingEnabled(True)
         self.records_table.resizeColumnsToContents()
@@ -620,7 +622,7 @@ class IgnitionEnergyPanel(QWidget):
             self.coverage_label.setText(
                 f"No records yet — every condition returns the table default.  "
                 f"References — {ref_desc}.")
-            self.coverage_label.setStyleSheet("color: #c0392b;")
+            self.coverage_label.setStyleSheet(f"color: {theme.error()};")
             return
         total = sum(n for n, _e in cov.values())
         emp = sum(e for _n, e in cov.values())
@@ -631,7 +633,8 @@ class IgnitionEnergyPanel(QWidget):
             text += "  ⚠ " + "; ".join(warnings)
         self.coverage_label.setText(text)
         self.coverage_label.setStyleSheet(
-            "color: #c0392b;" if warnings else ("color: gray;" if emp else "color: #b9770e;"))
+            f"color: {theme.error()};" if warnings else
+            (f"color: {theme.hint()};" if emp else f"color: {theme.warning()};"))
 
     @Slot()
     def _on_table_changed(self):

@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.ignition import Shot
+from gui import theme
 
 
 class RecordMeasurementDialog(QDialog):
@@ -99,7 +100,7 @@ class RecordMeasurementDialog(QDialog):
                       "entry; the automated MIE test fills this in. Kept so the MIE "
                       "can be re-derived if the rule changes.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: gray;")
+        hint.setStyleSheet(f"color: {theme.hint()};")
         shot_layout.addWidget(hint)
 
         self.shots = QTableWidget(0, 3)

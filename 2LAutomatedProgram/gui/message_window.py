@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from gui import theme
+
 
 class MessageWindow(QGroupBox):
     _prompt_signal = Signal(str, object)   # (message, ack_event)
@@ -84,12 +86,12 @@ class MessageWindow(QGroupBox):
             self._active_ack = None
             self.ack_btn.setVisible(False)
             self.message_label.setText("No messages.")
-            self.message_label.setStyleSheet("font-size: 14px; color: gray;")
+            self.message_label.setStyleSheet(f"font-size: 14px; color: {theme.hint()};")
             return
         message, ack_event = self._prompt_queue.popleft()
         self._active_ack = ack_event
         self.message_label.setText(f"ACTION REQUIRED:\n{message}")
-        self.message_label.setStyleSheet("font-size: 14px; color: #b9770e; font-weight: bold;")
+        self.message_label.setStyleSheet(f"font-size: 14px; color: {theme.warning()}; font-weight: bold;")
         self.ack_btn.setVisible(True)
         self.resume_btn.setVisible(False)
         self.abort_btn.setVisible(False)
@@ -104,7 +106,7 @@ class MessageWindow(QGroupBox):
     @Slot(str)
     def _show_error(self, message):
         self.message_label.setText(f"ERROR:\n{message}")
-        self.message_label.setStyleSheet("font-size: 14px; color: #c0392b; font-weight: bold;")
+        self.message_label.setStyleSheet(f"font-size: 14px; color: {theme.error()}; font-weight: bold;")
         self.ack_btn.setVisible(False)
         self.resume_btn.setVisible(True)
         self.abort_btn.setVisible(True)
@@ -122,4 +124,4 @@ class MessageWindow(QGroupBox):
         self.resume_btn.setVisible(False)
         self.abort_btn.setVisible(False)
         self.message_label.setText("Sub-process aborted.")
-        self.message_label.setStyleSheet("font-size: 14px; color: #c0392b;")
+        self.message_label.setStyleSheet(f"font-size: 14px; color: {theme.error()};")

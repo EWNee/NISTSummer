@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui import theme
 from gui.kv_parse import parse_kv
 from procedures.appendix_map import APPENDIX_MAP
 from procedures.jobs import Job, RecipeParams, appendix_step
@@ -132,7 +133,7 @@ class ProceduresPanel(QWidget):
         layout.addLayout(row)
 
         self.valve_label = QLabel()
-        self.valve_label.setStyleSheet("color: gray;")
+        self.valve_label.setStyleSheet(f"color: {theme.hint()};")
         self.valve_label.setWordWrap(True)
         layout.addWidget(self.valve_label)
 
@@ -190,7 +191,7 @@ class ProceduresPanel(QWidget):
         note = QLabel("Mid-experiment phases. A normal run gets these from the "
                       "Equivalence Sweep — queue them here only to exercise a "
                       "stage on its own.")
-        note.setStyleSheet("color: gray;")
+        note.setStyleSheet(f"color: {theme.hint()};")
         note.setWordWrap(True)
         layout.addWidget(note)
 

@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from gui import theme
+
 _AUTOSAVE_DELAY_MS = 2000
 
 
@@ -38,7 +40,7 @@ class LabNotesPanel(QGroupBox):
         header = QHBoxLayout()
         hint = QLabel("Freeform notes -- recipes, minimum-ignition findings, anything "
                       f"worth recording. Autosaves to {notes_path.name}.")
-        hint.setStyleSheet("color: gray;")
+        hint.setStyleSheet(f"color: {theme.hint()};")
         hint.setWordWrap(True)
         header.addWidget(hint, stretch=1)
 
@@ -58,7 +60,7 @@ class LabNotesPanel(QGroupBox):
         root.addWidget(self.editor)
 
         self.status_label = QLabel("")
-        self.status_label.setStyleSheet("color: gray;")
+        self.status_label.setStyleSheet(f"color: {theme.hint()};")
         root.addWidget(self.status_label)
 
         self._autosave_timer = QTimer(self)
@@ -93,7 +95,7 @@ class LabNotesPanel(QGroupBox):
     def _on_text_changed(self):
         self._dirty = True
         self.status_label.setText("Unsaved changes...")
-        self.status_label.setStyleSheet("color: #b9770e;")
+        self.status_label.setStyleSheet(f"color: {theme.warning()};")
         self._autosave_timer.start(_AUTOSAVE_DELAY_MS)
 
     def save(self):
@@ -104,13 +106,13 @@ class LabNotesPanel(QGroupBox):
             self._path.write_text(self.editor.toPlainText(), encoding="utf-8")
         except OSError as e:
             self.status_label.setText(f"Save FAILED: {e}")
-            self.status_label.setStyleSheet("color: #c0392b;")
+            self.status_label.setStyleSheet(f"color: {theme.error()};")
             self._log(f"Lab notes save failed: {e}")
             return
         self._dirty = False
         now = datetime.datetime.now().strftime("%H:%M:%S")
         self.status_label.setText(f"Saved at {now}")
-        self.status_label.setStyleSheet("color: #27ae60;")
+        self.status_label.setStyleSheet(f"color: {theme.success()};")
 
     def flush(self):
         """Cancel any pending debounced autosave and save immediately."""

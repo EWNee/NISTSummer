@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from gui import theme
 from gui.timing_labels import humanize_key, section_title
 
 
@@ -57,7 +58,7 @@ class TimingOverridesPanel(QGroupBox):
             "Fields below are pre-filled from config/timings.yaml. Changing one "
             "overrides it for the jobs you queue next; the file is untouched. "
             "For a PERMANENT change use the button below.")
-        hint.setStyleSheet("color: gray;")
+        hint.setStyleSheet(f"color: {theme.hint()};")
         hint.setWordWrap(True)
         outer.addWidget(hint)
 
@@ -71,7 +72,7 @@ class TimingOverridesPanel(QGroupBox):
         # -- permanent-default controls (inside the collapsible body) --
         perm_row = QHBoxLayout()
         perm_hint = QLabel("Change the saved defaults for every future run:")
-        perm_hint.setStyleSheet("color: gray;")
+        perm_hint.setStyleSheet(f"color: {theme.hint()};")
         perm_hint.setWordWrap(True)
         perm_row.addWidget(perm_hint, stretch=1)
         self.edit_defaults_btn = QPushButton("Edit Default Timings...")

@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.timings_file import update_timings_file
+from gui import theme
 from gui.timing_labels import humanize_key, section_title
 
 
@@ -53,7 +54,7 @@ class TimingConfigDialog(QDialog):
             "recipe. (Per-recipe overrides in Recipe Builder still apply on top of "
             "whatever you save here.)")
         warning.setWordWrap(True)
-        warning.setStyleSheet("color: #b9770e; font-weight: bold;")
+        warning.setStyleSheet(f"color: {theme.warning()}; font-weight: bold;")
         root.addWidget(warning)
 
         scroll = QScrollArea()

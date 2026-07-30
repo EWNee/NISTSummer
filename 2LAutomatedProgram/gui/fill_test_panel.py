@@ -47,6 +47,7 @@ from PySide6.QtWidgets import (
 from core.fill_control import CONTROLLERS, build_controller
 from core.fill_plant_sim import SimulatedFillPlant
 from core.fill_test_runner import FillTestConfig, FillTestRunner
+from gui import theme
 
 _STOP_REASON_TEXT = {
     "settled": "Settled within tolerance.",
@@ -79,7 +80,7 @@ class FillTestPanel(QWidget):
             "does not evacuate the manifold afterward -- use the Procedures tab "
             "when you're done testing.")
         note.setWordWrap(True)
-        note.setStyleSheet("color: gray;")
+        note.setStyleSheet(f"color: {theme.hint()};")
         root.addWidget(note)
 
         root.addWidget(self._build_target_box())
@@ -148,7 +149,7 @@ class FillTestPanel(QWidget):
 
         self.controller_desc = QLabel()
         self.controller_desc.setWordWrap(True)
-        self.controller_desc.setStyleSheet("color: gray;")
+        self.controller_desc.setStyleSheet(f"color: {theme.hint()};")
         outer.addWidget(self.controller_desc)
 
         self._controller_form_host = QWidget()
@@ -223,7 +224,7 @@ class FillTestPanel(QWidget):
             "first real test. Real hardware ALWAYS reads the real SPT; this "
             "box has no effect and does not appear outside --simulate.")
         note.setWordWrap(True)
-        note.setStyleSheet("color: gray;")
+        note.setStyleSheet(f"color: {theme.hint()};")
         outer.addWidget(note)
 
         self.plant_check = QCheckBox("Use simulated plant")
@@ -276,7 +277,7 @@ class FillTestPanel(QWidget):
         outer.addWidget(self.status_label)
 
         self.live_label = QLabel("")
-        self.live_label.setStyleSheet("color: gray;")
+        self.live_label.setStyleSheet(f"color: {theme.hint()};")
         outer.addWidget(self.live_label)
         return box
 
@@ -401,8 +402,9 @@ class FillTestPanel(QWidget):
         headline = _STOP_REASON_TEXT.get(result.stopped_reason, result.stopped_reason)
         self.status_label.setText(headline)
         self.status_label.setStyleSheet(
-            "color: #1a7a32;" if result.ok else
-            ("color: #c0392b;" if result.stopped_reason == "error" else "color: #b9770e;"))
+            f"color: {theme.success()};" if result.ok else
+            (f"color: {theme.error()};" if result.stopped_reason == "error"
+             else f"color: {theme.warning()};"))
 
         if result.stopped_reason == "error":
             self.summary_label.setText(f"Error: {result.error_message}")

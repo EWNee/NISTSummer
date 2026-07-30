@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.ignition import Capacitor, StaleTableError, energy_mj
+from gui import theme
 
 _COLUMNS = [("id", "ID"), ("capacitance_uf", "Capacitance (µF)"), ("note", "Note")]
 
@@ -45,7 +46,7 @@ class CapacitorBankDialog(QDialog):
             "voltage (≤ 15 kV). <b>If these aren't your real bank, every recommended "
             "voltage is wrong.</b>")
         warn.setWordWrap(True)
-        warn.setStyleSheet("color: #b9770e;")
+        warn.setStyleSheet(f"color: {theme.warning()};")
         root.addWidget(warn)
 
         self.grid = QTableWidget(0, len(_COLUMNS))
@@ -69,7 +70,7 @@ class CapacitorBankDialog(QDialog):
 
         self.range_label = QLabel()
         self.range_label.setWordWrap(True)
-        self.range_label.setStyleSheet("color: gray;")
+        self.range_label.setStyleSheet(f"color: {theme.hint()};")
         root.addWidget(self.range_label)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
