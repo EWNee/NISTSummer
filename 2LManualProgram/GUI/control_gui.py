@@ -277,7 +277,8 @@ class SensorPanel(QGroupBox):
     error_ready = Signal(str)
 
     def __init__(
-        self, name, config_fields, create_fn, read_fn, unit_label, log_fn, parent=None, decimals=3
+        self, name, config_fields, create_fn, read_fn, unit_label, log_fn, parent=None, decimals=3,
+        rate_interval_sec=1, rate_interval_label="s",
     ):
         super().__init__(name, parent)
         self.gauge_name = name
@@ -286,6 +287,8 @@ class SensorPanel(QGroupBox):
         self.unit_label = unit_label
         self.log_fn = log_fn
         self.decimals = decimals
+        self.rate_interval_sec = rate_interval_sec
+        self.rate_interval_label = rate_interval_label
         self.stop_event = None
         self.poll_thread = None
         self._last_value = None
@@ -318,7 +321,7 @@ class SensorPanel(QGroupBox):
         self.reading_label.setAlignment(Qt.AlignCenter)
         readings_row.addWidget(self.reading_label)
 
-        self.rate_label = QLabel(f"-- {unit_label}/s")
+        self.rate_label = QLabel(f"-- {unit_label}/{rate_interval_label}")
         self.rate_label.setStyleSheet("font-size: 14px; color: gray;")
         self.rate_label.setAlignment(Qt.AlignCenter)
         readings_row.addWidget(self.rate_label)
@@ -341,7 +344,7 @@ class SensorPanel(QGroupBox):
         self.reading_label.setStyleSheet("font-size: 20px; font-weight: bold; color: gray;")
         self.reading_label.setText(f"-- {self.unit_label}")
         self.rate_label.setStyleSheet("font-size: 14px; color: gray;")
-        self.rate_label.setText(f"-- {self.unit_label}/s")
+        self.rate_label.setText(f"-- {self.unit_label}/{self.rate_interval_label}")
         self.status_label.setText("Not connected")
         self.status_label.setStyleSheet("color: gray;")
 
@@ -410,8 +413,8 @@ class SensorPanel(QGroupBox):
         if self._last_value is not None:
             dt = now - self._last_time
             if dt > 0:
-                rate = (value - self._last_value) / dt
-                self.rate_label.setText(f"{rate:+.{self.decimals}f} {self.unit_label}/s")
+                rate = (value - self._last_value) / dt * self.rate_interval_sec
+                self.rate_label.setText(f"{rate:+.{self.decimals}f} {self.unit_label}/{self.rate_interval_label}")
                 self.rate_label.setStyleSheet("font-size: 14px; color: black;")
         self._last_value = value
         self._last_time = now
@@ -431,7 +434,7 @@ class SensorPanel(QGroupBox):
         self._last_time = None
         self.reading_label.setText(f"-- {self.unit_label}")
         self.reading_label.setStyleSheet("font-size: 20px; font-weight: bold; color: #c0392b;")
-        self.rate_label.setText(f"-- {self.unit_label}/s")
+        self.rate_label.setText(f"-- {self.unit_label}/{self.rate_interval_label}")
         self.rate_label.setStyleSheet("font-size: 14px; color: #c0392b;")
         self.status_label.setText(message)
         self.status_label.setStyleSheet("color: #c0392b;")
@@ -479,7 +482,8 @@ class OmegaSensorPanel(SensorPanel):
 
     def __init__(self, log_fn, parent=None):
         super().__init__(
-            "OMEGA", [("Camera Index", 1)], create_omega, read_omega, "Torr", log_fn, parent
+            "OMEGA", [("Camera Index", 1)], create_omega, read_omega, "Torr", log_fn, parent,
+            rate_interval_sec=3600, rate_interval_label="hr",
         )
         self._calibrating = False
         self.calibration_done.connect(self._on_calibration_done)

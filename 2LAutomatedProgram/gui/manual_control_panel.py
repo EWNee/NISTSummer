@@ -27,12 +27,20 @@ from PySide6.QtWidgets import (
 )
 
 from gui import schematic_layout
+from gui import theme
 from hardware.components import ManualAC
 
-_ON_STYLE = "background-color: #2ecc71;"
-_OFF_STYLE = "background-color: #d9d9d9;"
-_BUSY_STYLE = "background-color: #f1c40f;"
-_MANUAL_STYLE = "background-color: #aed6f1;"   # manual valves: operator-controlled
+# Each of these pairs a FIXED background with an EXPLICIT matching text color --
+# these are semantic state colors (on/off/busy/manual) meant to look the same
+# regardless of OS theme, unlike the palette-aware theme.*() colors elsewhere.
+# The bug this fixes: the backgrounds used to be set alone, so the text
+# inherited the palette's default button-text color -- fine in light mode,
+# invisible (light text on these same light backgrounds) in dark mode.
+_TEXT = "color: #111111;"
+_ON_STYLE = f"background-color: #2ecc71; {_TEXT}"
+_OFF_STYLE = f"background-color: #d9d9d9; {_TEXT}"
+_BUSY_STYLE = f"background-color: #f1c40f; {_TEXT}"
+_MANUAL_STYLE = f"background-color: #aed6f1; {_TEXT}"   # manual valves: operator-controlled
 
 
 class ManualControlPanel(QGroupBox):
@@ -52,7 +60,7 @@ class ManualControlPanel(QGroupBox):
 
         note = QLabel("Placeholder layout (grouped by subsystem). A plumbing "
                       "schematic overlay will replace this.")
-        note.setStyleSheet("color: gray; font-style: italic;")
+        note.setStyleSheet(f"color: {theme.hint()}; font-style: italic;")
         note.setWordWrap(True)
         root.addWidget(note)
 
