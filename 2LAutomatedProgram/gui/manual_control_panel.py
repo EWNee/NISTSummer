@@ -141,11 +141,11 @@ class ManualControlPanel(QGroupBox):
                 btn.setStyleSheet(_ON_STYLE if c.is_elevated else _OFF_STYLE)
 
     # -- lock / unlock -------------------------------------------------------
-    def lock(self):
+    def lock(self, reason="automation running"):
         self._locked = True
         for btn in self._buttons.values():
             btn.setEnabled(False)
-        self.setTitle("Manual Control Panel  (LOCKED - automation running)")
+        self.setTitle(f"Manual Control Panel  (LOCKED - {reason})")
 
     def unlock(self):
         self._locked = False

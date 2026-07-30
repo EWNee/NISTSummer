@@ -5,36 +5,1030 @@
     "voltage_max_kv": 15.0,
     "voltage_resolution_kv": 0.01,
     "energy_round_up_mj": 0.01,
-    "phi_scale": 1.0,
-    "pressure_scale_torr": 100.0,
-    "composition_scale": 0.25,
-    "x_o2_match_tol": 0.02,
-    "x_h2o_match_tol": 0.02,
     "default_energy_mj": 1.0,
-    "safety_factor": 2.0,
-    "safety_factor_notes": "Multiplier from the MEASURED ignition energy to the energy actually applied: the lab's rule is 'whatever ignited the mixture, times two'. APPLIED AT LOOKUP, never stored -- every 'energy_mj' below is a raw measurement, so changing this factor never requires re-testing. default_energy_mj is already a target and is NOT multiplied.",
-    "PLACEHOLDER_WARNING": "The capacitor inventory and the 'original' records below are PLACEHOLDERS. Set capacitors to your real bank values, and replace/extend records with measured minimum-ignition-energy (MIE) data. The interpolation math is correct regardless of the specific numbers.",
-    "notes": "Ignition-energy lookup keyed by (fuel, phi, total_pressure, x_o2_ox, x_h2o_ox). Sweeps read a target energy from here (interpolated, rounded up); the future minimum-ignition test writes measured points back via core.ignition.IgnitionEnergyTable.record_measurement(). 'source' is 'original' (seeded) or 'empirical' (measured); empirical rows carry a timestamp.",
-    "blend_notes": "Fuel BLENDS interpolate over composition as a third continuous axis (alongside phi and pressure), so pure-component records inform a blend and neighbouring blend ratios are neighbours. A record is eligible for a query if its components are a SUBSET of the query's. composition_scale is the composition distance treated as comparable to one phi unit; pure-vs-pure distance is sqrt(2)."
+    "safety_factor_reference": 2.0,
+    "safety_factor_transform": 20.0,
+    "safety_factor_notes": "TWO factors, and they STACK for a derived fuel. safety_factor_reference (allowed 1.2-5) covers uncertainty in the measured reference space itself and applies to every lookup. safety_factor_transform (allowed 10-100) additionally covers warping that space onto a fuel that was not densely tested, and applies to derived fuels and to blends. A reference fuel therefore gets x2; a derived fuel gets x2 * x20 = x40 at these settings. Both are applied AT LOOKUP -- every energy_mj stored below is a raw measurement, so changing a factor never means re-testing. default_energy_mj is already a target and is not multiplied.",
+    "standard_conditions": {
+      "phi": 1.0,
+      "total_pressure_torr": 760.0,
+      "x_o2_ox": 0.21,
+      "x_h2o_ox": 0.0
+    },
+    "model_notes": "Two REFERENCE fuels (one hydrocarbon, one fluorinated) are swept as a full factorial grid over phi/P/XO2/XH2O, giving a dense 4-D MIE space. Every other fuel is characterised by ANCHORS -- either 1 (standard conditions) or 16 (the corners of the box) -- and its space is the reference space multiplied by a ratio field fitted to those anchors. 1 anchor gives a constant ratio (pure rescale); 16 gives a ratio that varies across the box. See core/mie_model.py.",
+    "reference_selection": "A derived fuel scales off the fluorinated reference if its numF > 0 in config/fuels_gamma.csv, otherwise the hydrocarbon reference. Override per fuel with an entry in \"reference_overrides\".",
+    "PLACEHOLDER_WARNING": "The capacitor inventory, the grid axes, and every record below are PLACEHOLDERS. Set capacitors to your real bank, set grid_axes to the levels you actually intend to sweep, and replace the records with measured data. The model math is correct regardless of the specific numbers.",
+    "SAMPLE_DATA_WARNING": "The records below are SAMPLE DATA for exercising the GUI, not measurements. Anchor values at standard conditions are order-of-magnitude realistic and the shape across phi/P/XO2/XH2O follows standard MIE scaling (P^-1.7, XO2^-3, U-shaped in phi with the minimum slightly rich). Every row is source='original' (seeded). Delete them before recording real data, or they will be interpolated alongside it."
+  },
+  "references": {
+    "hydrocarbon": "METHANE",
+    "fluorinated": "R32"
+  },
+  "reference_overrides": {},
+  "grid_axes": {
+    "phi": [
+      0.7,
+      1.0,
+      1.3
+    ],
+    "total_pressure_torr": [
+      380.0,
+      570.0,
+      760.0
+    ],
+    "x_o2_ox": [
+      0.21,
+      0.5
+    ],
+    "x_h2o_ox": [
+      0.0,
+      0.05
+    ]
   },
   "capacitors": [
-    {"id": "C_1nF",   "capacitance_uf": 0.001, "note": "PLACEHOLDER - set to real bank value"},
-    {"id": "C_10nF",  "capacitance_uf": 0.01,  "note": "PLACEHOLDER"},
-    {"id": "C_100nF", "capacitance_uf": 0.1,   "note": "PLACEHOLDER"},
-    {"id": "C_1uF",   "capacitance_uf": 1.0,   "note": "PLACEHOLDER"}
+    {
+      "id": "C_1nF",
+      "capacitance_uf": 0.001,
+      "note": "PLACEHOLDER - set to real bank value"
+    },
+    {
+      "id": "C_10nF",
+      "capacitance_uf": 0.01,
+      "note": "PLACEHOLDER"
+    },
+    {
+      "id": "C_100nF",
+      "capacitance_uf": 0.1,
+      "note": "PLACEHOLDER"
+    },
+    {
+      "id": "C_1uF",
+      "capacitance_uf": 1.0,
+      "note": "PLACEHOLDER"
+    }
   ],
   "records": [
-    {"conditions": {"fuel": "METHANE", "phi": 1.0, "total_pressure_torr": 760.0, "x_o2_ox": 0.21, "x_h2o_ox": 0.0},
-     "energy_mj": 0.30, "source": "original", "timestamp": null,
-     "note": "PLACEHOLDER anchor (methane-air stoich, ~1 atm). Replace with measured MIE."},
-    {"conditions": {"fuel": "METHANE", "phi": 1.0, "total_pressure_torr": 380.0, "x_o2_ox": 0.21, "x_h2o_ox": 0.0},
-     "energy_mj": 0.65, "source": "original", "timestamp": null,
-     "note": "PLACEHOLDER anchor (methane-air stoich, ~0.5 atm). Replace with measured MIE."},
-    {"conditions": {"fuel": "METHANE", "phi": 0.8, "total_pressure_torr": 760.0, "x_o2_ox": 0.21, "x_h2o_ox": 0.0},
-     "energy_mj": 0.55, "source": "original", "timestamp": null,
-     "note": "PLACEHOLDER anchor (methane-air lean). Replace with measured MIE."},
-    {"conditions": {"fuel": "METHANE", "phi": 1.2, "total_pressure_torr": 760.0, "x_o2_ox": 0.21, "x_h2o_ox": 0.0},
-     "energy_mj": 0.40, "source": "original", "timestamp": null,
-     "note": "PLACEHOLDER anchor (methane-air rich). Replace with measured MIE."}
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 2.29189,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 2.63568,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.1698,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.19527,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 1.15037,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 1.32293,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.08523,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.09801,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.70541,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.81122,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.05226,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 0.7,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.0601,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.9747,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 1.12091,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.07221,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.08305,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.48923,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.56262,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.03625,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.04168,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.3,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.345,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.02223,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.02556,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 1.15648,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 1.32995,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.08568,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.09853,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.58047,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.66754,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.04301,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.04946,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.35595,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.40934,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.02637,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "METHANE",
+        "phi": 1.3,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 0.03033,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (methane-air stoichiometric, ~0.3 mJ is the textbook value); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 229.18914,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 263.56751,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 16.98016,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 19.52719,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 115.03736,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 132.29296,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 8.52289,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 9.80132,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 70.54123,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 81.12242,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 5.22626,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 0.7,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 6.0102,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 97.47029,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 112.09083,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 7.22138,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 8.30459,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 48.92345,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 56.26197,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 3.62464,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 4.16834,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 30.0,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 34.5,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 2.22264,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 2.55604,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 115.64759,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 132.99473,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 8.5681,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 380.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 9.85331,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 58.04723,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 66.75431,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 4.3006,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 570.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 4.94569,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 35.59472,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 40.93393,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 2.63714,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "R32",
+        "phi": 1.3,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.5,
+        "x_h2o_ox": 0.05
+      },
+      "energy_mj": 3.03271,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE reference grid (R32 is an A2L refrigerant; tens of mJ, ~100x methane); synthetic, replace with measurements."
+    },
+    {
+      "conditions": {
+        "fuel": "PROPANE",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 0.26,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE 1-anchor characterisation (propane sits just below methane); synthetic."
+    },
+    {
+      "conditions": {
+        "fuel": "R152A",
+        "phi": 1.0,
+        "total_pressure_torr": 760.0,
+        "x_o2_ox": 0.21,
+        "x_h2o_ox": 0.0
+      },
+      "energy_mj": 5.0,
+      "source": "original",
+      "timestamp": null,
+      "note": "SAMPLE 1-anchor characterisation (R152a (A2) ignites more readily than R32); synthetic."
+    }
   ]
 }

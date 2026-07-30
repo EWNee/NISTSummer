@@ -52,9 +52,10 @@ class RecordMeasurementDialog(QDialog):
         root = QVBoxLayout(self)
 
         intro = QLabel(
-            "Enter the energy that <b>actually ignited</b> the mixture. The ×"
-            f"{table.safety_factor:g} safety factor is applied when the value is "
-            "looked up — don't pre-multiply it here.")
+            "Enter the energy that <b>actually ignited</b> the mixture. Safety "
+            f"factors (×{table.factor_reference:g} reference, and ×"
+            f"{table.factor_transform:g} more for a derived fuel or blend) are "
+            "applied when the value is looked up — don't pre-multiply here.")
         intro.setWordWrap(True)
         root.addWidget(intro)
 
@@ -65,6 +66,7 @@ class RecordMeasurementDialog(QDialog):
         self.fuel.setEditable(True)     # blends use canonical keys
         if fuel_names:
             self.fuel.addItems(sorted(fuel_names))
+        self.fuel.currentTextChanged.connect(self._update_target)
         cond_form.addRow("Fuel:", self.fuel)
         self.phi = self._spin(0.01, 20.0, 1.0, 3)
         cond_form.addRow("Equivalence ratio φ:", self.phi)
@@ -149,9 +151,18 @@ class RecordMeasurementDialog(QDialog):
                 widget.setValue(float(p[key]))
 
     def _update_target(self):
-        f = self._table.safety_factor
+        # Depends on the fuel: a reference fuel doesn't carry the transform factor.
+        fuel = self.fuel.currentText().strip()
+        f_ref, f_tr = self._table.factors_for(fuel) if fuel else (
+            self._table.factor_reference, self._table.factor_transform)
+        total = f_ref * f_tr
+        detail = f"× {f_ref:g}" + (f" × {f_tr:g}" if f_tr != 1.0 else "")
+        role = ""
+        if fuel:
+            role = " (reference fuel)" if self._table.is_reference(fuel) else " (derived)"
         self.target_label.setText(
-            f"{self.energy.value() * f:.4g} mJ   ({self.energy.value():.4g} × {f:g})")
+            f"{self.energy.value() * total:.4g} mJ   "
+            f"({self.energy.value():.4g} {detail}){role}")
 
     def _add_shot(self):
         r = self.shots.rowCount()

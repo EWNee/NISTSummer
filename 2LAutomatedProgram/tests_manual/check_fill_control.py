@@ -1,0 +1,172 @@
+"""Check the Fill Testing machinery: controllers, the simulated plant, the
+runner's hardware sequence/safety, and mutual exclusion with ProcedureEngine.
+
+No Qt, no real hardware. Runs against SimulatedRelayBackend + a synthetic plant,
+with skip_waits=True so a 300s timeout completes in milliseconds.
+
+Run:  python -m tests_manual.check_fill_control
+(from the 2LAutomatedProgram directory)
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+from pathlib import Path
+
+import yaml
+
+_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_ROOT))
+
+from core.fill_control import CONTROLLERS, build_controller          # noqa: E402
+from core.fill_plant_sim import SimulatedFillPlant                    # noqa: E402
+from core.fill_test_runner import FillTestConfig, FillTestRunner      # noqa: E402
+from hardware.registry import Hardware                                # noqa: E402
+from hardware.relay_link import SimulatedRelayBackend                  # noqa: E402
+from hardware.sensors import SensorHub                                 # noqa: E402
+from procedures.engine import ProcedureEngine                          # noqa: E402
+from procedures.jobs import Job, appendix_step                         # noqa: E402
+
+
+def _fresh_hw():
+    return Hardware(SimulatedRelayBackend())
+
+
+def _plant(**overrides):
+    defaults = dict(fill_gain_torr_per_sec=8.0, lag_tau_sec=1.5, noise_std_torr=0.0, seed=1)
+    defaults.update(overrides)
+    return SimulatedFillPlant(**defaults)
+
+
+def main():
+    hw = _fresh_hw()
+    cfg = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0, period_sec=1.0,
+                        tolerance_torr=0.5, settle_periods=3, manifold_fill_wait_sec=0.0,
+                        timeout_sec=180.0)
+
+    # -- every controller runs, and always leaves every valve closed ---------
+    for name in CONTROLLERS:
+        runner = FillTestRunner(hw, cfg, build_controller(name), plant=_plant(),
+                                skip_waits=True)
+        result = runner.run()
+        assert result.final_pressure_torr is not None, f"{name}: no final reading"
+        assert result.stopped_reason in ("settled", "timeout"), \
+            f"{name}: unexpected stop reason {result.stopped_reason}"
+        for label in ("GCV", "GIV", "V6", "SPTV"):
+            assert not hw[label].is_elevated, f"{name}: {label} left open"
+    print(f"OK  all {len(CONTROLLERS)} controllers run and leave every valve closed")
+
+    # -- lag increases overshoot; the lag-free floor is fill_rate*period ------
+    lagged = FillTestRunner(hw, cfg, build_controller("bang_bang"),
+                            plant=_plant(lag_tau_sec=1.5), skip_waits=True).run()
+    no_lag = FillTestRunner(hw, cfg, build_controller("bang_bang"),
+                           plant=_plant(lag_tau_sec=0.0), skip_waits=True).run()
+    assert no_lag.overshoot_torr < lagged.overshoot_torr, \
+        "removing lag should reduce overshoot"
+    fine_cfg = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0,
+                             period_sec=0.1, tolerance_torr=0.5, settle_periods=3,
+                             manifold_fill_wait_sec=0.0, timeout_sec=180.0)
+    fine = FillTestRunner(hw, fine_cfg, build_controller("bang_bang"),
+                         plant=_plant(lag_tau_sec=0.0), skip_waits=True).run()
+    assert fine.overshoot_torr < no_lag.overshoot_torr, \
+        "a 10x shorter period should shrink the on/off quantization floor"
+    print(f"OK  lag mechanism: overshoot lag={lagged.overshoot_torr:.2f} > "
+          f"no-lag={no_lag.overshoot_torr:.2f} > fine-period={fine.overshoot_torr:.2f}")
+
+    # -- fractional-duty schemes beat pure on/off on the same laggy plant -----
+    bb = FillTestRunner(hw, cfg, build_controller("bang_bang"), plant=_plant(),
+                        skip_waits=True).run()
+    pid = FillTestRunner(hw, cfg, build_controller("overdamped_pid"), plant=_plant(),
+                         skip_waits=True).run()
+    staged = FillTestRunner(hw, cfg, build_controller("staged"), plant=_plant(),
+                           skip_waits=True).run()
+    assert pid.overshoot_torr < bb.overshoot_torr
+    assert staged.overshoot_torr < bb.overshoot_torr
+    print(f"OK  fractional-duty schemes overshoot less than bang-bang: "
+          f"bang-bang={bb.overshoot_torr:.2f}, PID={pid.overshoot_torr:.2f}, "
+          f"staged={staged.overshoot_torr:.2f}")
+
+    # -- timeout path: stops exactly at the configured limit ------------------
+    strict = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0, period_sec=1.0,
+                           tolerance_torr=0.001, settle_periods=1000,
+                           manifold_fill_wait_sec=0.0, timeout_sec=5.0)
+    t = FillTestRunner(hw, strict, build_controller("staged"), plant=_plant(),
+                       skip_waits=True).run()
+    assert t.stopped_reason == "timeout"
+    assert abs(t.samples[-1].t - strict.timeout_sec) < 1e-6
+    print("OK  timeout path stops at the configured limit")
+
+    # -- abort mid-run leaves everything closed -------------------------------
+    runner = FillTestRunner(hw, cfg, build_controller("bang_bang"), plant=_plant(),
+                            skip_waits=True)
+    runner._sample_fn = lambda s: runner.request_abort() if s.t >= 3.0 else None
+    result = runner.run()
+    assert result.stopped_reason == "aborted"
+    for label in ("GCV", "GIV", "V6", "SPTV"):
+        assert not hw[label].is_elevated, f"{label} left open after abort"
+    print("OK  abort mid-run stops cleanly and closes every valve")
+
+    # -- pre-flight default-state check refuses to start ----------------------
+    hw["V6"].elevate()
+    bad = FillTestRunner(hw, cfg, build_controller("bang_bang"), skip_waits=True).run()
+    assert bad.stopped_reason == "error" and "Default-state" in bad.error_message
+    hw["V6"].default()
+    print("OK  a dirty default state refuses to start, with a clear error")
+
+    # -- real-hardware path (no plant) reads hw[\"SPT\"] directly --------------
+    hub = SensorHub(simulate=True)
+    hub.set_simulated_value("mensor", 42.0)
+    hw2 = Hardware(SimulatedRelayBackend(), sensor_hub=hub)
+    cfg2 = FillTestConfig(supply_valve="V6", target_pressure_torr=42.0, period_sec=1.0,
+                         tolerance_torr=0.5, settle_periods=2, manifold_fill_wait_sec=0.0,
+                         timeout_sec=10.0)
+    r2 = FillTestRunner(hw2, cfg2, build_controller("bang_bang"), skip_waits=True).run()
+    assert r2.stopped_reason == "settled"
+    print("OK  with no plant, the runner reads hw['SPT'] directly")
+
+    # -- time_scale is forced to 1.0 without a plant (never fast-forward real gas)
+    r3 = FillTestRunner(hw2, cfg2, build_controller("bang_bang"), time_scale=50.0,
+                        skip_waits=True)
+    assert r3.time_scale == 1.0
+    print("OK  time_scale is ignored on the real-hardware path")
+
+    # -- mutual exclusion with ProcedureEngine --------------------------------
+    hw3 = Hardware(SimulatedRelayBackend())
+    hw3.actuation_lock.acquire()
+    blocked = FillTestRunner(hw3, cfg, build_controller("bang_bang"), skip_waits=True).run()
+    assert blocked.stopped_reason == "error" and "in use elsewhere" in blocked.error_message
+    assert not hw3["GCV"].is_elevated
+    hw3.actuation_lock.release()
+    print("OK  a fill test refuses to start while something else holds the hardware")
+
+    # The real timings.yaml, not a hand-rolled stub -- Appendix H needs its own
+    # section, and a minimal dict would fail for a reason unrelated to what
+    # this check is actually testing (the lock, not appendix config).
+    timings = yaml.safe_load(open(_ROOT / "config" / "timings.yaml"))
+    engine = ProcedureEngine(hw3, timings, simulate=True, skip_waits=True)
+    hw3.actuation_lock.acquire()
+    progress = []
+    engine.on_progress.append(progress.append)
+    engine.start()
+    engine.enqueue_job(Job(name="probe", steps=[appendix_step("H")]))
+    # give the worker a moment to try, find the lock held, and log the defer
+    threading.Event().wait(0.3)
+    assert not engine.is_running, "engine must not run while the lock is held elsewhere"
+    assert any("hardware is in use" in m for m in progress), \
+        "engine should log why it's deferring"
+    hw3.actuation_lock.release()
+    for _ in range(50):
+        if not engine.is_running and not engine.queued_jobs():
+            break
+        threading.Event().wait(0.05)
+    assert not engine.queued_jobs(), "queued job never ran after the lock was released"
+    engine.shutdown()
+    print("OK  ProcedureEngine defers while the lock is held, then runs once released")
+
+    print("\nOK -- fill-control model, plant, runner safety and mutual exclusion verified.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

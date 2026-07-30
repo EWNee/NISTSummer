@@ -61,6 +61,7 @@ class ProcedureEngine:
         self._current_step = None
         self._current_step_estimate = 0.0
         self._running = False
+        self._hw_wait_logged = False
 
         self.ctx = self._make_context(simulate, skip_waits)
         self.hw.bind_context(self.ctx)
@@ -168,6 +169,26 @@ class ProcedureEngine:
         self._emit(self.on_queue_changed)
 
     def _run_job(self, job):
+        # Refuse to start if something else (the Fill Testing tab) already
+        # holds the hardware -- both actuate the same relays from their own
+        # thread, and nothing else stands between them. Re-check on the next
+        # worker-loop pass rather than blocking: the job stays queued, so it
+        # runs as soon as the other user releases the hardware.
+        if not self.hw.actuation_lock.acquire(blocking=False):
+            if not self._hw_wait_logged:
+                self._emit(self.on_progress,
+                           f"'{job.name}' is waiting -- hardware is in use "
+                           f"elsewhere (e.g. a Fill Test). Will retry.")
+                self._hw_wait_logged = True
+            time.sleep(0.5)
+            return
+        self._hw_wait_logged = False
+        try:
+            self._run_job_locked(job)
+        finally:
+            self.hw.actuation_lock.release()
+
+    def _run_job_locked(self, job):
         self._set_running(True, job)
         self.ctx.clear_abort()
 

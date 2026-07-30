@@ -1,45 +1,47 @@
-"""Ignition-energy lookup table + capacitor/voltage setpoint solver.
+"""Ignition-energy table: storage, resolution, and the capacitor/voltage solver.
 
 WHAT THIS IS
 ------------
-Each test condition -- (fuel, equivalence ratio phi, total pressure, oxidizer O2
-fraction, water fraction) -- has a desired ignition energy. We deliver that
-energy with a capacitor discharge: coarse control by swapping the capacitor,
-fine control by the charge voltage (<= 15 kV):
+Every test condition -- (fuel, phi, total pressure, oxidizer O2 fraction, water
+fraction) -- needs an ignition energy. We deliver it with a capacitor discharge:
+coarse control by swapping the capacitor, fine by charge voltage (<= 15 kV):
 
     E[mJ] = 500 * C[uF] * V[kV]^2        (i.e. 0.5*C*V^2 in J, x1000)
 
-This module owns:
-  * IgnitionEnergyTable  -- the lookup table (config/ignition_energy.json), with
-                            provenance ('original' seed vs 'empirical' measured)
-                            and timestamps on measured rows.
-  * .lookup(...)          -- returns a target energy for a condition, INTERPOLATED
-                            (and EXTRAPOLATED) from the table and ROUNDED UP, so we
-                            never under-energize. Reports how it got the value.
-  * .recommend_setpoint() -- turns a target energy into a (capacitor, voltage)
-                            pair whose DELIVERED energy is >= the target (round up).
-  * .record_measurement() -- the write path the FUTURE minimum-ignition test calls
-                            to save a measured point (source='empirical', timestamped).
+HOW A FUEL'S ENERGY IS RESOLVED
+-------------------------------
+Not every fuel is characterised the same way, and the resolution path matters
+more than the number when judging how far to trust it:
 
-WHAT IS NOT HERE YET (future integration)
------------------------------------------
-The minimum-ignition-energy (MIE) TEST itself is not implemented. When it is, it
-should, for each condition it characterises, call:
+  * REFERENCE fuels (one hydrocarbon, one fluorinated) are swept as a full
+    factorial grid over all four axes. Their energy comes straight off that
+    measured 4-D space.
+  * DERIVED fuels get 1 anchor (standard conditions) or 16 (the box corners).
+    Their space is the reference space multiplied by a ratio field fitted to
+    those anchors -- a rescale at 1 anchor, a varying warp at 16.
+  * BLENDS need no testing: each component resolves on its own and the results
+    are mixed by mole fraction.
 
-    table.record_measurement(conditions, energy_mj=<measured MIE>, note=<how>)
+The interpolation lives in core/mie_model.py. THIS module owns storage,
+classification (which reference a fuel scales off), the safety factors, and the
+setpoint solver.
 
-which appends an 'empirical', timestamped record and saves. Subsequent sweeps
-that query near that condition will then interpolate from the measured value
-instead of the seeded placeholder. The equivalence-sweep read path
-(gui/sweep_builder_panel.py) is already wired to .lookup()/.recommend_setpoint();
-nothing there needs to change when real data lands.
+TWO SAFETY FACTORS, STACKED
+---------------------------
+`safety_factor_reference` (1.2-5) covers the measured space and applies always.
+`safety_factor_transform` (10-100) additionally covers warping that space onto a
+fuel that wasn't densely tested, and applies to derived fuels and blends. Both
+are applied AT LOOKUP: every stored energy_mj is a raw measurement, so changing
+a factor never means re-testing. MIE has little effect on the experiment (which
+runs up to ~1000x it), which is what makes factors this loose acceptable.
 
-The interpolation (inverse-distance weighting over phi/pressure among records
-matching fuel + oxidizer) is intentionally simple and isolated in
-_interpolate() -- swap it for something fancier (bilinear on a regular grid,
-kriging, ...) without touching callers. The ROUND-UP safety guarantee lives in
-recommend_setpoint (delivered energy >= target) and does not depend on the
-interpolation method.
+THE MIE TEST ITSELF IS NOT IMPLEMENTED. When it is, it calls
+record_measurement(conditions, energy_mj=<measured>, shots=[...]) for each
+condition it characterises -- see that method. The read path (sweeps) already
+resolves through .lookup()/.recommend_setpoint() and needs no change.
+
+The ROUND-UP guarantee (delivered energy >= target) lives in recommend_setpoint
+and is independent of how the target was estimated.
 """
 
 from __future__ import annotations
@@ -53,13 +55,15 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from core import mie_model
+
 logger = logging.getLogger(__name__)
 
 _TABLE_PATH = Path(__file__).resolve().parent.parent / "config" / "ignition_energy.json"
 
-# Condition axes. 'fuel' is a canonical string key (see canonical_fuel_key).
-_CONTINUOUS = ("phi", "total_pressure_torr")
-_CATEGORICAL_TOL = {"x_o2_ox": "x_o2_match_tol", "x_h2o_ox": "x_h2o_match_tol"}
+# The four condition axes live in core/mie_model.AXES; all four are continuous
+# and interpolated over. (They used to be two continuous + two matched within a
+# tolerance, which the factorial sweep plan makes unnecessary.)
 
 
 def energy_mj(capacitance_uf: float, voltage_kv: float) -> float:
@@ -125,10 +129,11 @@ def parse_fuel_key(key: str) -> dict:
 def composition_distance(a: dict, b: dict) -> float:
     """Euclidean distance between two normalized compositions.
 
-    Pure METHANE vs pure PROPANE is sqrt(2) ~ 1.414 (the maximum for two
-    components); a 60/40 blend sits between them. This is what lets pure-
-    component records inform a blend, and what makes neighbouring blend ratios
-    neighbours instead of unrelated keys."""
+    Retained as a utility; the lookup no longer interpolates over composition.
+    Blends are now resolved by evaluating each component on its own and mixing
+    by mole fraction (see mie_model.blend), which needs no blend testing at
+    all -- the old composition-distance interpolation required measured blend
+    records to be useful and is superseded by the reference/derived model."""
     names = set(a) | set(b)
     return math.sqrt(sum((a.get(n, 0.0) - b.get(n, 0.0)) ** 2 for n in names))
 
@@ -178,9 +183,9 @@ class IgnitionRecord:
     """One characterised condition.
 
     energy_mj is the MEASURED ignition energy -- the raw datum. It is NOT the
-    energy to apply: the safety factor (meta.safety_factor, x2 by default) is
-    applied at lookup, so changing the factor never means re-measuring. See
-    IgnitionEnergyTable.lookup.
+    energy to apply: the safety factors are applied at lookup (and which ones
+    apply depends on whether the fuel is a reference or derived), so changing a
+    factor never means re-measuring. See IgnitionEnergyTable.lookup.
     """
     conditions: dict          # {fuel, phi, total_pressure_torr, x_o2_ox, x_h2o_ox}
     energy_mj: float          # measured ignition energy, pre-safety-factor
@@ -200,22 +205,39 @@ class IgnitionRecord:
 
 @dataclass
 class LookupResult:
-    """What to charge the bank to, and where the number came from.
+    """What to charge the bank to, and how that number was arrived at.
 
-    energy_mj is the TARGET (what to deliver) -- i.e. the interpolated measured
-    energy times the safety factor. measured_energy_mj is that interpolated
-    measurement before the factor. Callers that drive hardware want energy_mj;
-    the GUI shows both so the factor is never invisible."""
-    energy_mj: float                 # target = measured x safety_factor
-    method: str               # 'exact' | 'interpolated' | 'extrapolated' | 'default'
-    provenance: str           # e.g. 'empirical (interpolated)', 'original (exact)', 'default (no data)'
+    energy_mj is the TARGET (what to deliver): the estimated MIE times whichever
+    safety factors apply. measured_energy_mj is that estimate before any factor.
+    Callers that drive hardware want energy_mj; the GUI shows the whole chain so
+    no multiplier is invisible.
+
+    `path` records HOW the fuel was resolved, which matters more than the number
+    for judging how much to trust it:
+        'reference'  -- straight off a densely-measured reference space
+        'derived'    -- a reference space warped by a ratio field from anchors
+        'blend'      -- mole-fraction combination of its components
+        'default'    -- nothing matched; energy_mj is a placeholder
+    """
+    energy_mj: float                 # target, after factors
+    method: str               # 'exact' | 'quadrilinear' | 'idw' | 'constant' | 'default'
+    provenance: str           # human-readable summary of the whole chain
     contributing: list = field(default_factory=list)   # IgnitionRecords used
-    measured_energy_mj: float = None   # pre-safety-factor
-    safety_factor: float = 1.0
+    measured_energy_mj: float = None   # estimated MIE, before factors
+    safety_factor: float = 1.0         # the PRODUCT actually applied
+
+    path: str = "default"              # reference | derived | blend | default
+    reference_fuel: str = None         # which space it came from
+    anchor_count: int = 0              # anchors behind a derived fuel's ratio field
+    ratio: float = None                # k(x) for a derived fuel
+    factor_reference: float = 1.0
+    factor_transform: float = 1.0
+    extrapolated: bool = False
+    components: list = field(default_factory=list)   # per-component LookupResults (blend)
 
     @property
     def has_data(self) -> bool:
-        return self.method != "default"
+        return self.path != "default"
 
 
 @dataclass
@@ -240,11 +262,22 @@ class IgnitionEnergyTable:
     that can be regenerated.
     """
 
-    def __init__(self, meta: dict, capacitors: list, records: list, path: Path = None):
+    def __init__(self, meta: dict, capacitors: list, records: list, path: Path = None,
+                 references: dict = None, grid_axes: dict = None,
+                 reference_overrides: dict = None, gamma_table=None):
         self.meta = meta
         self.capacitors = capacitors
         self.records = records
         self.path = path
+        # {"hydrocarbon": <fuel>, "fluorinated": <fuel>} -- the densely-swept spaces.
+        self.references = dict(references or {})
+        # {axis: [levels]} -- the factorial grid a reference is swept over, and
+        # (via its first/last levels) the 16-corner anchor box for derived fuels.
+        self.grid_axes = dict(grid_axes or {})
+        # {fuel: "hydrocarbon"|"fluorinated"} -- escape hatch when numF is wrong.
+        self.reference_overrides = dict(reference_overrides or {})
+        # Optional GammaTable, used to classify a fuel as fluorinated (numF > 0).
+        self.gamma_table = gamma_table
         self._lock = threading.RLock()
         self._listeners = []
         # Bumped on every mutation. An editor that loaded at revision N can
@@ -297,7 +330,10 @@ class IgnitionEnergyTable:
                                timestamp=r.get("timestamp"), note=r.get("note", ""),
                                shots=[Shot.from_dict(s) for s in (r.get("shots") or [])])
                 for r in data.get("records", [])]
-        return cls(meta=data.get("meta", {}), capacitors=caps, records=recs, path=path)
+        return cls(meta=data.get("meta", {}), capacitors=caps, records=recs, path=path,
+                   references=data.get("references", {}),
+                   grid_axes=data.get("grid_axes", {}),
+                   reference_overrides=data.get("reference_overrides", {}))
 
     def save(self, path=None):
         """Atomically write the table. See the class docstring on why."""
@@ -305,6 +341,9 @@ class IgnitionEnergyTable:
             path = Path(path or self.path)
             data = {
                 "meta": self.meta,
+                "references": self.references,
+                "reference_overrides": self.reference_overrides,
+                "grid_axes": self.grid_axes,
                 "capacitors": [{"id": c.id, "capacitance_uf": c.capacitance_uf, "note": c.note}
                                for c in self.capacitors],
                 "records": [{"conditions": r.conditions, "energy_mj": r.energy_mj,
@@ -328,83 +367,360 @@ class IgnitionEnergyTable:
     def voltage_max_kv(self):
         return float(self._m("voltage_max_kv", 15.0))
 
-    @property
-    def safety_factor(self) -> float:
-        """Multiplier from MEASURED ignition energy to the energy actually
-        applied. The lab's rule is "whatever ignited it, times two".
+    # -- safety factors ------------------------------------------------------
+    # Two, and they STACK for anything that isn't a reference fuel. Both are
+    # applied at LOOKUP so records stay raw measurements: changing either
+    # never means re-testing.
+    FACTOR_REFERENCE_RANGE = (1.2, 5.0)
+    FACTOR_TRANSFORM_RANGE = (10.0, 100.0)
 
-        Applied at LOOKUP, never at record time, so records stay raw
-        measurements and changing this number never means re-testing."""
-        return float(self._m("safety_factor", 2.0))
+    @property
+    def factor_reference(self) -> float:
+        """Covers uncertainty in the measured reference space. Applies always."""
+        return float(self._m("safety_factor_reference", 2.0))
+
+    @property
+    def factor_transform(self) -> float:
+        """Additionally covers warping a reference space onto a fuel that was
+        not densely tested. Applies to derived fuels and to blends."""
+        return float(self._m("safety_factor_transform", 20.0))
+
+    def factors_for(self, fuel: str):
+        """(reference_factor, transform_factor) that a given fuel would receive.
+
+        A reference fuel gets the reference factor alone; anything else -- a
+        derived fuel or a blend -- also carries the transform factor. Exposed so
+        displays can show a record's applied target without running a full
+        lookup, and get the same answer the lookup would."""
+        composition = parse_fuel_key(fuel)
+        transformed = len(composition) > 1 or not (
+            composition and self.is_reference(next(iter(composition))))
+        return self.factor_reference, (self.factor_transform if transformed else 1.0)
+
+    def total_factor_for(self, fuel: str) -> float:
+        f_ref, f_tr = self.factors_for(fuel)
+        return f_ref * f_tr
+
+    def factor_warnings(self):
+        """Factors outside their intended ranges, as human-readable strings.
+        Not enforced -- the operator may have a reason -- but never silent."""
+        out = []
+        for name, value, (lo, hi) in (
+                ("reference", self.factor_reference, self.FACTOR_REFERENCE_RANGE),
+                ("transform", self.factor_transform, self.FACTOR_TRANSFORM_RANGE)):
+            if not (lo <= value <= hi):
+                out.append(f"{name} safety factor {value:g} is outside the "
+                           f"intended {lo:g}-{hi:g} range")
+        return out
+
+    @property
+    def standard_conditions(self) -> dict:
+        return dict(self._m("standard_conditions",
+                            {"phi": 1.0, "total_pressure_torr": 760.0,
+                             "x_o2_ox": 0.21, "x_h2o_ox": 0.0}))
+
+    # -- fuel classification -------------------------------------------------
+    def reference_fuels(self):
+        """{class: fuel} for the densely-swept spaces."""
+        return dict(self.references)
+
+    def is_reference(self, fuel: str) -> bool:
+        return fuel in set(self.references.values())
+
+    def fuel_class(self, fuel: str) -> str:
+        """'fluorinated' if the fuel contains fluorine, else 'hydrocarbon'.
+
+        Read from numF in the gamma table, with reference_overrides winning --
+        the classification is a property of the molecule, so deriving it from
+        the fuel data beats maintaining a second list that can drift."""
+        if fuel in self.reference_overrides:
+            return self.reference_overrides[fuel]
+        for klass, ref in self.references.items():
+            if ref == fuel:
+                return klass
+        num_f = None
+        if self.gamma_table is not None:
+            try:
+                entry = self.gamma_table.get(fuel)
+                num_f = getattr(entry, "numF", None) if entry else None
+            except Exception:
+                num_f = None
+        if num_f is None:
+            # No gamma entry: fall back to the name. Refrigerants are R-numbered.
+            return "fluorinated" if fuel.upper().startswith("R") else "hydrocarbon"
+        return "fluorinated" if float(num_f) > 0 else "hydrocarbon"
+
+    def reference_for(self, fuel: str):
+        """The reference fuel a derived fuel scales off, or None."""
+        return self.references.get(self.fuel_class(fuel))
+
+    # -- field construction --------------------------------------------------
+    def _records_for(self, fuel: str):
+        with self._lock:
+            return [r for r in self.records if r.conditions.get("fuel") == fuel]
+
+    def _points_for(self, fuel: str):
+        return [mie_model.FieldPoint(coords=mie_model.coords_of(r.conditions),
+                                     value=r.energy_mj, ref=r)
+                for r in self._records_for(fuel)]
+
+    def _grid_levels(self):
+        return {axis: sorted(float(v) for v in levels)
+                for axis, levels in self.grid_axes.items() if levels}
+
+    def _evaluate_reference(self, fuel, x):
+        """Raw (pre-factor) MIE from a reference space. Returns FieldResult."""
+        points = self._points_for(fuel)
+        if not points:
+            return None
+        return mie_model.evaluate(points, x, grid_levels=self._grid_levels())
 
     # -- lookup --------------------------------------------------------------
     def lookup(self, conditions: dict) -> LookupResult:
-        """Target ignition energy (mJ) for a condition, interpolated + rounded up.
+        """Target ignition energy (mJ) for a condition.
 
-        conditions: {fuel, phi, total_pressure_torr, x_o2_ox, x_h2o_ox}. fuel must
-        be a canonical_fuel_key. Returns a LookupResult carrying how the value was
-        obtained and which records contributed (with their provenance)."""
-        factor = self.safety_factor
-        matched = self._matching_records(conditions)
-        if not matched:
-            default = float(self._m("default_energy_mj", 1.0))
-            return LookupResult(
-                energy_mj=default,          # the default is already a target
-                method="default",
-                provenance="default (no matching data)",
-                contributing=[],
-                measured_energy_mj=None,
-                safety_factor=factor)
+        Resolution depends on what the fuel is:
+          * a REFERENCE fuel      -> straight off its measured 4-D space
+          * a DERIVED fuel        -> reference space x a ratio field from anchors
+          * a BLEND               -> mole-fraction mix of its components
+        See core/mie_model.py for the interpolation itself.
 
-        energy, method, contributing = _interpolate(
-            matched, conditions["phi"], conditions["total_pressure_torr"],
-            parse_fuel_key(conditions.get("fuel", "")),
-            phi_scale=float(self._m("phi_scale", 1.0)),
-            pressure_scale=float(self._m("pressure_scale_torr", 100.0)),
-            composition_scale=float(self._m("composition_scale", 0.25)))
+        conditions: {fuel, phi, total_pressure_torr, x_o2_ox, x_h2o_ox}; fuel a
+        canonical_fuel_key."""
+        fuel_key = conditions.get("fuel", "")
+        composition = parse_fuel_key(fuel_key)
+        x = mie_model.coords_of(conditions)
 
-        # Records hold MEASURED ignition energy; the applied target is that
-        # times the safety factor. Interpolate first, then scale -- the scaling
-        # is linear so the order doesn't change the number, but doing it here
-        # keeps `measured_energy_mj` meaningful for display.
-        measured = energy
-        target = _round_up(energy * factor, float(self._m("energy_round_up_mj", 0.0)))
-        return LookupResult(energy_mj=target, method=method,
-                            provenance=_provenance(contributing, method),
-                            contributing=contributing,
-                            measured_energy_mj=measured,
-                            safety_factor=factor)
+        if not composition:
+            return self._default_result()
 
-    def _matching_records(self, conditions):
-        """Records eligible to inform this query.
+        if len(composition) > 1:
+            return self._lookup_blend(composition, conditions, x)
 
-        FUEL MATCHING IS BY COMPONENT SET, NOT BY KEY STRING. A record is
-        eligible if its components are a subset of the query's, so a
-        METHANE/PROPANE blend draws on pure-METHANE records, pure-PROPANE
-        records, and any other METHANE/PROPANE ratio -- the pure components are
-        the endpoints of the composition axis. A record containing a fuel the
-        query doesn't have is excluded: ETHANE data says nothing about a
-        methane/propane blend.
+        fuel = next(iter(composition))
+        raw = self._raw_for_fuel(fuel, x)
+        if raw is None:
+            return self._default_result()
+        return self._finalize(raw, conditions)
 
-        Oxidizer axes stay categorical (matched within a tolerance); only
-        composition, phi and pressure are interpolated over."""
-        query_comp = parse_fuel_key(conditions.get("fuel", ""))
-        query_names = set(query_comp)
-        out = []
-        for r in self.records:
-            rc = r.conditions
-            rec_names = set(parse_fuel_key(rc.get("fuel", "")))
-            if not rec_names or not rec_names.issubset(query_names):
-                continue
-            ok = True
-            for axis, tol_key in _CATEGORICAL_TOL.items():
-                tol = float(self._m(tol_key, 0.02))
-                if abs(float(rc.get(axis, 0.0)) - float(conditions.get(axis, 0.0))) > tol:
-                    ok = False
-                    break
-            if ok:
-                out.append(r)
-        return out
+    def _default_result(self):
+        default = float(self._m("default_energy_mj", 1.0))
+        return LookupResult(
+            energy_mj=default,          # already a target; NOT multiplied
+            method="default", path="default",
+            provenance="default (no matching data)",
+            contributing=[], measured_energy_mj=None,
+            safety_factor=1.0)
+
+    def make_evaluator(self, fuel):
+        """Build a reusable evaluator for one (non-blend) fuel.
+
+        All the per-fuel setup -- fetching the reference points, fitting the
+        ratio field -- happens ONCE here rather than per query. That matters for
+        plotting: drawing a model surface evaluates thousands of points, and
+        refitting a 16-anchor ratio field at every one of them would make the
+        Ignition Energy tab crawl.
+
+        Returns callable(coords) -> dict of the pieces a LookupResult needs, or
+        None if the fuel can't be resolved at all."""
+        if self.is_reference(fuel):
+            points = self._points_for(fuel)
+            if not points:
+                return None
+            grid = self._grid_levels()
+            index = mie_model.build_index(points)
+
+            def eval_reference(x):
+                res = mie_model.evaluate(points, x, grid_levels=grid, index=index)
+                return {"energy": res.value, "method": res.method,
+                        "extrapolated": res.extrapolated,
+                        "contributing": [p.ref for p in res.contributing if p.ref],
+                        "path": "reference", "reference_fuel": fuel,
+                        "anchor_count": 0, "ratio": None}
+            return eval_reference
+
+        ref = self.reference_for(fuel)
+        anchors = self._points_for(fuel)
+        if not ref or not anchors:
+            return None
+        ref_points = self._points_for(ref)
+        if not ref_points:
+            return None
+        grid = self._grid_levels()
+        ref_index = mie_model.build_index(ref_points)
+
+        def ref_at(coords):
+            return mie_model.evaluate(ref_points, coords, grid_levels=grid,
+                                      index=ref_index).value
+
+        try:
+            ratios = mie_model.ratio_field(anchors, ref_at)
+        except ValueError as e:
+            logger.warning("Could not build a ratio field for %s: %s", fuel, e)
+            return None
+        # The ratio field's grid is the ANCHOR box, not the reference grid: 16
+        # corner anchors give 2 levels per axis, which is exactly one complete
+        # cell and interpolates quadrilinearly. Handing it the reference's finer
+        # levels would leave every interior cell missing corners and drop it to
+        # IDW for no reason.
+        ratio_grid = mie_model.levels_from_points(ratios)
+        ratio_index = mie_model.build_index(ratios)
+        contributing = [p.ref for p in ratios if p.ref]
+        n_anchors = len(anchors)
+
+        def eval_derived(x):
+            # Ratios are multiplicative -> interpolate geometrically.
+            k = mie_model.evaluate(ratios, x, grid_levels=ratio_grid,
+                                   geometric=True, index=ratio_index)
+            base = mie_model.evaluate(ref_points, x, grid_levels=grid,
+                                      index=ref_index)
+            return {"energy": base.value * k.value,
+                    "method": k.method if n_anchors > 1 else "constant",
+                    "extrapolated": base.extrapolated or k.extrapolated,
+                    "contributing": contributing,
+                    "path": "derived", "reference_fuel": ref,
+                    "anchor_count": n_anchors, "ratio": k.value}
+        return eval_derived
+
+    def _raw_for_fuel(self, fuel, x):
+        """Pre-factor MIE for a single (non-blend) fuel at one point."""
+        evaluator = self.make_evaluator(fuel)
+        return evaluator(x) if evaluator is not None else None
+
+    # -- surfaces (for plotting) ---------------------------------------------
+    def surface(self, fuel, phi_values, pressure_values, *, x_o2_ox, x_h2o_ox,
+                apply_factors=True):
+        """MIE over a phi x pressure mesh at fixed XO2/XH2O.
+
+        Returns (grid, extrapolated) where grid[i][j] corresponds to
+        pressure_values[i] and phi_values[j], or (None, None) if the fuel can't
+        be resolved. `apply_factors` multiplies by the safety factors that
+        lookup() would apply, so a plot can show either the raw estimate or the
+        energy that would actually be delivered.
+
+        Blends resolve each component once and mix per point."""
+        composition = parse_fuel_key(fuel)
+        if not composition:
+            return None, None
+
+        evaluators = {}
+        for name in composition:
+            ev = self.make_evaluator(name)
+            if ev is None:
+                return None, None
+            evaluators[name] = ev
+
+        factor = self.total_factor_for(fuel) if apply_factors else 1.0
+        grid, any_extrap = [], False
+        for p in pressure_values:
+            row = []
+            for phi in phi_values:
+                coords = (float(phi), float(p), float(x_o2_ox), float(x_h2o_ox))
+                if len(evaluators) == 1:
+                    res = next(iter(evaluators.values()))(coords)
+                    value = res["energy"]
+                    any_extrap = any_extrap or res["extrapolated"]
+                else:
+                    values = {}
+                    for name, ev in evaluators.items():
+                        res = ev(coords)
+                        values[name] = res["energy"]
+                        any_extrap = any_extrap or res["extrapolated"]
+                    value = mie_model.blend(values, composition)
+                row.append(value * factor)
+            grid.append(row)
+        return grid, any_extrap
+
+    def _lookup_blend(self, composition, conditions, x):
+        """Mole-fraction mix of the components' MIEs.
+
+        A deliberate approximation (real blend ignition isn't linear in
+        composition) that needs no extra testing; the transform factor covers
+        the error. A blend is always a transformed value, so it always carries
+        that factor even if every component is a reference fuel."""
+        values, contributing, parts = {}, [], []
+        worst_method, extrapolated = "exact", False
+        refs = set()
+        for name in composition:
+            raw = self._raw_for_fuel(name, x)
+            if raw is None:
+                return self._default_result()
+            values[name] = raw["energy"]
+            contributing.extend(raw["contributing"])
+            extrapolated = extrapolated or raw["extrapolated"]
+            if raw["reference_fuel"]:
+                refs.add(raw["reference_fuel"])
+            if raw["method"] != "exact":
+                worst_method = raw["method"]
+            parts.append(f"{name}x{composition[name]:.3g}")
+
+        energy = mie_model.blend(values, composition)
+        raw = {"energy": energy, "method": worst_method, "extrapolated": extrapolated,
+               "contributing": contributing, "path": "blend",
+               "reference_fuel": "+".join(sorted(refs)) if refs else None,
+               "anchor_count": 0, "ratio": None}
+        return self._finalize(raw, conditions)
+
+    def _finalize(self, raw, conditions):
+        """Apply the safety factors and describe the whole chain."""
+        f_ref = self.factor_reference
+        f_tr = self.factor_transform if raw["path"] in ("derived", "blend") else 1.0
+        total = f_ref * f_tr
+
+        measured = raw["energy"]
+        target = _round_up(measured * total, float(self._m("energy_round_up_mj", 0.0)))
+
+        contributing = raw["contributing"]
+        sources = {r.source for r in contributing if r is not None}
+        if sources == {"empirical"}:
+            base = "measured"
+        elif sources == {"original"}:
+            base = "seeded"
+        elif sources:
+            base = "mixed seeded+measured"
+        else:
+            base = "unknown"
+
+        if raw["path"] == "reference":
+            desc = f"{raw['reference_fuel']} reference space ({base}, {raw['method']})"
+        elif raw["path"] == "derived":
+            n = raw["anchor_count"]
+            kind = "1-anchor rescale" if n == 1 else f"{n}-anchor transform"
+            desc = (f"derived from {raw['reference_fuel']} via {kind} "
+                    f"(k={raw['ratio']:.4g}, {base})")
+        elif raw["path"] == "blend":
+            desc = f"blend of components ({base})"
+        else:
+            desc = base
+        if raw["extrapolated"]:
+            desc += ", EXTRAPOLATED"
+
+        return LookupResult(
+            energy_mj=target, method=raw["method"], provenance=desc,
+            contributing=contributing, measured_energy_mj=measured,
+            safety_factor=total, path=raw["path"],
+            reference_fuel=raw["reference_fuel"], anchor_count=raw["anchor_count"],
+            ratio=raw["ratio"], factor_reference=f_ref, factor_transform=f_tr,
+            extrapolated=raw["extrapolated"])
+
+    # -- test planning -------------------------------------------------------
+    def reference_plan(self):
+        """Every node of the factorial grid -- a reference fuel's test plan."""
+        return mie_model.grid_conditions(self._grid_levels())
+
+    def anchor_plan(self, n_anchors=16):
+        """Conditions to test for a NEW fuel: 1 (standard) or 16 (box corners)."""
+        if n_anchors == 1:
+            return [self.standard_conditions]
+        return mie_model.corner_conditions(self._grid_levels())
+
+    def missing_conditions(self, fuel, plan):
+        """Which planned conditions this fuel has no record for yet."""
+        have = {mie_model.coords_of(r.conditions) for r in self._records_for(fuel)}
+        return [c for c in plan
+                if not any(all(abs(a - b) < 1e-6
+                               for a, b in zip(mie_model.coords_of(c), h))
+                           for h in have)]
 
     # -- setpoint solver -----------------------------------------------------
     def recommend_setpoint(self, target_energy_mj: float) -> Setpoint:
@@ -528,8 +844,8 @@ class IgnitionEnergyTable:
 
     # -- export --------------------------------------------------------------
     CSV_COLUMNS = ["fuel", "phi", "total_pressure_torr", "x_o2_ox", "x_h2o_ox",
-                   "measured_energy_mj", "target_energy_mj", "source", "timestamp",
-                   "n_shots", "note"]
+                   "measured_energy_mj", "target_energy_mj", "role", "source",
+                   "timestamp", "n_shots", "note"]
 
     def export_csv(self, path):
         """Flatten the records to CSV for external analysis.
@@ -540,7 +856,6 @@ class IgnitionEnergyTable:
         the factor is explicit in the export rather than implied."""
         import csv as _csv
         path = Path(path)
-        factor = self.safety_factor
         with self._lock:
             records = list(self.records)
         with open(path, "w", newline="", encoding="utf-8") as f:
@@ -548,10 +863,14 @@ class IgnitionEnergyTable:
             w.writerow(self.CSV_COLUMNS)
             for r in records:
                 c = r.conditions
+                fuel = c.get("fuel", "")
+                # The factor is per-fuel: a reference fuel gets the reference
+                # factor only, everything else also carries the transform one.
                 w.writerow([
-                    c.get("fuel", ""), c.get("phi", ""), c.get("total_pressure_torr", ""),
+                    fuel, c.get("phi", ""), c.get("total_pressure_torr", ""),
                     c.get("x_o2_ox", ""), c.get("x_h2o_ox", ""),
-                    r.energy_mj, r.energy_mj * factor,
+                    r.energy_mj, r.energy_mj * self.total_factor_for(fuel),
+                    "reference" if self.is_reference(fuel) else "derived",
                     r.source, r.timestamp or "", r.n_shots, r.note or "",
                 ])
         return path
@@ -613,67 +932,5 @@ class IgnitionEnergyTable:
         return out
 
 
-# ---------------------------------------------------------------------------
-# Interpolation (isolated so it can be replaced without touching callers).
-# ---------------------------------------------------------------------------
-def _interpolate(records, phi, pressure, composition, *,
-                 phi_scale, pressure_scale, composition_scale):
-    """Inverse-distance-weighted energy over eligible records. Returns
-    (energy_mj, method, contributing_records).
-
-    THREE continuous axes, each normalized by its own scale so they're
-    commensurable: equivalence ratio, total pressure, and BLEND COMPOSITION.
-    Composition is what makes a 60/40 blend a near neighbour of a 61/39 record
-    (and a more distant neighbour of the pure components) instead of an
-    unrelated key -- see composition_distance.
-
-    composition_scale is the composition distance considered "as different as"
-    one phi unit. The default (0.25) means swapping a quarter of the blend
-    weighs about like moving phi by 1.0. Pure-vs-pure distance is sqrt(2), so
-    pure endpoints stay well separated but still contribute.
-
-    method is 'exact' (query coincides with a record on all three axes),
-    'interpolated' (inside the bounding box) or 'extrapolated' (outside it).
-    The safety round-up that guarantees we never under-energize is applied by
-    the caller / recommend_setpoint, NOT here -- this is a best estimate."""
-    def dist2(rc):
-        d_comp = composition_distance(composition, parse_fuel_key(rc.get("fuel", "")))
-        return (((phi - rc["phi"]) / phi_scale) ** 2
-                + ((pressure - rc["total_pressure_torr"]) / pressure_scale) ** 2
-                + (d_comp / composition_scale) ** 2)
-
-    # exact / coincident
-    for r in records:
-        if dist2(r.conditions) < 1e-12:
-            return r.energy_mj, "exact", [r]
-
-    weights = [(1.0 / dist2(r.conditions), r) for r in records]
-    wsum = sum(w for w, _ in weights)
-    energy = sum(w * r.energy_mj for w, r in weights) / wsum
-
-    phis = [r.conditions["phi"] for r in records]
-    press = [r.conditions["total_pressure_torr"] for r in records]
-    inside = (min(phis) <= phi <= max(phis)) and (min(press) <= pressure <= max(press))
-    # A blend outside the convex range of the recorded compositions is an
-    # extrapolation even when phi/pressure are bracketed -- say so, because
-    # composition extrapolation is the shakiest of the three.
-    comp_dists = [composition_distance(composition, parse_fuel_key(r.conditions.get("fuel", "")))
-                  for r in records]
-    if min(comp_dists) > composition_scale:
-        inside = False
-    method = "interpolated" if inside else "extrapolated"
-    contributing = [r for _, r in sorted(weights, key=lambda wr: -wr[0])]
-    return energy, method, contributing
-
-
-def _provenance(contributing, method):
-    if not contributing:
-        return f"default ({method})"
-    sources = {r.source for r in contributing}
-    if sources == {"empirical"}:
-        base = "empirical"
-    elif sources == {"original"}:
-        base = "original"
-    else:
-        base = "mixed original+empirical"
-    return f"{base} ({method})"
+# The interpolation itself lives in core/mie_model.py -- swapping quadrilinear
+# or IDW for something fancier touches only that module.

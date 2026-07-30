@@ -39,7 +39,7 @@ warnings so it stays visible until reconciled.
 
 ## GUI layout
 
-Four tabs (`gui/main_window.py`), following the shape of a session:
+Six tabs (`gui/main_window.py`), following the shape of a session:
 
 - **Control Center** — the live-experiment cockpit. Manual Control, Job Queue,
   Timing, Message Window, Terminal, and the Pressure Monitoring deck, in three
@@ -51,6 +51,9 @@ Four tabs (`gui/main_window.py`), following the shape of a session:
 - **Procedures** — start-of-session and end-of-session sequences as one click
   each, the individual appendices grouped by when you'd use them, and the Relay
   Map (collapsed) for rig wiring.
+- **Fill Testing** — tune and compare GCV fill-control schemes against a live
+  SPT trace; a second Manual Control Panel, test configuration, and the chart.
+  See below.
 - **Ignition Energy** — the condition → ignition-energy map: browse and edit
   records, ask what energy a given condition needs, and log measured MIEs; see
   below.
@@ -261,27 +264,68 @@ recoverable. **The seeded records and capacitor list in that file are
 PLACEHOLDERS** — set the capacitor inventory to your real bank and replace the
 records with measured data.
 
-### Fuel blends
+### How a fuel's energy is resolved
 
-Composition is a **third continuous axis**, alongside φ and pressure. A blend is
-stored as a canonical key (`METHANE:0.600+PROPANE:0.400`) but **matched by
-component set, not by string**:
+Not every fuel is characterised the same way, and **the resolution path matters
+more than the number** when judging how far to trust it. The model
+(`core/mie_model.py`) has three paths:
 
-- a record is eligible if its components are a **subset** of the query's, so
-  pure-METHANE and pure-PROPANE data both inform a METHANE/PROPANE blend;
-- neighbouring ratios are neighbours — 0.601/0.399 interpolates against a
-  0.600/0.400 record instead of being a different fuel;
-- a fuel the query doesn't contain never contributes (ETHANE data says nothing
-  about a methane/propane blend).
+| Path | Characterisation | Energy |
+|---|---|---|
+| **reference** | full factorial sweep over φ × P × XO₂ × XH₂O | straight off the measured 4-D space |
+| **derived** | 1 anchor (standard conditions) or 16 (box corners) | reference space × a ratio field fitted to the anchors |
+| **blend** | none | mole-fraction mix of its components |
 
-`composition_scale` in the table meta (default 0.25) is the composition distance
-treated as comparable to one φ unit; pure-vs-pure distance is √2. A blend further
-than `composition_scale` from every record is reported as **extrapolated** even
-when φ and pressure are bracketed, because composition extrapolation is the
-shakiest of the three axes.
+Two fuels — one hydrocarbon, one fluorinated — are the **references**. Everything
+else derives from whichever matches: fluorinated if `numF > 0` in the gamma
+table, hydrocarbon otherwise (`reference_overrides` in the JSON forces it).
 
-> This was previously an exact-match string key: any blend ratio you hadn't
-> measured to three decimals fell silently through to the table default.
+**1 anchor** gives a single ratio `k = M_new(x_std)/R(x_std)`, so the new fuel
+inherits the reference's whole shape, rescaled. **16 anchors** give a ratio at
+each corner, interpolated across the box — the ratio *varies*, which is the
+non-linearity the extra 15 tests buy. These are one code path: 16 equal anchors
+reproduce the 1-anchor result exactly, so adding anchors is a refinement, not a
+different model.
+
+Ratios interpolate **geometrically** (linear in log k). MIE ratios are
+multiplicative and span orders of magnitude — averaging k=2 and k=8 gives 4, not
+5, and k can never go negative. The energy surface itself interpolates linearly,
+since it's a directly measured quantity.
+
+Inside a fully-populated grid cell this is proper **quadrilinear** interpolation
+(exact at nodes); while the grid is still filling in it falls back to
+inverse-distance weighting and says which it used. Queries beyond the grid
+**clamp to the edge and report `EXTRAPOLATED`** rather than projecting a measured
+surface into territory it says nothing about.
+
+**Blends** need no testing: each component resolves on its own, then
+`Σ Xⱼ·MIEⱼ`. That's a deliberate approximation — real blend ignition isn't
+linear in composition — accepted because the transform factor covers the error.
+A blend is always a transformed value, so it always carries that factor.
+
+### Two safety factors, stacked
+
+MIE has little effect on the experiment (which runs up to ~1000× it), which is
+what makes factors this loose acceptable.
+
+| Factor | Range | Applies to |
+|---|---|---|
+| `safety_factor_reference` | 1.2–5 | **everything** |
+| `safety_factor_transform` | 10–100 | derived fuels **and** blends, *on top* |
+
+So at the defaults a reference fuel gets ×2 and a derived fuel ×2×20 = **×40**.
+Both apply **at lookup** — every stored `energy_mj` is a raw measurement, so
+changing a factor never means re-testing. Values outside their intended ranges
+are flagged in the coverage line rather than silently accepted.
+`default_energy_mj` is already a target and is never multiplied.
+
+### Test planning
+
+`grid_axes` in the JSON defines the factorial levels a reference is swept over
+(3×3×2×2 = 36 conditions as seeded), and its first/last levels define the
+16-corner anchor box. The **Test Plan…** button reports what a fuel still needs —
+the full sweep for a reference, or 1-vs-16 anchor progress for a derived fuel —
+so "what's left to run" is a checklist rather than a memory exercise.
 
 ### No data means no queue
 
@@ -291,37 +335,19 @@ in red in the preview and **blocks Queue until you explicitly acknowledge them**
 because that placeholder would otherwise become a real charge voltage on a real
 capacitor bank.
 
-### The safety factor: measured vs. target
-
-The lab's rule is *"whatever energy ignited the mixture, times two"*. That
-factor (`meta.safety_factor`, default **2.0**) is applied **at lookup, never at
-record time**:
-
-- every `energy_mj` in the file is the **raw measured ignition energy**;
-- the lookup returns `measured × factor` as the **target** to actually deliver;
-- changing the factor re-reads one config value instead of re-measuring 1000
-  conditions, and the stored number stays the scientific datum.
-
-The query shows both (`0.6 mJ target (0.3 mJ measured × 2)`) so the factor is
-never invisible. `default_energy_mj` is already a target and is **not**
-multiplied.
-
 ### The Ignition Energy tab
 
 Laid out for ~1000 conditions, which is a different problem from the handful it
 started with. Three zones, top to bottom:
 
 1. **Query** — "what energy should I use?", always visible because it's the read
-   path you use every time you plan a sweep. Shows measured → target,
-   provenance, and the capacitor + voltage setpoint. If nothing matches it says
+   path you use every time you plan a sweep. Shows the **whole chain** — the
+   estimate, each factor by name, and the resolution path
+   (`derived from R32 via 1-anchor rescale (k=2, measured)`) — because a derived
+   value carries a ×40-ish multiplier and it should never be possible to read the
+   target without seeing why it's that large. If nothing matches it says
    **TABLE DEFAULT — not a measurement** in red rather than quietly answering.
-2. **Coverage map** — a φ-vs-pressure scatter of one (fuel, oxidizer) *surface*,
-   selected from a dropdown. Colour is the measured energy (5-step ramp, doubling
-   as the legend), circles are measured and squares are seeded, and a hollow
-   marker shows where the query is pointing — so "am I inside my data?" is
-   answerable at a glance. Clicking a point selects it in the list below.
-   *At a thousand records the useful question is where the holes are, which is
-   spatial; a list can say a point exists but only a map shows a region doesn't.*
+2. **Surface view** — one gas at a time, faceted over XO₂/XH₂O; see below.
 3. **Records** — a **filtered** view (current surface / all, and measured /
    seeded), never the whole table by default. `View Shots…` opens a record's
    firing log; `Edit Note…` annotates one; `Delete Selected` warns before losing
@@ -344,6 +370,111 @@ both measured and target energy; `Export Shots CSV…` gives one row per firing.
 
 Measured at 1005 records: panel build 0.06 s, surface switch 0.03 s, full
 all-records view 0.14 s.
+
+### Visualizing the data (`gui/mie_surface_view.py`)
+
+Each gas is a 5-D dataset: four condition axes plus the energy. The primary view
+is **small multiples**, not a 3-D scatter, because the data is a factorial
+*lattice*:
+
+- φ (x) and pressure (y) get real **position** — the precise channel
+- XO₂ and XH₂O get **one panel per level** — exact, not approximated by marker size
+- the energy gets **colour**, on a **log scale**
+
+```
+        XH2O = 0.00      XH2O = 0.05
+XO2 .21 ┌──────────┐    ┌──────────┐
+        │ ● ● ●    │    │ ● ● ●    │   ● measured   ■ seeded
+        │ ● ● ●    │    │ ● ●      │   smooth field = model
+XO2 .50 ├──────────┤    ├──────────┤
+        │ ● ● ●    │    │          │   ← empty region = untested
+        └──────────┘    └──────────┘   [log colour bar]
+```
+
+Rotatable 3-D was considered and rejected as the *primary* view: points occlude
+each other (no rotation shows all of them), projected depth is unreliable to
+judge, and it takes interaction before it can be read at all. It's kept as a
+**secondary mode** — one object showing the whole space, good for a gestalt or a
+slide, and the right answer if XO₂/XH₂O ever get swept densely enough that
+faceting runs out of room. There, XH₂O falls back to marker size, which is
+exactly the weak channel faceting avoids.
+
+Other properties worth knowing:
+
+- **Log colour is not cosmetic.** MIE spans orders of magnitude (a hydrocarbon
+  near 0.3 mJ against a fluorinated fuel near 30 mJ, then derived fuels
+  multiplying again). Linear would collapse everything below the maximum into
+  one colour.
+- **Colour shows structure and gaps, not values** — it resolves 5–8 levels by
+  eye. Click a marker for the number; it selects that record in the list.
+- **Model background + real markers.** Every panel draws the fitted field behind
+  the actual records, so "measured" versus "inferred" separates without a
+  legend. Untick *Model background* for real data only.
+- **One shared colour scale** across every panel *and* both gases in compare
+  mode — that's what makes values comparable across panels rather than four
+  pretty pictures.
+- **Side-by-side with reference** (derived gases) draws the gas next to the
+  reference it scales from. Since the ratio field interpolates the anchors
+  exactly, fit-vs-data agreement is guaranteed and uninformative; what's worth
+  seeing is the inherited shape and the scaling, which the comparison shows
+  directly.
+- **Apply safety factors** toggles between the raw estimate and the energy that
+  would actually be delivered.
+- The matplotlib toolbar gives pan/zoom and **save-to-PNG** for reports.
+
+### Two colour modes: "how much?" and "what's left?"
+
+The **Colour** dropdown recolours the same panels to answer a different question.
+
+**Ignition energy** (default) — viridis on a log scale, as described above.
+
+**Test coverage (green/red)** — green where a measurement exists, red where the
+test plan says one should and doesn't. The background shades green→red by
+distance to the nearest record *in that slice* (a measurement at a different XO₂
+says nothing about whether this one has been run), and the planned conditions are
+drawn on top: **green rings = done, red crosses = still to run**. The caption
+gives the count.
+
+Which plan it checks against depends on the gas:
+
+| Gas | Target |
+|---|---|
+| reference | the full factorial sweep (36 conditions as configured) |
+| derived | the **16-anchor** set |
+
+Derived gases are measured against 16 anchors rather than 1 because the 1-anchor
+plan is satisfied the moment the gas has any record at all — it would always read
+"done" and answer nothing. So a gas characterized with a single anchor shows 15
+outstanding crosses, which is exactly the work the better transform would cost.
+
+This mode also works in 3-D, with one caveat stated in its caption: occlusion
+hurts more here, since a red node hidden behind a green one reads as done. Use the
+facets for anything you intend to act on.
+
+**Navigation.** The **mouse wheel zooms**. In the facet view it zooms about the
+cursor, so the point under the pointer stays put — and because the panels share
+axes, every facet zooms together, which is what keeps them comparable. In 3-D it
+shrinks the data box about its centre (there's no meaningful cursor anchor in a
+projection); drag to rotate. **Reset zoom** refits to the data. The colour bar
+ignores the wheel.
+
+**Layout.** The plot and the records list sit either side of a **draggable
+splitter**, weighted 10:1 toward the plot — the records list only needs three or
+four visible rows to be useful. The figure gets ~51 % of the tab at 950 px tall
+and more on a bigger monitor; drag the divider for more still.
+
+> Two Qt gotchas worth recording, since both made the figure render small and
+> neither is obvious: `FigureCanvasQTAgg` ships with a **Preferred** vertical
+> size policy, so it takes its size hint and never grows until you set it to
+> Expanding; and this tab is deliberately **not** wrapped in a `QScrollArea`,
+> because inside one the panel is sized to its minimum rather than the viewport
+> and stretch factors stop meaning anything.
+
+Redraw is ~0.6 s for a reference gas and ~1.4 s in compare mode. Two things keep
+it there: the per-fuel setup (fetching reference points, fitting the ratio field)
+is hoisted out of the per-pixel loop into `IgnitionEnergyTable.make_evaluator`,
+and the quadrilinear corner index is built once per field rather than per
+evaluation.
 
 ### Two ways in
 
@@ -369,9 +500,11 @@ simply have none, and load unchanged.
 
 ### Capacitor bank
 
-What the setpoint solver picks from. Still seeded with **placeholders** — until
-these are your real bank, every recommended voltage is fiction. Edit them via
-`View Raw Data`.
+What the setpoint solver picks from — **Capacitor Bank…** on the Ignition Energy
+tab. Still seeded with **placeholders**; until these are your real bank, every
+recommended voltage is fiction. The dialog reports the energy span the bank can
+actually deliver at max voltage, which is what tells you whether a target is
+reachable at all.
 
 ### MIE test integration (the test itself is future work)
 
@@ -404,8 +537,8 @@ Everything that call needs already exists:
 clearing the baseline noise is exactly "did it light?", and the ignition phase
 already computes peak-versus-3×-noise per shot.
 
-The interpolation is isolated in `core/ignition.py::_interpolate` (currently
-inverse-distance weighting) and can be swapped without touching callers.
+The interpolation is isolated in `core/mie_model.py` (quadrilinear with an IDW
+fallback) and can be swapped without touching callers.
 
 ## Editing the procedure (for a future V4)
 
@@ -477,10 +610,79 @@ The metering step in Appendix F/G is a single function,
 until SPT reading matches desired pressure", and the appendices now pass the
 right solenoid (`GCV` for gas, `LCV` for liquid) instead of GIV/LIPV.
 
-**The controller itself is still the placeholder** — `dose_to_pressure` does a
-naive open / poll / close fill and will overshoot on real hardware. The
-overdamped PID/PWM loop replaces only that function body; the appendices calling
-it don't change. This is the highest-value remaining piece of V3.
+**`dose_to_pressure` itself is still the placeholder** — it does a naive open /
+poll / close fill and will overshoot on real hardware. The **Fill Testing tab**
+(below) is where its replacement gets developed and compared; once a scheme is
+chosen there, it becomes that function's new body and the appendices calling it
+don't change.
+
+## Fill Testing tab
+
+Tunes and compares control schemes for **GCV only** — the metering solenoid
+`dose_to_pressure` will eventually drive — against a live SPT trace. Three
+columns: a second Manual Control Panel, the test configuration, and the chart.
+
+**What gets actuated.** The sequence matches Appendix G exactly except for the
+dosing step itself: open SPTV and the chosen supply valve, wait for the
+manifold to fill, open GIV, then the selected controller takes over — and it
+only ever commands GCV, nothing else. It does **not** run Appendix G's trailing
+`evacuate_manifold()`; doing that after every tuning iteration would make rapid
+A/B comparisons impractical, and it's one click away on the Procedures tab
+whenever you're actually done. The chamber is left holding gas near the target
+when a test finishes — only the valves return to default (see
+`core/fill_test_runner.py`).
+
+**Four control schemes** (`core/fill_control.py`), all just PWM duty-cycle
+generators since GCV is a plain on/off solenoid, not a proportional valve:
+
+| Scheme | Idea |
+|---|---|
+| Bang-bang | Today's baseline — full open until in-band, then shut. Kept so every other scheme has something to beat. |
+| Overdamped PID | Kp/Ki/Kd on error, output **is** the duty cycle — capped (`duty_max`) and integral-clamped so it can't slam the valve open, and forced to 0 once past target (no gain combination can reopen it). |
+| Staged (coarse-to-fine) | Full-ish duty far from target, a small duty that tapers to 0 near it. No gains to tune. |
+| Shrinking hysteresis band | Bang-bang whose on/off band narrows as the error shrinks. |
+
+Every knob on every scheme is declared once as a `ControllerParam` (range,
+decimals, step, tooltip) and the GUI form is generated from that — adding a
+fifth scheme needs no new UI code.
+
+**The on/off ceiling.** Bang-bang and the hysteresis band can only output duty
+0 or 1, so their overshoot floor is bounded below by
+`fill_rate × control_period` — the gas one full-open *period* admits — no
+matter how tight the band, because the decision is made once per period, not
+continuously. Only the fractional-duty schemes (PID, staged) can beat that
+floor; the other lever is a **shorter control period**, which is a top-level
+Fill Test setting, not per-controller. `tests_manual/check_fill_control.py`
+verifies both mechanisms directly (lag increases overshoot; a 10× shorter
+period shrinks the on/off floor by roughly 10×).
+
+**Simulated plant, only in `--simulate`.** In `--simulate`, SPT is a static
+injected value with no dynamics — nothing would ever visibly respond to GCV, so
+there'd be nothing to compare. `core/fill_plant_sim.py` substitutes a synthetic
+first-order-lag pressure response *for the reading only*; every valve is still
+actuated for real (or against `SimulatedRelayBackend`, exactly as everywhere
+else). The lag is what makes naive bang-bang overshoot in the simulation, same
+as the real system — set it to 0 and the mechanism-of-overshoot demonstration
+above shows the difference directly. This box doesn't appear at all outside
+`--simulate`; real hardware always reads the real SPT.
+
+**The chart** (`gui/fill_test_chart.py`) plots the SPT trace (solid) against the
+target (dashed) and tolerance band (shaded) — the literal "compare against SPT
+data" view — with duty underneath. Starting a new run fades the just-finished
+trace to grey rather than discarding it, so switching controllers (or retuning
+one) puts both traces on the same axes for a direct before/after comparison.
+
+**Hardware safety.** A fill test and queued automation both actuate the shared
+`Hardware` object from their own thread. `Hardware.actuation_lock` is what
+prevents them from doing it at the same time: `ProcedureEngine._run_job`
+acquires it non-blocking and defers the job (logging why, once, not spammed)
+if a fill test holds it; `FillTestRunner.run()` does the same in the other
+direction, refusing to start with a clear message rather than blocking. This
+panel also refuses to start outright if `engine.is_running`, so the common case
+never even reaches the lock. Manual Control (both instances), the Relay Map,
+and the Terminal's typed commands all lock while *either* is running, from one
+shared `MainWindow._refresh_hw_lock_ui()` so the two triggers can't disagree
+about the lock state.
 
 ## Verifying
 
@@ -490,6 +692,7 @@ python -m tests_manual.check_relay_map                   # relay/role override l
 python -m tests_manual.check_dpt                         # DPT calibration + capture
 python -m tests_manual.check_combustion                  # stoichiometry math
 python -m tests_manual.check_ignition                    # energy lookup + setpoint
+python -m tests_manual.check_fill_control                # fill controllers, plant, hardware-lock safety
 python -m tests_manual.run_appendix_simulated <name> --simulate
 python -m tests_manual.run_master_phase_simulated        # full engine run, headless
 ```

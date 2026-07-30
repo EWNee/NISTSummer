@@ -6,10 +6,13 @@ tests) and so MainWindow stays about layout, not construction.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+
+logger = logging.getLogger(__name__)
 
 from core.ignition import IgnitionEnergyTable
 from core.logging_setup import setup_logging
@@ -99,6 +102,14 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
     # instance is what makes a measurement visible to the next sweep, and to the
     # GUI, without a reload.
     ignition_table = IgnitionEnergyTable.load(_IGNITION_TABLE)
+    # The table classifies a derived fuel as hydrocarbon vs fluorinated from
+    # numF in the gamma table, to pick which reference space it scales off.
+    try:
+        from core.combustion import GammaTable
+        ignition_table.gamma_table = GammaTable.load(_FUELS_GAMMA)
+    except Exception as e:
+        logger.warning("Could not load the gamma table for fuel classification "
+                       "(%s); falling back to name-based classification.", e)
     engine.ctx.ignition_table = ignition_table
 
     return EngineStack(

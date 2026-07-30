@@ -11,6 +11,8 @@
   - Procedures:         start-of-session and end-of-session sequences, the
                         individual appendices grouped by when you'd use them,
                         and the Relay Map (collapsed) for rig wiring.
+  - Fill Testing:       tune and compare GCV fill-control schemes against a
+                        live SPT trace; see gui/fill_test_panel.py.
   - Ignition Energy:    the condition -> ignition-energy map the sweep reads
                         from, plus a lookup query and manual MIE entry.
   - Lab Notes:          persistent freeform notebook.
@@ -45,6 +47,8 @@ from PySide6.QtWidgets import (
 )
 
 from gui.engine_bridge import EngineBridge
+from gui.fill_test_chart import FillTestChart
+from gui.fill_test_panel import FillTestPanel
 from gui.ignition_energy_panel import IgnitionEnergyPanel
 from gui.job_queue_panel import JobQueuePanel
 from gui.lab_notes_panel import LabNotesPanel
@@ -62,8 +66,9 @@ from gui.timing_panel import TimingPanel
 _TAB_CONTROL_CENTER = 0
 _TAB_SWEEP = 1
 _TAB_PROCEDURES = 2
-_TAB_IGNITION_ENERGY = 3
-_TAB_LAB_NOTES = 4
+_TAB_FILL_TESTING = 3
+_TAB_IGNITION_ENERGY = 4
+_TAB_LAB_NOTES = 5
 
 _ROOT = Path(__file__).resolve().parent.parent
 _LAB_NOTES_PATH = _ROOT / "lab_notes.md"
@@ -72,6 +77,7 @@ _LAB_NOTES_PATH = _ROOT / "lab_notes.md"
 class MainWindow(QMainWindow):
     def __init__(self, *, simulate=False):
         super().__init__()
+        self.simulate = simulate
         self.setWindowTitle("2L Chamber — Automated Control"
                             + ("  [SIMULATE]" if simulate else ""))
         self.resize(1600, 950)
@@ -116,6 +122,30 @@ class MainWindow(QMainWindow):
             stack.ignition_table, gamma_table=self.sweep_builder._gamma,
             sweep_builder=self.sweep_builder, engine=self.engine, log_fn=self._log)
 
+        # A second Manual Control Panel instance for the Fill Testing tab --
+        # NOT a reparent of self.manual_panel. A Qt widget can only live in one
+        # layout, which is exactly why Job Queue/Terminal used to be shared
+        # with a reparenting dance and no longer are (see the module
+        # docstring); a second instance sidesteps that entirely. This is safe
+        # to duplicate where SensorDeck would NOT be: its 250ms poll only
+        # re-reads already-loaded Python attributes (is_elevated/state_label),
+        # never touches the relay backend, so two instances cost nothing beyond
+        # a second small QTimer -- unlike SensorDeck, which does real serial/
+        # camera I/O per gauge and was deliberately made single-instance for
+        # that reason.
+        self.manual_panel_fill = ManualControlPanel(self.hw, log_fn=self._log)
+
+        self.fill_test = FillTestPanel(self.hw, self.engine, simulate=self.simulate,
+                                       log_fn=self._log)
+        self.fill_test_chart = FillTestChart()
+        self.fill_test.run_started.connect(
+            lambda target, tol: self.fill_test_chart.start_run(
+                target_torr=target, tolerance_torr=tol))
+        self.fill_test.sample_ready.connect(
+            lambda s: self.fill_test_chart.add_sample(s.t, s.pressure, s.duty))
+        self.fill_test.run_finished.connect(lambda _r: self.fill_test_chart.flush_now())
+        self.fill_test.running_changed.connect(self._on_fill_test_running_changed)
+
         self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
 
         self._build_tabs()
@@ -135,7 +165,12 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._build_control_center_tab(), "Control Center")
         self.tabs.addTab(self._scroll(self.sweep_builder), "Equivalence Sweep")
         self.tabs.addTab(self._scroll(self.procedures), "Procedures")
-        self.tabs.addTab(self._scroll(self.ignition_energy), "Ignition Energy")
+        self.tabs.addTab(self._build_fill_test_tab(), "Fill Testing")
+        # NOT wrapped in a scroll area: inside one, the panel is sized to its
+        # minimum rather than to the viewport, so the plot's stretch factor
+        # stops meaning anything and the figure ends up tiny. This tab manages
+        # its own vertical space instead.
+        self.tabs.addTab(self.ignition_energy, "Ignition Energy")
         self.tabs.addTab(self.lab_notes, "Lab Notes")
 
         self.tabs.currentChanged.connect(self._on_tab_changed)
@@ -162,6 +197,31 @@ class MainWindow(QMainWindow):
 
         return page
 
+    def _build_fill_test_tab(self):
+        """Manual Control | fill-test config | live SPT-vs-target chart.
+
+        No Job Queue and no Sensor Deck here: this tab's whole point is a
+        single closed-loop test, and the chart already shows the one gauge
+        that matters (SPT) at full resolution -- a second, independently
+        polling gauge panel would just contend with the same physical gauge
+        for no benefit."""
+        page = QWidget()
+        root = QHBoxLayout(page)
+
+        left = QVBoxLayout()
+        left.addWidget(self._scroll(self.manual_panel_fill))
+        root.addLayout(left, stretch=3)
+
+        middle = QVBoxLayout()
+        middle.addWidget(self._scroll(self.fill_test))
+        root.addLayout(middle, stretch=3)
+
+        right = QVBoxLayout()
+        right.addWidget(self.fill_test_chart)
+        root.addLayout(right, stretch=4)
+
+        return page
+
     def _on_tab_changed(self, index):
         # Flush lab notes on every tab switch (no-op if nothing's unsaved) --
         # don't rely solely on the debounce timer for data as easy to lose as
@@ -185,20 +245,33 @@ class MainWindow(QMainWindow):
         self.bridge.error.connect(self.message_window.show_error)
         self.bridge.prompt_user.connect(self.message_window.show_prompt)
         self.bridge.automation_running_changed.connect(self._on_running_changed)
+        self.bridge.automation_running_changed.connect(self.fill_test.on_engine_running_changed)
         self.bridge.step_started.connect(self.job_queue.on_step_started)
         self.bridge.step_finished.connect(self.job_queue.on_step_finished)
         self.bridge.queue_changed.connect(self.job_queue.refresh_queue)
 
     def _on_running_changed(self, running):
-        if running:
-            self.manual_panel.lock()
-            self.terminal.set_commands_enabled(False)
-        else:
-            self.manual_panel.unlock()
-            self.terminal.set_commands_enabled(True)
+        self._refresh_hw_lock_ui()
         self.job_queue.on_running_changed(running)
+
+    def _on_fill_test_running_changed(self, _running):
+        self._refresh_hw_lock_ui()
+
+    def _refresh_hw_lock_ui(self):
+        """Single source of truth for who currently holds the hardware:
+        queued automation (self.engine) and the Fill Testing tab both actuate
+        the same relays from their own thread (see hardware.registry.Hardware.
+        actuation_lock), and either one running must lock the same UI --
+        recomputing from both flags every time either changes means the two
+        callers can never race each other into disagreeing about the lock
+        state."""
+        busy = self.engine.is_running or self.fill_test.is_running
+        reason = "automation running" if self.engine.is_running else "fill test running"
+        for panel in (self.manual_panel, self.manual_panel_fill):
+            panel.lock(reason=reason) if busy else panel.unlock()
+        self.terminal.set_commands_enabled(not busy)
         # Never let a relay be reassigned out from under a running step.
-        self.relay_map.set_locked(running)
+        self.relay_map.set_locked(busy)
 
     def _on_relay_map_changed(self):
         """Roles drive which valves the Equivalence Sweep offers, so rebuild its
@@ -207,6 +280,7 @@ class MainWindow(QMainWindow):
         component object whose relay_num was just updated in place."""
         self.sweep_builder.refresh_valves()
         self.procedures.refresh()
+        self.fill_test.refresh_gas_valves()
 
     def _log(self, message):
         self.terminal.log(message)

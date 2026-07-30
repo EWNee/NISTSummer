@@ -19,6 +19,7 @@ hardcoded valve lists in combustion.py and the recipe/sweep panels.
 from __future__ import annotations
 
 import logging
+import threading
 from pathlib import Path
 
 import yaml
@@ -61,6 +62,14 @@ class Hardware:
         self._components: dict[str, object] = {}
         self.overrides_path = (Path(overrides_path) if overrides_path
                                else relay_map.default_path())
+        # Whoever is actually driving relays right now holds this: the
+        # ProcedureEngine's job worker, or the Fill Testing tab's runner. Both
+        # are their own thread, both actuate through THIS object, and nothing
+        # upstream of either one previously stopped them from doing so at the
+        # same time -- acquire non-blocking before actuating, refuse to start
+        # if you can't get it. See ProcedureEngine._run_job and
+        # core.fill_test_runner.FillTestRunner.run.
+        self.actuation_lock = threading.Lock()
         self._load(Path(config_path) if config_path else _DEFAULT_CONFIG)
         if apply_overrides:
             self._apply_overrides()
