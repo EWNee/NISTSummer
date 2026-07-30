@@ -97,7 +97,16 @@ class ManualControlPanel(QGroupBox):
 
     # -- actuation -----------------------------------------------------------
     def _toggle(self, label):
-        if self._locked or label in self._busy:
+        """Command the opposite of whatever's currently commanded.
+
+        Deliberately does NOT block on `label in self._busy`: a motor-ball
+        valve's travel-time wait (hardware/components.py::AC._actuation_wait)
+        happens AFTER the relay is already flipped and `is_elevated` already
+        updated, so a click mid-travel reads the just-commanded direction and
+        reverses it immediately -- the relay responds right away even though
+        the previous click's background thread is still sleeping out its
+        travel-time bookkeeping."""
+        if self._locked:
             return
         c = self._hw[label]
         if isinstance(c, ManualAC):
@@ -109,7 +118,6 @@ class ManualControlPanel(QGroupBox):
         desired_elevate = not c.is_elevated
         self._busy.add(label)
         btn = self._buttons[label]
-        btn.setEnabled(False)
         btn.setStyleSheet(_BUSY_STYLE)
         threading.Thread(target=self._actuate, args=(label, desired_elevate),
                          daemon=True).start()

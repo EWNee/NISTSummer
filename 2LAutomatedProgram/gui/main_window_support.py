@@ -78,7 +78,7 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
     # the display. They never hold the DAQ channel at the same time -- the
     # Sensors panel stops polling DPT while a capture is armed.
     dpt_recorder = DptRecorder(config=dpt_config, simulate=simulate)
-    hw = Hardware(backend, sensor_hub=hub, dpt_sensor=dpt)
+    hw = Hardware(backend, sensor_hub=hub, dpt_sensor=dpt, timings=timings)
     ignition = IgnitionSystem(hw["HVPS"])
 
     g = timings.get("global", {})

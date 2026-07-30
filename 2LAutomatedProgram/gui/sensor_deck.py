@@ -84,6 +84,13 @@ class _SensorTile(QGroupBox):
         self._decimals = decimals
         self._last_value = None
         self._last_time = None
+        # Value/time at the start of the current run of unchanged readings --
+        # lets a drift too slow for the sensor's resolution to register between
+        # consecutive polls (e.g. a vacuum hold ticking up 0.1 Torr only once
+        # every ~30s) still show up as a rate, instead of the instantaneous
+        # line reading 0 for 29 polls then spiking on the 30th.
+        self._window_start_value = None
+        self._window_start_time = None
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         layout = QVBoxLayout(self)
@@ -94,9 +101,21 @@ class _SensorTile(QGroupBox):
         self.value_label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.value_label, stretch=1)
 
+        # Average rate since the reading last actually changed -- shown above
+        # the instantaneous rates since it's the useful number precisely when
+        # they're not (a held-steady reading with sub-resolution drift).
+        self.avg_rate_label = QLabel("")
+        self.avg_rate_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.avg_rate_label)
+
         self.rate_label = QLabel("")
         self.rate_label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.rate_label)
+
+        # Same instantaneous slope as rate_label, rescaled to Torr/hour.
+        self.rate_hr_label = QLabel("")
+        self.rate_hr_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.rate_hr_label)
 
         self.status_label = QLabel("Idle")
         self.status_label.setAlignment(Qt.AlignCenter)
@@ -121,7 +140,9 @@ class _SensorTile(QGroupBox):
         s = _LABEL_PT.get(tile_count, 10)
         self._value_pt = v
         self._apply_value_style()
+        self.avg_rate_label.setStyleSheet(f"font-size: {s}px; color: {theme.hint()};")
         self.rate_label.setStyleSheet(f"font-size: {s}px; color: {theme.hint()};")
+        self.rate_hr_label.setStyleSheet(f"font-size: {s}px; color: {theme.hint()};")
         self.status_label.setStyleSheet(f"font-size: {s}px; color: {theme.hint()};")
 
     _value_state = _STATE_IDLE
@@ -141,17 +162,23 @@ class _SensorTile(QGroupBox):
     def show_busy(self, message):
         self.value_label.setText("capturing…")
         self._set_value_state(_STATE_WARN)
+        self.avg_rate_label.setText("")
         self.rate_label.setText("")
+        self.rate_hr_label.setText("")
         self.status_label.setText(message)
 
     def show_value(self, value, *, unit="Torr", signed=False, note=""):
         if value is None:
             self.value_label.setText(f"-- {unit}")
             self._set_value_state(_STATE_ERROR)
+            self.avg_rate_label.setText("")
             self.rate_label.setText("")
+            self.rate_hr_label.setText("")
             self.status_label.setText(note or "No reading")
             self._last_value = None
             self._last_time = None
+            self._window_start_value = None
+            self._window_start_time = None
             return
 
         now = time.monotonic()
@@ -160,6 +187,25 @@ class _SensorTile(QGroupBox):
             if dt > 0:
                 rate = (value - self._last_value) / dt
                 self.rate_label.setText(f"{rate:+.{self._decimals}f} {unit}/s")
+                self.rate_hr_label.setText(f"{rate * 3600:+.{self._decimals}f} {unit}/hr")
+
+        # A run of unchanged readings just broke: report the average rate over
+        # the whole run that just ended, and start timing the next one. This
+        # stays on display until the NEXT run ends, rather than resetting to
+        # (a meaningless) zero the instant the run starts.
+        if self._window_start_value is None:
+            self._window_start_value = value
+            self._window_start_time = now
+        elif value != self._window_start_value:
+            window_dt = now - self._window_start_time
+            if window_dt > 0:
+                avg_rate = (value - self._window_start_value) / window_dt
+                self.avg_rate_label.setText(
+                    f"avg {avg_rate * 3600:+.{self._decimals}f} {unit}/hr "
+                    f"(over {window_dt:.0f}s)")
+            self._window_start_value = value
+            self._window_start_time = now
+
         self._last_value = value
         self._last_time = now
 
@@ -171,9 +217,13 @@ class _SensorTile(QGroupBox):
     def reset(self):
         self._last_value = None
         self._last_time = None
+        self._window_start_value = None
+        self._window_start_time = None
         self.value_label.setText("--")
         self._set_value_state(_STATE_IDLE)
+        self.avg_rate_label.setText("")
         self.rate_label.setText("")
+        self.rate_hr_label.setText("")
         self.status_label.setText("Idle")
 
 

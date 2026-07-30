@@ -24,11 +24,16 @@
 #   reserved          - excluded from the component model entirely (watchdog)
 #
 # valve_type mirrors ProcedureV3's new "Valve Type" column (motor_ball /
-# solenoid / three_way). It is descriptive only -- actuation is identical for
-# all of them -- but it records WHY GCV and LCV are the metering valves: they
-# are the only fast solenoids, so they are the ones the PID dosing loop
+# solenoid / three_way). It drives actuation timing: motor_ball valves get the
+# travel-time wait (config/timings.yaml global.motor_valve_open_sec/
+# motor_valve_close_sec, currently 5.2s each) after every open/close, everywhere
+# they're actuated -- procedures, the manual control panel, the terminal. This
+# is also WHY GCV and LCV are the metering valves: they are the only fast
+# solenoids (no travel-time wait), so they are the ones the PID dosing loop
 # modulates (Appendix F/G), while the motor/ball valves are opened once and
-# left open for the duration of a step.
+# left open for the duration of a step. Editable per-component from the Relay
+# Map tab's "Valve type" dropdown (kind: valve components only); overrides land
+# in config/relay_map.yaml, same as relay numbers and roles.
 #
 # roles drive which valves the GUI offers for which purpose, so no valve list is
 # hardcoded in Python:

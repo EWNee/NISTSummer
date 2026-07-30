@@ -16,6 +16,7 @@ control_gui.py's RelayPanel already makes.
 from __future__ import annotations
 
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,11 @@ class AC:
         self.group = group
         self.kind = kind
         self._elevated = False   # every component starts assumed in default state
+        self._ctx = None
+        # Motor-ball valve travel time. Set by hardware/registry.py from
+        # valve_type + timings.yaml; stays 0 for solenoids and non-valves.
+        self.open_delay_sec = 0.0
+        self.close_delay_sec = 0.0
 
     @property
     def is_elevated(self) -> bool:
@@ -50,15 +56,31 @@ class AC:
     def state_label(self) -> str:
         return self.elevated_label if self._elevated else self.default_label
 
+    def bind_context(self, ctx):
+        """So elevate()/default() can skip their travel-time wait in skip_waits
+        (soft test) mode. Bound once, to every AC, when the engine is built
+        (hardware/registry.py::Hardware.bind_context) -- shared by the manual
+        control panel and terminal, since they actuate the same components."""
+        self._ctx = ctx
+
+    def _actuation_wait(self, seconds):
+        if seconds <= 0:
+            return
+        if self._ctx is not None and self._ctx.skip_waits:
+            return
+        time.sleep(seconds)
+
     def elevate(self):
         self._backend.set(self.relay_num, True)
         self._elevated = True
         logger.info("%s -> %s (elevated)", self.label, self.elevated_label)
+        self._actuation_wait(self.open_delay_sec)
 
     def default(self):
         self._backend.set(self.relay_num, False)
         self._elevated = False
         logger.info("%s -> %s (default)", self.label, self.default_label)
+        self._actuation_wait(self.close_delay_sec)
 
     def is_default_state(self):
         """True if in default state. Never None for a real AC (state is tracked)."""

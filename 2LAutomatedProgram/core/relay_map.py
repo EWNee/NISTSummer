@@ -40,6 +40,12 @@ SINGLETON_ROLES = ("oxidizer_o2", "oxidizer_n2")
 
 ALL_ROLES = ("supply", "fuel") + SINGLETON_ROLES
 
+# Valve types the Relay Map tab's dropdown offers (kind == "valve" components
+# only -- three-way valves, pumps, etc. aren't this kind of motor/solenoid
+# choice). Drives actuation delay: see hardware/components.py::AC.elevate/default
+# and hardware/registry.py::Hardware._apply_valve_delay.
+VALVE_TYPES = ("motor_ball", "solenoid")
+
 MIN_RELAY = 1
 MAX_RELAY = 32
 
@@ -53,11 +59,12 @@ def default_path() -> Path:
 
 
 def load(path=None) -> dict:
-    """Return {"relays": {label: int|None}, "roles": {label: [str]}}.
+    """Return {"relays": {label: int|None}, "roles": {label: [str]},
+    "valve_types": {label: str}}.
 
     Always returns the full shape, even when the file is missing."""
     path = Path(path) if path else _DEFAULT_PATH
-    empty = {"relays": {}, "roles": {}}
+    empty = {"relays": {}, "roles": {}, "valve_types": {}}
     if not path.exists():
         return empty
     try:
@@ -71,17 +78,20 @@ def load(path=None) -> dict:
 
     relays = raw.get("relays") or {}
     roles = raw.get("roles") or {}
+    valve_types = raw.get("valve_types") or {}
     if not isinstance(relays, dict):
         relays = {}
     if not isinstance(roles, dict):
         roles = {}
+    if not isinstance(valve_types, dict):
+        valve_types = {}
     # Normalize: roles values are always lists of strings.
     roles = {k: list(v) if isinstance(v, (list, tuple)) else [v]
              for k, v in roles.items() if v is not None}
-    return {"relays": relays, "roles": roles}
+    return {"relays": relays, "roles": roles, "valve_types": valve_types}
 
 
-def save(relays: dict, roles: dict, path=None) -> Path:
+def save(relays: dict, roles: dict, path=None, valve_types: dict | None = None) -> Path:
     """Write the override file, omitting anything empty.
 
     `relays` maps label -> relay number or None (None = deliberately unwired,
@@ -92,6 +102,8 @@ def save(relays: dict, roles: dict, path=None) -> Path:
         doc["relays"] = dict(relays)
     if roles:
         doc["roles"] = {k: list(v) for k, v in roles.items()}
+    if valve_types:
+        doc["valve_types"] = dict(valve_types)
 
     header = (
         "# LOCAL OVERRIDES for config/components.yaml -- written by the GUI's\n"
@@ -133,5 +145,16 @@ def validate(assignments: dict) -> None:
             problems.append(f"relay {relay} is assigned to both {seen[relay]} and {label}")
             continue
         seen[relay] = label
+    if problems:
+        raise RelayMapError("\n".join(problems))
+
+
+def validate_valve_types(valve_types: dict) -> None:
+    """Check a {label: valve_type} assignment against VALVE_TYPES.
+
+    A defensive backstop -- the GUI dropdown only ever offers legal values --
+    so a bad map can't silently reach the override file."""
+    problems = [f"{label}: valve type {vt!r} is not one of {VALVE_TYPES}"
+                for label, vt in sorted(valve_types.items()) if vt not in VALVE_TYPES]
     if problems:
         raise RelayMapError("\n".join(problems))

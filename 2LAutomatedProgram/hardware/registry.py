@@ -24,7 +24,7 @@ from pathlib import Path
 
 import yaml
 
-from core import relay_map
+from core import relay_map, sensor_prefs
 from hardware.components import (
     AC,
     ManualAC,
@@ -42,11 +42,16 @@ _DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "config" / "component
 # kinds that are excluded from the component tree entirely (owned elsewhere).
 _RESERVED_KINDS = {"reserved"}
 
+# Fallback motor-ball travel time if timings.yaml is supplied but doesn't
+# define these keys. See hardware/components.py::AC.elevate/default.
+_DEFAULT_MOTOR_OPEN_SEC = 15
+_DEFAULT_MOTOR_CLOSE_SEC = 15
+
 
 class Hardware:
     def __init__(self, relay_backend, sensor_hub=None, *,
                  config_path=None, dpt_sensor=None, overrides_path=None,
-                 apply_overrides=True):
+                 apply_overrides=True, timings=None, spt_gauge_path=None):
         """
         :param relay_backend: object with .set(relay_num_1_32, on: bool) -> bool
         :param sensor_hub: object exposing named gauge readers (see hardware/sensors.py);
@@ -55,13 +60,24 @@ class Hardware:
         :param overrides_path: config/relay_map.yaml (defaults to the standard location).
         :param apply_overrides: set False to load pure procedure defaults (used by
                                 the config smoke test, which validates the doc mirror).
+        :param timings: parsed timings.yaml, used only for motor-ball valve travel
+                        time. Left None (the default in every test/smoke script)
+                        means motor-ball valves actuate with no delay -- only the
+                        real GUI wiring (gui/main_window_support.py) passes this.
+        :param spt_gauge_path: config/spt_gauge.yaml (defaults to the standard
+                               location). Which real gauge (mensor/baritron/omega)
+                               hw["SPT"] reads -- see core/sensor_prefs.py.
         """
         self._backend = relay_backend
         self._sensor_hub = sensor_hub
         self._dpt_sensor = dpt_sensor
+        self._timings = timings or {}
         self._components: dict[str, object] = {}
         self.overrides_path = (Path(overrides_path) if overrides_path
                                else relay_map.default_path())
+        self.spt_gauge_path = (Path(spt_gauge_path) if spt_gauge_path
+                               else sensor_prefs.default_path())
+        self._spt_gauge = sensor_prefs.load(self.spt_gauge_path)
         # Whoever is actually driving relays right now holds this: the
         # ProcedureEngine's job worker, or the Fill Testing tab's runner. Both
         # are their own thread, both actuate through THIS object, and nothing
@@ -90,11 +106,27 @@ class Hardware:
             component.procedure_relay = spec.get("relay")
             component.procedure_roles = list(spec.get("roles") or [])
             component.roles = list(component.procedure_roles)
-            component.valve_type = spec.get("valve_type")
+            component.procedure_valve_type = spec.get("valve_type")
+            component.valve_type = component.procedure_valve_type
+            self._apply_valve_delay(component)
             component.note = spec.get("note", "")
             self._components[label] = component
 
         logger.info("Loaded %d components from %s", len(self._components), config_path.name)
+
+    def _apply_valve_delay(self, component):
+        """Set open_delay_sec/close_delay_sec from valve_type + timings.yaml.
+
+        Motor-ball valves take real time to travel; solenoids (GCV, LCV) don't.
+        Re-run whenever valve_type changes (load, override, live reassignment)
+        so the two never drift apart."""
+        if not self._timings or getattr(component, "valve_type", None) != "motor_ball":
+            component.open_delay_sec = 0.0
+            component.close_delay_sec = 0.0
+            return
+        g = self._timings.get("global", {})
+        component.open_delay_sec = g.get("motor_valve_open_sec", _DEFAULT_MOTOR_OPEN_SEC)
+        component.close_delay_sec = g.get("motor_valve_close_sec", _DEFAULT_MOTOR_CLOSE_SEC)
 
     def _apply_overrides(self):
         overrides = relay_map.load(self.overrides_path)
@@ -113,6 +145,14 @@ class Hardware:
                                label)
                 continue
             component.roles = list(roles)
+        for label, valve_type in overrides.get("valve_types", {}).items():
+            component = self._components.get(label)
+            if component is None:
+                logger.warning("relay_map.yaml overrides valve type for unknown component %r; "
+                               "ignoring.", label)
+                continue
+            component.valve_type = valve_type
+            self._apply_valve_delay(component)
 
     def _build(self, label, spec, kind):
         common = dict(
@@ -156,9 +196,30 @@ class Hardware:
         def reader():
             if self._sensor_hub is None:
                 return None
+            # Read exactly the operator-selected gauge if it's one of this
+            # component's valid backends (see core/sensor_prefs.py) -- e.g. an
+            # SPT reading should not silently fall back to a DIFFERENT physical
+            # gauge than the one selected. Falls back to the hub's own
+            # preference order only for a sensor with no selection of its own.
+            if backends and self._spt_gauge in backends:
+                return self._sensor_hub.read(self._spt_gauge)
             return self._sensor_hub.read_primary(backends)
 
         return SC(label, reader, description=description, unit=unit, group=group)
+
+    # -- SPT gauge selection ---------------------------------------------------
+    @property
+    def spt_gauge(self) -> str:
+        """Which physical gauge hw["SPT"] currently reads from."""
+        return self._spt_gauge
+
+    def set_spt_gauge(self, gauge: str) -> None:
+        """Change the live selection -- takes effect on the very next read, no
+        component rebuild needed (the reader above reads self._spt_gauge fresh
+        each call). Does NOT persist; call core.sensor_prefs.save() for that."""
+        if gauge not in sensor_prefs.GAUGES:
+            raise ValueError(f"{gauge!r} is not one of {sensor_prefs.GAUGES}")
+        self._spt_gauge = gauge
 
     # -- access --------------------------------------------------------------
     def __getitem__(self, label):
@@ -174,10 +235,13 @@ class Hardware:
         return self._components.get(label, default)
 
     def bind_context(self, ctx):
-        """Give every manual component the run context so its prompts route to
-        the GUI/CLI. Called by the engine before a job runs."""
+        """Give every AC the run context: manual components need it for their
+        operator prompts, and every AC needs it so motor-ball valve travel-time
+        waits can be fast-forwarded in skip_waits (soft test) mode. Called by
+        the engine before a job runs; shared by the manual/terminal panels
+        since they actuate the same Hardware instance."""
         for c in self._components.values():
-            if isinstance(c, ManualAC):
+            if isinstance(c, AC):
                 c.bind_context(ctx)
 
     def actuators(self):
@@ -235,13 +299,14 @@ class Hardware:
         return [(label, c) for label, c in self._components.items()
                 if isinstance(c, AC) and not isinstance(c, ManualAC)]
 
-    def apply_map(self, relays: dict, roles: dict):
-        """Apply a validated relay/role map in place.
+    def apply_map(self, relays: dict, roles: dict, valve_types: dict | None = None):
+        """Apply a validated relay/role/valve-type map in place.
 
-        Called by the Relay Map tab after core.relay_map.validate() passes, so
-        the change takes effect without restarting. Components are only ever
-        reassigned while automation is idle (the tab is locked during a run),
-        so no component can change relay mid-actuation."""
+        Called by the Relay Map tab after core.relay_map.validate() (and
+        .validate_valve_types()) passes, so the change takes effect without
+        restarting. Components are only ever reassigned while automation is
+        idle (the tab is locked during a run), so no component can change
+        relay mid-actuation."""
         for label, relay in relays.items():
             component = self._components.get(label)
             if component is not None:
@@ -250,3 +315,8 @@ class Hardware:
             component = self._components.get(label)
             if component is not None:
                 component.roles = list(role_list)
+        for label, valve_type in (valve_types or {}).items():
+            component = self._components.get(label)
+            if component is not None:
+                component.valve_type = valve_type
+                self._apply_valve_delay(component)

@@ -1,0 +1,5 @@
+# Which physical gauge is authoritative for hw["SPT"] reads, set from
+# the Relay Map tab's "Working pressure sensor" dropdown. DPT is a
+# separate sensor (dynamic, ignition-shot capture) and is not part of
+# this choice.
+gauge: baritron

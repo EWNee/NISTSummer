@@ -1,0 +1,13 @@
+# LOCAL OVERRIDES for config/components.yaml -- written by the GUI's
+# "Relay Map" tab. Only components that differ from ProcedureV3's
+# Table 1 appear here; everything else follows the procedure default.
+#
+# Delete this file (or press "Reset to Procedure Defaults") to go back
+# to exactly what the procedure specifies.
+relays:
+  V1: 2
+  V2: 1
+valve_types:
+  HFGV: solenoid
+  V2: solenoid
+  VRV: solenoid

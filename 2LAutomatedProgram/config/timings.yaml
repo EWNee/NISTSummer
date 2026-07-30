@@ -12,6 +12,12 @@ global:
   watchdog_off_sec: 44.75
   default_state_poll_sec: 0.5
   sensor_poll_sec: 1.0        # default polling interval for wait_until_* helpers
+  # Motor-ball valve travel time (Relay Map tab's "Valve type" column). The
+  # automation sleeps this long after commanding a motor_ball valve open/closed
+  # before moving on, everywhere it's actuated (procedures, manual panel,
+  # terminal). Solenoid valves (GCV, LCV) are not motor_ball, so they get none.
+  motor_valve_open_sec: 15
+  motor_valve_close_sec: 15
 
 # --- Appendix A ---
 air_flush_chamber:
