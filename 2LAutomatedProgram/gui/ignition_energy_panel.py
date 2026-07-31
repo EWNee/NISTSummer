@@ -4,12 +4,17 @@ Laid out for the size this table is heading for (~1000 conditions), which is a
 different problem from the handful it started with. Three zones, top to bottom:
 
   1. QUERY -- "what energy should I use?". The read path, used every time you
-     plan a sweep, so it sits at the top and is always visible.
+     plan a sweep, so it sits at the top, expanded by default.
   2. COVERAGE MAP -- a phi-vs-pressure scatter of one (fuel, oxidizer) surface.
      At a thousand records the useful question is "where are the holes?", which
      is spatial; a list can say a point exists but only a map shows that a
      region doesn't. Clicking a point selects it below.
   3. RECORDS -- a FILTERED view, never the whole table. Read-only by default.
+
+All three boxes are checkable QGroupBoxes -- unchecking one collapses it to just
+its title bar, which is how you get more than three or four visible rows out of
+the records grid without shrinking the plot: collapse Query and/or Coverage and
+the splitter gives their reclaimed space to whichever box stays open.
 
 WHY THE GRID IS READ-ONLY. Records are measurements: you append them, you delete
 ones you don't trust, you annotate them. Inline cell editing over a thousand
@@ -86,6 +91,7 @@ class IgnitionEnergyPanel(QWidget):
         self._engine = engine
         self._log = log_fn or (lambda m: None)
         self._shown = []           # records currently listed, in row order
+        self._split = None         # set below; query box's toggle reads it lazily
 
         root = QVBoxLayout(self)
         root.addWidget(self._build_query_box())
@@ -97,6 +103,7 @@ class IgnitionEnergyPanel(QWidget):
         # drag the divider to whatever suits the monitor.
         split = QSplitter(Qt.Vertical)
         split.setChildrenCollapsible(False)
+        self._split = split    # collapsible boxes nudge it to redistribute space
         split.addWidget(self._build_map_box())
         split.addWidget(self._build_records_box())
         # Heavily biased toward the plot -- the records list needs three or four
@@ -111,10 +118,32 @@ class IgnitionEnergyPanel(QWidget):
 
         self.reload()
 
+    def _make_collapsible(self, box, content):
+        """Wire a checkable QGroupBox to actually collapse, not just hide its
+        content. Hiding `content` alone leaves the box's height unchanged --
+        QSplitter panes hold whatever size they were last given and don't
+        re-measure just because a child's size hint shrank. Clamping the box's
+        maximumHeight to its collapsed size hint, then nudging the splitter to
+        re-apply its sizes, is what actually frees the space for the other panes.
+        """
+        def on_toggled(checked):
+            content.setVisible(checked)
+            box.setMaximumHeight(16777215 if checked else box.sizeHint().height())
+            if self._split is not None:
+                self._split.setSizes(self._split.sizes())
+        box.toggled.connect(on_toggled)
+
     # ------------------------------------------------------------------ query
     def _build_query_box(self):
         box = QGroupBox("What energy should I use?")
+        box.setCheckable(True)
+        box.setChecked(True)
         outer = QVBoxLayout(box)
+
+        content = QWidget()
+        self._make_collapsible(box, content)
+        outer.addWidget(content)
+        outer = QVBoxLayout(content)
 
         row = QHBoxLayout()
         self.q_fuel = QComboBox()
@@ -229,7 +258,14 @@ class IgnitionEnergyPanel(QWidget):
         # Expanding, so the stretch factor in the parent layout actually gives
         # this box the spare height instead of leaving it at its size hint.
         box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        box.setCheckable(True)
+        box.setChecked(True)
         outer = QVBoxLayout(box)
+
+        content = QWidget()
+        self._make_collapsible(box, content)
+        outer.addWidget(content)
+        outer = QVBoxLayout(content)
         # Every pixel of chrome here comes straight off the figure.
         outer.setContentsMargins(6, 4, 6, 4)
         outer.setSpacing(4)
@@ -294,7 +330,14 @@ class IgnitionEnergyPanel(QWidget):
     # ---------------------------------------------------------------- records
     def _build_records_box(self):
         box = QGroupBox("Records")
+        box.setCheckable(True)
+        box.setChecked(True)
         outer = QVBoxLayout(box)
+
+        content = QWidget()
+        self._make_collapsible(box, content)
+        outer.addWidget(content)
+        outer = QVBoxLayout(content)
 
         filt = QHBoxLayout()
         filt.addWidget(QLabel("Show:"))

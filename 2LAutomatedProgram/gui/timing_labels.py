@@ -14,7 +14,7 @@ _UNIT_SUFFIXES = [
 ]
 
 _ACRONYMS = {"daq", "vrv", "mvv", "mpiv", "giv", "sptv", "spt", "n2iv", "n2",
-            "hvps", "vp", "mp", "pvv", "lipv", "mv1", "mv2", "mev", "dp"}
+            "hvps", "vp", "mp", "pvv", "lipv", "mv1", "mv2", "dp"}
 
 _SECTION_TITLE_OVERRIDES = {
     "global": "Global / Watchdog",

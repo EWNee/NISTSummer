@@ -254,17 +254,6 @@ components:
     elevated_state: open
     group: manifold_vacuum
 
-  MEV:
-    description: "Manual exhaust valve"
-    kind: manual_valve
-    relay: null
-    default_state: chamber_in_vent_out
-    elevated_state: chamber_in_vacuum_out
-    default_label: "Chamber in, vent out"
-    elevated_label: "Chamber in, vacuum out"
-    group: chamber_liquid_injection
-    note: "Dropped from ProcedureV3's Table 1, but the V3 Startup Sequence still says 'Ensure MEV to HF scrubber' -- so the valve is still on the bench and is kept here. Remove only once the procedure stops referencing it."
-
   MP:
     description: "Mixing pump"
     kind: pump

@@ -141,7 +141,7 @@ class PlaceholderActuator(AC):
 
 
 class ManualAC(AC):
-    """A valve with no relay (MEV; V2 also had MV1/MV2, dropped in V3).
+    """A valve with no relay (V2 had MV1/MV2/MEV, all dropped in V3).
     elevate()/default() cannot move hardware -- they emit an operator prompt and
     block until acknowledged.
 

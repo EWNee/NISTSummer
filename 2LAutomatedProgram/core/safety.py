@@ -12,7 +12,7 @@ procedures/appendix_map.py, not here.
 
 State is software-tracked (the relay modules have no coil-status readback), so
 this verifies each AC's last-commanded state, not verified hardware state.
-Manual components (MEV) have no feedback and are excluded -- the appendices that
+Manual components have no feedback and are excluded -- the appendices that
 flip them prompt the operator explicitly instead.
 """
 

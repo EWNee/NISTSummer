@@ -22,7 +22,6 @@ def _startup_prompts_inline(hw, ctx, **_):
     ctx.prompt("Turn on the PCB DPT signal conditioner.")
     ctx.prompt("Turn on the Baritron (if used).")
     ctx.prompt("Turn the DAS on.")
-    ctx.prompt("Ensure MEV is set to the HF scrubber path.")
     ctx.prompt("Ensure the exhaust hood is working.")
     ctx.prompt("Check all plumbing for leaks, cracks, etc.")
 
