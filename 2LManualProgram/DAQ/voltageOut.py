@@ -1,7 +1,7 @@
 import nidaqmx
 
 # Configuration
-device_channel = "cDAQ1Mod1/ao1"  # Replace with your NI MAX channel name
+device_channel = "cDAQ1Mod1/ao4"  # Replace with your NI MAX channel name
 target_voltage = 3.3              # Output voltage in Volts (-10.0 to +10.0 V)
 
 # Write static voltage
