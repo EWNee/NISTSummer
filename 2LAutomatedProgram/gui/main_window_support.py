@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 from core.ignition import IgnitionEnergyTable
 from core.logging_setup import setup_logging
 from hardware.dpt import DptRecorder, DptSensor, load_config as load_dpt_config
-from hardware.hvps_ignition_stub import IgnitionSystem
+from hardware.hvps_ignition_stub import IgnitionSystem, load_config as load_ignition_config
 from hardware.registry import Hardware
 from hardware.sensors import SensorHub
 from hardware.watchdog import WatchdogPulser
@@ -79,7 +79,12 @@ def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
     # Sensors panel stops polling DPT while a capture is armed.
     dpt_recorder = DptRecorder(config=dpt_config, simulate=simulate)
     hw = Hardware(backend, sensor_hub=hub, dpt_sensor=dpt, timings=timings)
-    ignition = IgnitionSystem(hw["HVPS"])
+    ignition_config = load_ignition_config(timings)
+    # The recorder is bound here (not just via ctx.dpt_recorder) so a manual
+    # energize from the GUI gets the same 15 ms DPT head start as an
+    # automated shot -- see hardware/hvps_ignition_stub.py's module docstring.
+    ignition = IgnitionSystem(hw["HVPS"], config=ignition_config, simulate=simulate,
+                              dpt_recorder=dpt_recorder)
 
     g = timings.get("global", {})
     watchdog = WatchdogPulser(

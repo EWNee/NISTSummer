@@ -42,11 +42,14 @@ def main():
     dpt_config = load_dpt_config(timings)
     hw = Hardware(backend, sensor_hub=hub,
                   dpt_sensor=DptSensor(config=dpt_config, simulate=True))
-    ig = IgnitionSystem(hw["HVPS"])
+    # The ignition phase records a (simulated) DPT trace per trial. Bound to
+    # the ignition system itself (not just ctx.dpt_recorder) so trigger()
+    # arms/reads it directly -- see hardware/hvps_ignition_stub.py.
+    dpt_recorder = DptRecorder(config=dpt_config, simulate=True)
+    ig = IgnitionSystem(hw["HVPS"], simulate=True, dpt_recorder=dpt_recorder)
 
     engine = ProcedureEngine(hw, timings, simulate=True, skip_waits=True, ignition=ig)
-    # The ignition phase records a (simulated) DPT trace per trial.
-    engine.ctx.dpt_recorder = DptRecorder(config=dpt_config, simulate=True)
+    engine.ctx.dpt_recorder = dpt_recorder
 
     engine.on_step_started.append(lambda job, step: print(f"[STEP ] {step}"))
     engine.on_progress.append(lambda m: print(f"        {m}"))

@@ -287,7 +287,7 @@ components:
     default_state: off
     elevated_state: on
     group: ignition
-    note: "Relay (on/off) is real. Trigger + current-draw readback are stubbed, see hardware/hvps_ignition_stub.py"
+    note: "Relay (on/off) is real. Charge-voltage set + spark trigger are real (see hardware/hvps_ignition_stub.py); voltage/current readback are still stubbed -- no sensor for either yet."
 
   WD:
     description: "Watchdog"
@@ -314,5 +314,22 @@ components:
     description: "Ignition leads (trigger / box)"
     kind: placeholder_actuator
     relay: null
+    default_state: off
+    elevated_state: on
+    default_label: "Charging (safe)"
+    elevated_label: "DISCHARGE (spark)"
     group: ignition
-    note: "No relay assigned in the procedure doc. Owned by hardware/hvps_ignition_stub.py::IgnitionSystem.trigger()"
+    # Not one of the 32 Modbus relays -- these two are driven directly on the NI
+    # cDAQ. daq_relay_channel is the INTERNAL ignition relay: de-energized
+    # (False) lets the capacitor bank charge, energized (True) discharges it
+    # (the spark). daq_voltage_channel is the LV analog output that sets the
+    # HV charge target; lv_max_v/hv_max_kv is the linear scale between them
+    # (from 2LManualProgram/DAQ/digitalOutput.py and voltageOut.py). Has no
+    # relay_num, so the Manual Control Panel routes its button through the
+    # bound IgnitionSystem (energize_relay()/de_energize_relay()) instead of
+    # actuating a relay directly -- see gui/manual_control_panel.py.
+    daq_relay_channel: "cDAQ1Mod4/port0/line0"
+    daq_voltage_channel: "cDAQ1Mod5/ao0"
+    lv_max_v: 5.1
+    hv_max_kv: 15.0
+    note: "No Modbus relay assigned in the procedure doc. Owned by hardware/hvps_ignition_stub.py::IgnitionSystem (trigger(), set_charge_voltage(), discharge_capacitor())"

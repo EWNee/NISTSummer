@@ -13,6 +13,11 @@
                         and the Relay Map (collapsed) for rig wiring.
   - Fill Testing:       tune and compare GCV fill-control schemes against a
                         live SPT trace; see gui/fill_test_panel.py.
+  - Manual Ignition:    the ignition group of the Manual Control Panel (HVPS,
+                        DPT, IGT_IGB) plus charge-voltage control -- set a
+                        target, flick HVPS, flick IGT_IGB to fire. See
+                        gui/ignition_voltage_panel.py and
+                        hardware/hvps_ignition_stub.py.
   - Ignition Energy:    the condition -> ignition-energy map the sweep reads
                         from, plus a lookup query and manual MIE entry.
   - Lab Notes:          persistent freeform notebook.
@@ -39,6 +44,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QHBoxLayout,
+    QLabel,
     QMainWindow,
     QScrollArea,
     QTabWidget,
@@ -50,6 +56,7 @@ from gui.engine_bridge import EngineBridge
 from gui.fill_test_chart import FillTestChart
 from gui.fill_test_panel import FillTestPanel
 from gui.ignition_energy_panel import IgnitionEnergyPanel
+from gui.ignition_voltage_panel import IgnitionVoltagePanel
 from gui.job_queue_panel import JobQueuePanel
 from gui.lab_notes_panel import LabNotesPanel
 from gui.main_window_support import build_engine_stack
@@ -62,13 +69,15 @@ from gui.sweep_builder_panel import SweepBuilderPanel
 from gui.terminal_panel import TerminalPanel
 from gui.timing_overrides_panel import TimingOverridesPanel
 from gui.timing_panel import TimingPanel
+from gui import theme
 
 _TAB_CONTROL_CENTER = 0
 _TAB_SWEEP = 1
 _TAB_PROCEDURES = 2
 _TAB_FILL_TESTING = 3
-_TAB_IGNITION_ENERGY = 4
-_TAB_LAB_NOTES = 5
+_TAB_MANUAL_IGNITION = 4
+_TAB_IGNITION_ENERGY = 5
+_TAB_LAB_NOTES = 6
 
 _ROOT = Path(__file__).resolve().parent.parent
 _LAB_NOTES_PATH = _ROOT / "lab_notes.md"
@@ -87,12 +96,14 @@ class MainWindow(QMainWindow):
         self.hub = stack.sensor_hub
         self.engine = stack.engine
         self.watchdog = stack.watchdog
+        self.ignition = stack.ignition
         self._backend = stack.relay_backend
 
         self.bridge = EngineBridge(self.engine)
 
         # -- panels --
-        self.manual_panel = ManualControlPanel(self.hw, log_fn=self._log)
+        self.manual_panel = ManualControlPanel(self.hw, log_fn=self._log,
+                                                ignition=self.ignition)
         self.terminal = TerminalPanel(self.hw)
         self.timing_panel = TimingPanel(self.engine)
         self.message_window = MessageWindow(self.engine)
@@ -133,7 +144,14 @@ class MainWindow(QMainWindow):
         # a second small QTimer -- unlike SensorDeck, which does real serial/
         # camera I/O per gauge and was deliberately made single-instance for
         # that reason.
-        self.manual_panel_fill = ManualControlPanel(self.hw, log_fn=self._log)
+        self.manual_panel_fill = ManualControlPanel(self.hw, log_fn=self._log,
+                                                    ignition=self.ignition)
+
+        # A third instance, scoped to just the "ignition" group, for the
+        # Manual Ignition tab -- same reasoning as manual_panel_fill above.
+        self.manual_panel_ignition = ManualControlPanel(
+            self.hw, log_fn=self._log, ignition=self.ignition, groups=["ignition"])
+        self.ignition_voltage_panel = IgnitionVoltagePanel(self.ignition, log_fn=self._log)
 
         self.fill_test = FillTestPanel(self.hw, self.engine, simulate=self.simulate,
                                        log_fn=self._log)
@@ -166,6 +184,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._scroll(self.sweep_builder), "Equivalence Sweep")
         self.tabs.addTab(self._scroll(self.procedures), "Procedures")
         self.tabs.addTab(self._build_fill_test_tab(), "Fill Testing")
+        self.tabs.addTab(self._build_manual_ignition_tab(), "Manual Ignition")
         # NOT wrapped in a scroll area: inside one, the panel is sized to its
         # minimum rather than to the viewport, so the plot's stretch factor
         # stops meaning anything and the figure ends up tiny. This tab manages
@@ -193,6 +212,38 @@ class MainWindow(QMainWindow):
         right = QVBoxLayout()
         right.addWidget(self.sensor_deck, stretch=3)
         right.addWidget(self.terminal, stretch=2)
+        root.addLayout(right, stretch=2)
+
+        return page
+
+    def _build_manual_ignition_tab(self):
+        """Manual Control (ignition group only) + charge-voltage control.
+
+        Flicking IGT_IGB here goes through IgnitionSystem.energize_relay()/
+        de_energize_relay() (see gui/manual_control_panel.py), exactly like an
+        automated trigger() -- if a DPT recorder is available (Pressure
+        Monitoring deck, Control Center tab), energizing it arms the capture
+        and waits the same 15 ms head start before the relay actually
+        energizes. See hardware/hvps_ignition_stub.py."""
+        page = QWidget()
+        root = QHBoxLayout(page)
+
+        left = QVBoxLayout()
+        left.addWidget(self._scroll(self.manual_panel_ignition))
+        root.addLayout(left, stretch=3)
+
+        right = QVBoxLayout()
+        right.addWidget(self.ignition_voltage_panel)
+        note = QLabel(
+            "Energizing IGT_IGB discharges the capacitor bank (the spark). If "
+            "a DPT recorder is available, sampling begins 15 ms before the "
+            "relay energizes -- same as an automated shot. Watch the DPT tile "
+            "on the Pressure Monitoring deck (Control Center tab) for the "
+            "live trace/capture status.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color: {theme.hint()}; font-style: italic;")
+        right.addWidget(note)
+        right.addStretch(1)
         root.addLayout(right, stretch=2)
 
         return page
@@ -267,7 +318,8 @@ class MainWindow(QMainWindow):
         state."""
         busy = self.engine.is_running or self.fill_test.is_running
         reason = "automation running" if self.engine.is_running else "fill test running"
-        for panel in (self.manual_panel, self.manual_panel_fill):
+        for panel in (self.manual_panel, self.manual_panel_fill, self.manual_panel_ignition,
+                     self.ignition_voltage_panel):
             panel.lock(reason=reason) if busy else panel.unlock()
         self.terminal.set_commands_enabled(not busy)
         # Never let a relay be reassigned out from under a running step.

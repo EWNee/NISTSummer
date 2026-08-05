@@ -62,7 +62,7 @@ def main():
     hw = Hardware(backend, sensor_hub=hub,
                   dpt_sensor=DptSensor(simulate=args.simulate))
     ctx = RunContext(timings, simulate=args.simulate, skip_waits=args.simulate,
-                     ignition=IgnitionSystem(hw["HVPS"]))
+                     ignition=IgnitionSystem(hw["HVPS"], simulate=args.simulate))
     hw.bind_context(ctx)
 
     entry = by_name(args.appendix)

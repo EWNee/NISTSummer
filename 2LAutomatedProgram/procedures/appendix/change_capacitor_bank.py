@@ -3,16 +3,19 @@
 Largely manual procedure for coarse adjustment of ignition energy. HIGH VOLTAGE
 HAZARD: the capacitor bank hot leads can be lethal when charged.
 
-Software-commanded capacitor discharge depends on the ignition circuit, which
-isn't working yet -- IgnitionSystem.discharge_capacitor() raises
-NotImplementedError. This appendix runs the human-facing steps up to that point;
-when the software discharge is needed it fails loudly (with a clear Message
-Window notice) rather than pretending the bank is safe. The operator can still
-fall back to the manual discharge box steps that follow.
+Software-commanded capacitor discharge (IgnitionSystem.discharge_capacitor(),
+hardware/hvps_ignition_stub.py) energizes the internal ignition relay for
+timings.yaml's ignition_circuit.discharge_hold_sec to dump the bank. It can
+still fail (DAQ absent, no ignition system wired up), in which case this
+appendix fails loudly (a clear Message Window notice) rather than pretending
+the bank is safe. Either way, there is no readback to CONFIRM the bank is
+discharged, so the manual discharge box steps that follow are never skipped.
 
 Params:
     ignition: IgnitionSystem instance (required for the software-discharge step)
 """
+
+from hardware.hvps_ignition_stub import IgnitionUnavailableError
 
 NAME = "Change Capacitor Bank"
 
@@ -28,15 +31,16 @@ def run(hw, ctx, *, ignition=None, **params):
     ctx.prompt("Don rubber high-voltage safety gloves.")
     ctx.prompt("Unplug the positive coaxial cable lead from the HVPS.")
 
-    # Software discharge -- stubbed until the ignition circuit is available.
+    # Software discharge -- fails loudly if the circuit can't be reached
+    # (no DAQ, no IgnitionSystem) rather than pretending the bank is safe.
     try:
         if ignition is not None:
             ignition.discharge_capacitor()
         else:
             raise NotImplementedError("No IgnitionSystem provided.")
-    except NotImplementedError as e:
+    except (NotImplementedError, IgnitionUnavailableError) as e:
         ctx.error(
-            "Software capacitor discharge is not yet available "
+            "Software capacitor discharge did not complete "
             f"({e}). Proceed with MANUAL discharge only, and treat the bank as "
             "LIVE until you have discharged it with the manual box."
         )

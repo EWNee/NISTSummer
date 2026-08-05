@@ -1,49 +1,33 @@
 """Master Procedure: Ignition / Post-Ignition.
 
-The ignition circuit isn't working yet, so the fire step is stubbed. This phase
-runs everything up to and including the attempt to trigger; the HVPS on/off
-relay is real, but voltage/current readback and the trigger raise
+The ignition circuit (HVPS relay, charge-voltage set, spark trigger) is real --
+see hardware/hvps_ignition_stub.py. Only HVPS voltage/current readback remain
+stubbed (no readback hardware exists yet); those two calls raise
 NotImplementedError, which is caught here and surfaced clearly (Message Window /
-log) rather than crashing the run. The post-ignition purge/vent/flush steps then
-run normally (they're safe on an unignited chamber).
+log) rather than crashing the run. A trigger() failure (e.g. DAQ unavailable) is
+handled the same way, so a bench with no NI driver installed still runs the
+phase end to end. The post-ignition purge/vent/flush steps then run normally.
 
-When the ignition hardware comes online, only hardware/hvps_ignition_stub.py
+When HVPS readback hardware comes online, only hardware/hvps_ignition_stub.py
 changes -- this phase already calls the right methods.
 
 DPT CAPTURE. ProcedureV3 says "Trigger ignition -- also triggers DAQ with 15 ms
-head start". The DAQ is REAL (hardware/dpt.py) even though the spark is not, so
-this phase owns the capture directly rather than hiding it inside
-IgnitionSystem.trigger():
-
-    arm DAQ  ->  wait head_start_ms  ->  fire spark  ->  read trace (adaptive
-    length -- read_capture() streams samples until the pressure rise settles
-    back to flat, capped by dpt.max_capture_sec; see hardware/dpt.py)
-
-Arming first is not an implementation convenience, it is the procedure: those
-pre-spark milliseconds are the baseline the whole trace is zeroed against (a
-piezo transducer has no absolute zero of its own). Keeping the two decoupled
-also means the DPT records a real baseline trace on every run TODAY, which is
-how you verify the DAQ chain before the ignition circuit exists -- and when the
-spark comes online, nothing about this path changes.
+head start". IgnitionSystem.trigger() (hardware/hvps_ignition_stub.py) now owns
+that sequencing itself -- arm DAQ -> wait daq_head_start_ms -> energize the
+relay -> read the settled trace (adaptive length; read_capture() streams until
+the pressure rise flattens back out, capped by dpt.max_capture_sec, see
+hardware/dpt.py) -- so this phase just calls ig.trigger() and gets the trace
+back. That also makes a manual energize from the GUI (Manual Ignition tab)
+behave identically: the same head start applies no matter who triggered the
+discharge.
 
 A DAQ failure never blocks the shot: a missing trace is a lost measurement, but
-refusing to fire a chamber that is already filled and charged is worse.
+refusing to fire a chamber that is already filled and charged is worse (see
+IgnitionSystem._discharge).
 """
 
-import time
-
+from hardware.hvps_ignition_stub import IgnitionUnavailableError
 from procedures.jobs import StepSpec, appendix_step
-
-
-def _precise_sleep(seconds):
-    """Sleep that is NOT skipped in simulate mode.
-
-    ctx.sleep() short-circuits when skip_waits is set, which is right for
-    procedure waits but wrong for the DAQ head start -- that interval defines
-    the baseline window of the capture, so collapsing it would leave the trace
-    with nothing to zero against."""
-    if seconds > 0:
-        time.sleep(seconds)
 
 
 def _flood_manifold_air_inline(hw, ctx, **_):
@@ -54,60 +38,34 @@ def _flood_manifold_air_inline(hw, ctx, **_):
     hw["V4"].close()
 
 
-def _arm_dpt(ctx):
-    """Start the DPT capture. Returns the recorder, or None if unavailable.
-
-    Swallows every DAQ failure by design -- see the module docstring."""
-    recorder = getattr(ctx, "dpt_recorder", None)
-    if recorder is None:
-        ctx.log("No DPT recorder configured; ignition will not be recorded.")
-        return None
-    try:
-        recorder.arm()
-        return recorder
-    except Exception as e:
-        ctx.error(f"Could not arm the DPT capture ({e}). Firing anyway; "
-                  f"this shot will have no pressure trace.")
-        return None
-
-
-def _collect_dpt(ctx, recorder, *, trial=0):
-    """Read, summarize and save the trace. Never raises into the run."""
-    if recorder is None:
-        return None
+def _judge_and_save_dpt(ctx, trace, *, trial=0):
+    """Flag a dud shot and (optionally) save the trace. trace may be None (no
+    recorder bound, or the capture couldn't be armed/read) -- IgnitionSystem
+    already logged why. Never raises into the run."""
+    if trace is None:
+        return
     t_dpt = ctx.timings.get("dpt", {})
-    try:
-        trace = recorder.read_capture()
-    except Exception as e:
-        ctx.error(f"DPT capture failed to read back ({e}); no trace for this shot.")
-        try:
-            recorder.abort()
-        except Exception:
-            pass
-        return None
-
-    ctx.log(f"DPT trace: {trace.summary()}")
     peak = trace.peak_torr
     noise = trace.baseline_noise_torr
     # A "peak" that never leaves the baseline noise means nothing burned --
     # worth saying plainly, since the trace file will otherwise look valid.
     if peak is not None and noise is not None and noise > 0 and peak < 3.0 * noise:
-        ctx.log("DPT: peak is within 3x the baseline noise -- no pressure rise "
-                "detected (expected while the ignition circuit is offline).")
+        ctx.log("DPT: peak is within 3x the baseline noise -- no pressure rise detected.")
 
     if t_dpt.get("save_traces", True):
+        recorder = getattr(ctx, "dpt_recorder", None)
+        if recorder is None:
+            return
         try:
             path = recorder.save_trace(trace, tag=f"trial{trial + 1}")
             ctx.log(f"DPT trace saved: {path}")
         except Exception as e:
             ctx.error(f"Could not save the DPT trace ({e}); the reading above still stands.")
-    return trace
 
 
 def _ignite_inline(hw, ctx, target_energy_mj=None, capacitance_uf=None,
                    voltage_kv=None, energy_source="", trial=0, **_):
     ig = getattr(ctx, "ignition", None)
-    t = ctx.timings.get("ignition_post_ignition", {})
 
     if ig is None:
         ctx.error("No ignition system available; skipping ignition.")
@@ -124,8 +82,8 @@ def _ignite_inline(hw, ctx, target_energy_mj=None, capacitance_uf=None,
         if voltage_kv is not None:
             try:
                 ig.set_charge_voltage(voltage_kv)
-            except NotImplementedError:
-                ctx.narrate("[STUB] HVPS charge-voltage control not available yet.")
+            except (NotImplementedError, IgnitionUnavailableError) as e:
+                ctx.narrate(f"[STUB] HVPS charge-voltage control not available ({e}).")
 
     ctx.narrate("Turning HVPS on...")
     ig.hvps_on()
@@ -142,30 +100,18 @@ def _ignite_inline(hw, ctx, target_energy_mj=None, capacitance_uf=None,
         except NotImplementedError:
             ctx.narrate("[STUB] HVPS current-draw readback not available yet.")
 
-        head_start_ms = t.get("daq_head_start_ms", 15)
-
-        # --- DAQ first, then the spark (ProcedureV3's "15 ms head start") ---
-        recorder = _arm_dpt(ctx)
+        # ig.trigger() owns the DPT sequencing: arm -> 15 ms head start ->
+        # energize the relay -> read the settled trace. See the module
+        # docstring.
         fired = False
+        trace = None
         try:
-            if recorder is not None:
-                # Deliberately a real sleep, not ctx.sleep(): this is a
-                # hardware-timing requirement of the measurement, not a
-                # procedure wait, so --simulate's skip_waits must not collapse
-                # it to zero or the baseline window would be empty.
-                _precise_sleep(head_start_ms / 1000.0)
-            try:
-                ig.trigger(daq_head_start_ms=head_start_ms)
-                fired = True
-                ctx.narrate("Ignition triggered.")
-            except NotImplementedError:
-                ctx.error("Ignition circuit is not available yet -- cannot fire the spark. "
-                          "Recording the DPT baseline anyway, then proceeding to the "
-                          "post-ignition purge.")
-        finally:
-            # Always drain the capture, fired or not: an armed task left open
-            # holds the DAQ channel and breaks the next trial.
-            _collect_dpt(ctx, recorder, trial=trial)
+            trace = ig.trigger()
+            fired = True
+            ctx.narrate("Ignition triggered.")
+        except (NotImplementedError, IgnitionUnavailableError) as e:
+            ctx.error(f"Ignition circuit is not available ({e}) -- cannot fire the spark.")
+        _judge_and_save_dpt(ctx, trace, trial=trial)
 
         if not fired:
             ctx.prompt("Ignition hardware unavailable (expected for now). "

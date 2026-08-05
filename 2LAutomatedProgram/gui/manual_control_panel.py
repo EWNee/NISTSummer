@@ -9,6 +9,18 @@ stays a truthful readout of relay state even while LOCKED during an automated
 run (the engine is actuating the same components underneath).
 
 lock()/unlock() disable/enable interaction without stopping the state polling.
+
+IGT_IGB (the internal ignition relay) is the one exception to "actuate through
+Hardware": it has no Modbus relay (components.yaml: relay: null), so it's
+driven on the NI cDAQ by hardware/hvps_ignition_stub.py::IgnitionSystem
+instead. Pass `ignition=` so its button routes through
+energize_relay()/de_energize_relay() rather than the (guarded, always-raising)
+elevate()/default() on the component itself. Without an `ignition`, the button
+still renders but clicking it just logs that no ignition system is wired up.
+
+`groups=` optionally restricts which component groups render at all -- used by
+the Manual Ignition tab to show just the ignition group instead of the whole
+rig.
 """
 
 from __future__ import annotations
@@ -28,7 +40,7 @@ from PySide6.QtWidgets import (
 
 from gui import schematic_layout
 from gui import theme
-from hardware.components import ManualAC
+from hardware.components import ManualAC, PlaceholderActuator
 
 # Each of these pairs a FIXED background with an EXPLICIT matching text color --
 # these are semantic state colors (on/off/busy/manual) meant to look the same
@@ -46,10 +58,12 @@ _MANUAL_STYLE = f"background-color: #aed6f1; {_TEXT}"   # manual valves: operato
 class ManualControlPanel(QGroupBox):
     _result = Signal(str, bool, str)   # (label, ok, error)
 
-    def __init__(self, hardware, log_fn=None, parent=None):
+    def __init__(self, hardware, log_fn=None, parent=None, ignition=None, groups=None):
         super().__init__("Manual Control Panel", parent)
         self._hw = hardware
         self._log = log_fn or (lambda m: None)
+        self._ignition = ignition
+        self._group_filter = set(groups) if groups else None
         self._buttons: dict[str, QPushButton] = {}
         self._busy: set[str] = set()
         self._locked = False
@@ -64,10 +78,11 @@ class ManualControlPanel(QGroupBox):
         note.setWordWrap(True)
         root.addWidget(note)
 
-        groups = self._hw.by_group()
-        present = [g for g in groups if g and g != "system"]
+        hw_groups = self._hw.by_group()
+        present = [g for g in hw_groups if g and g != "system"
+                  and (self._group_filter is None or g in self._group_filter)]
         for group in schematic_layout.ordered_groups(present):
-            box = self._build_group(group, groups[group])
+            box = self._build_group(group, hw_groups[group])
             root.addWidget(box)
 
         self._timer = QTimer(self)
@@ -96,6 +111,11 @@ class ManualControlPanel(QGroupBox):
         return f"{c.label}\n{c.state_label}"
 
     # -- actuation -----------------------------------------------------------
+    def _needs_ignition_system(self, c):
+        """True for IGT_IGB-shaped components: a placeholder_actuator with no
+        relay, meaning it's driven through IgnitionSystem, not a relay write."""
+        return isinstance(c, PlaceholderActuator) and c.relay_num is None
+
     def _toggle(self, label):
         """Command the opposite of whatever's currently commanded.
 
@@ -115,6 +135,9 @@ class ManualControlPanel(QGroupBox):
             self._refresh_states()
             self._log(f"{label}: marked {c.state_label} (manual valve).")
             return
+        if self._needs_ignition_system(c) and self._ignition is None:
+            self._log(f"{label}: no ignition system wired to this panel.")
+            return
         desired_elevate = not c.is_elevated
         self._busy.add(label)
         btn = self._buttons[label]
@@ -126,7 +149,19 @@ class ManualControlPanel(QGroupBox):
         ok, error = True, ""
         try:
             c = self._hw[label]
-            c.elevate() if elevate else c.default()
+            if self._needs_ignition_system(c):
+                # No relay_num -- route through IgnitionSystem instead of the
+                # (guarded) elevate()/default(), which always raises for this
+                # component. energize_relay() also arms/reads the DPT the same
+                # way an automated trigger() does -- see
+                # hardware/hvps_ignition_stub.py.
+                if elevate:
+                    self._ignition.energize_relay()
+                else:
+                    self._ignition.de_energize_relay()
+                c._elevated = not self._ignition.is_charging
+            else:
+                c.elevate() if elevate else c.default()
         except Exception as e:
             ok, error = False, str(e)
         self._result.emit(label, ok, error)

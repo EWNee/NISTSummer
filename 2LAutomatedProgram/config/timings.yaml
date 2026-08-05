@@ -114,6 +114,13 @@ ignition_post_ignition:
   daq_head_start_ms: 15         # DAQ samples this long BEFORE the spark; those
                                 # samples are the baseline the trace is zeroed to
 
+# --- Ignition circuit relay (hardware/hvps_ignition_stub.py) ---
+# Wiring (DAQ channels, LV/HV voltage scale) is in components.yaml; these are
+# how long the internal relay is held energized (discharging) each time.
+ignition_circuit:
+  discharge_pulse_ms: 100        # trigger(): one spark -- energize, hold, release
+  discharge_hold_sec: 3.0        # discharge_capacitor() (Appendix I): full bank dump
+
 # --- Dynamic pressure transducer (hardware/dpt.py) ---
 # Wiring (channel, mV/psi) is in components.yaml; these are the tuning values.
 dpt:
