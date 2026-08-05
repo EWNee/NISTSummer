@@ -1,8 +1,11 @@
 import nidaqmx
 
+# user inputs target HV voltage (target_kV) ranging from 0 to 15 kV, code converts to lv output (0 to 5.1 V) and writes to NI 9263 ao channel (cDAQ1Mod5/ao0)
+
 # Configuration
-device_channel = "cDAQ1Mod1/ao4"  # Replace with your NI MAX channel name
-target_voltage = 3.3              # Output voltage in Volts (-10.0 to +10.0 V)
+device_channel = "cDAQ1Mod5/ao0"  # Replace with your NI MAX channel name
+target_kV = 0 # Input voltage in kV
+target_voltage = target_kV * (5.1 / 15) # Output voltage in Volts (-10.0 to +10.0 V)         
 
 # Write static voltage
 with nidaqmx.Task() as task:
