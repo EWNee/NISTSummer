@@ -15,7 +15,9 @@ head start". The DAQ is REAL (hardware/dpt.py) even though the spark is not, so
 this phase owns the capture directly rather than hiding it inside
 IgnitionSystem.trigger():
 
-    arm DAQ  ->  wait head_start_ms  ->  fire spark  ->  read trace
+    arm DAQ  ->  wait head_start_ms  ->  fire spark  ->  read trace (adaptive
+    length -- read_capture() streams samples until the pressure rise settles
+    back to flat, capped by dpt.max_capture_sec; see hardware/dpt.py)
 
 Arming first is not an implementation convenience, it is the procedure: those
 pre-spark milliseconds are the baseline the whole trace is zeroed against (a

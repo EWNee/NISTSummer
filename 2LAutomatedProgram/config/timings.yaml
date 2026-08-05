@@ -117,7 +117,17 @@ ignition_post_ignition:
 # --- Dynamic pressure transducer (hardware/dpt.py) ---
 # Wiring (channel, mV/psi) is in components.yaml; these are the tuning values.
 dpt:
-  sample_rate_hz: 50000         # must be <= the cDAQ module's max AI rate
-  capture_duration_sec: 1.0     # total window, INCLUDING the head start above
-  zero_samples: 100             # averaged for the live-display zero offset
-  save_traces: true             # write each shot to data/dpt/*.csv
+  sample_rate_hz: 10000  # must be <= the cDAQ module's max AI rate
+  zero_samples: 100              # averaged for the live-display zero offset
+  save_traces: true              # write each shot to data/dpt/*.csv
+
+  # Capture length is adaptive, not fixed: read_capture() streams samples and
+  # stops once the pressure rise has flattened out again (a combustion event's
+  # duration isn't known ahead of time). These tune that stop condition.
+  max_capture_sec: 2.0           # safety cap if the signal never settles
+  poll_chunk_ms: 5               # granularity of the streaming stop check
+  rise_threshold_sigma: 3        # "the rise started" once |pressure| clears
+                                  # this many multiples of the baseline noise
+  settle_window_ms: 20           # slope is measured over this trailing window
+  settle_slope_torr_per_s: 50    # ...and is "flat" below this...
+  settle_hold_ms: 50             # ...for at least this long before stopping

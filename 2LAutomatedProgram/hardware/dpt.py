@@ -18,11 +18,19 @@ baseline, and the two consumers get that baseline differently:
     zero(). Drift means a stale zero shows a slow wander -- re-zero before you
     care about the number.
 
-  - DptRecorder (the ignition shot) derives its baseline from the PRE-TRIGGER
-    SAMPLES of the capture itself. This is the whole reason ProcedureV3 starts
-    the DAQ with a head start before the spark: those pre-spark milliseconds are
-    the only baseline that is truly contemporaneous with the event. It needs no
-    separate zero() and cannot go stale.
+  - DptRecorder (the ignition shot AND the manual "Trigger" capture) derives
+    its baseline from the PRE-TRIGGER SAMPLES of the capture itself. This is
+    the whole reason ProcedureV3 starts the DAQ with a head start before the
+    spark: those pre-spark milliseconds are the only baseline that is truly
+    contemporaneous with the event. It needs no separate zero() and cannot go
+    stale.
+
+CAPTURE LENGTH IS ADAPTIVE, not a fixed window. A combustion event is short and
+its duration isn't known in advance, so DptRecorder streams samples
+continuously and stops itself once the pressure rise has flattened out again
+(see _collect_adaptive), rather than reading a fixed number of samples. A
+`max_capture_sec` safety cap guarantees it stops even if the signal never
+settles (e.g. a stuck sensor or a capture armed with nothing connected).
 
 nidaqmx is imported lazily, exactly like the pyserial/opencv gauges in
 hardware/sensors.py, so --simulate runs and the config smoke tests work on a
@@ -50,6 +58,11 @@ DEFAULT_CHANNEL = "cDAQ1Mod1/ai0"
 DEFAULT_SENSITIVITY_MV_PER_PSI = 10.22
 PSI_TO_TORR = 51.71493
 
+# Polling rate for the DPT. 4 kHz is fast enough to resolve a combustion
+# pressure rise (millisecond-scale) without the buffer/CPU overhead of the
+# 50 kHz rate a bench piezo capture would use.
+DEFAULT_SAMPLE_RATE_HZ = 4_000.0
+
 _DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "dpt"
 
 
@@ -62,35 +75,85 @@ def torr_per_volt(sensitivity_mv_per_psi=DEFAULT_SENSITIVITY_MV_PER_PSI) -> floa
     return (1000.0 / sensitivity_mv_per_psi) * PSI_TO_TORR
 
 
+def _lstsq_slope(values) -> float:
+    """Least-squares slope of `values` against its own sample index (i.e.
+    per-sample, not per-second -- callers multiply by the sample rate)."""
+    n = len(values)
+    if n < 2:
+        return 0.0
+    x_mean = (n - 1) / 2.0
+    y_mean = sum(values) / n
+    num = sum((i - x_mean) * (y - y_mean) for i, y in enumerate(values))
+    den = sum((i - x_mean) ** 2 for i in range(n))
+    return num / den if den else 0.0
+
+
 @dataclass
 class DptConfig:
     """Everything about how the DPT is wired and sampled.
 
     channel/sensitivity are hardware facts (config/components.yaml); the sample
-    rate and window are procedure tuning values (config/timings.yaml)."""
+    rate and adaptive-stop tuning are procedure values (config/timings.yaml)."""
     channel: str = DEFAULT_CHANNEL
     sensitivity_mv_per_psi: float = DEFAULT_SENSITIVITY_MV_PER_PSI
-    sample_rate_hz: float = 50_000.0
-    capture_duration_sec: float = 1.0
-    # How long the DAQ runs before the spark. Those samples become the baseline.
+    sample_rate_hz: float = DEFAULT_SAMPLE_RATE_HZ
+    # Safety cap only -- a capture that never settles (stuck sensor, nothing
+    # connected) still has to stop eventually. Real captures normally end long
+    # before this via the settle condition below.
+    max_capture_sec: float = 2.0
+    # How long the DAQ runs before the spark/trigger. Those samples become the
+    # baseline every pressure value in the trace is measured against.
     head_start_ms: float = 15.0
     # Slow display path: how many samples to average for a zero() offset.
     zero_samples: int = 100
+
+    # -- adaptive stop: "keep collecting until the pressure rise stops" -----
+    # A capture is read in chunks this long. Small enough to make the stop
+    # decision responsive, large enough not to spend all its time in Python
+    # loop overhead.
+    poll_chunk_ms: float = 5.0
+    # The rise is considered "started" once |pressure| clears this many
+    # multiples of the pre-trigger baseline noise (same 3x-noise idea the
+    # ignition phase already uses to call a shot a dud).
+    rise_threshold_sigma: float = 3.0
+    # Once the rise has started, the slope is measured over a trailing window
+    # this long...
+    settle_window_ms: float = 20.0
+    # ...and is considered "flat" once |slope| drops below this...
+    settle_slope_torr_per_s: float = 50.0
+    # ...and stays flat for at least this long. That sustained hold is what
+    # keeps a momentary lull mid-rise (e.g. a two-stage burn) from ending the
+    # capture early.
+    settle_hold_ms: float = 50.0
 
     @property
     def multiplier(self) -> float:
         return torr_per_volt(self.sensitivity_mv_per_psi)
 
     @property
-    def total_samples(self) -> int:
-        return max(1, int(round(self.sample_rate_hz * self.capture_duration_sec)))
+    def max_samples(self) -> int:
+        """Safety-cap sample count. Not the expected capture length -- see
+        max_capture_sec."""
+        return max(1, int(round(self.sample_rate_hz * self.max_capture_sec)))
 
     @property
     def pretrigger_samples(self) -> int:
-        """Samples expected before the spark. Clamped to leave a real post-
-        trigger window even if someone configures an absurd head start."""
+        """Samples expected before the spark/trigger. Clamped to leave a real
+        post-trigger window even if someone configures an absurd head start."""
         n = int(round(self.sample_rate_hz * self.head_start_ms / 1000.0))
-        return max(1, min(n, self.total_samples // 2))
+        return max(1, min(n, self.max_samples // 2))
+
+    @property
+    def poll_chunk_samples(self) -> int:
+        return max(1, int(round(self.sample_rate_hz * self.poll_chunk_ms / 1000.0)))
+
+    @property
+    def settle_window_samples(self) -> int:
+        return max(1, int(round(self.sample_rate_hz * self.settle_window_ms / 1000.0)))
+
+    @property
+    def settle_hold_samples(self) -> int:
+        return max(1, int(round(self.sample_rate_hz * self.settle_hold_ms / 1000.0)))
 
 
 _COMPONENTS_YAML = Path(__file__).resolve().parent.parent / "config" / "components.yaml"
@@ -119,9 +182,16 @@ def load_config(timings=None, components_path=None) -> DptConfig:
     timings = timings or {}
     section = timings.get("dpt", {}) or {}
     cfg.sample_rate_hz = float(section.get("sample_rate_hz", cfg.sample_rate_hz))
-    cfg.capture_duration_sec = float(
-        section.get("capture_duration_sec", cfg.capture_duration_sec))
+    cfg.max_capture_sec = float(
+        section.get("max_capture_sec", cfg.max_capture_sec))
     cfg.zero_samples = int(section.get("zero_samples", cfg.zero_samples))
+    cfg.poll_chunk_ms = float(section.get("poll_chunk_ms", cfg.poll_chunk_ms))
+    cfg.rise_threshold_sigma = float(
+        section.get("rise_threshold_sigma", cfg.rise_threshold_sigma))
+    cfg.settle_window_ms = float(section.get("settle_window_ms", cfg.settle_window_ms))
+    cfg.settle_slope_torr_per_s = float(
+        section.get("settle_slope_torr_per_s", cfg.settle_slope_torr_per_s))
+    cfg.settle_hold_ms = float(section.get("settle_hold_ms", cfg.settle_hold_ms))
     # The head start is owned by the ignition phase's section -- it is a
     # property of the shot, not of the transducer.
     cfg.head_start_ms = float(
@@ -241,7 +311,7 @@ class DptSensor(SC):
 
 
 # ---------------------------------------------------------------------------
-# Fast path: the ignition shot
+# Fast path: the ignition shot, and the manual "Trigger" capture
 # ---------------------------------------------------------------------------
 @dataclass
 class DptTrace:
@@ -253,6 +323,9 @@ class DptTrace:
     pressures_torr: list = field(default_factory=list)
     simulated: bool = False
     captured_at: str = ""
+    # Why the capture ended: "settled" (the normal case -- the rise flattened
+    # out), "max_duration" (safety cap hit, never settled), or "cancelled".
+    stop_reason: str = ""
 
     @property
     def n_samples(self) -> int:
@@ -297,6 +370,10 @@ class DptTrace:
             parts.append(f"at t+{ttp:.2f} ms")
         if noise is not None:
             parts.append(f"baseline noise {noise:.3f} Torr rms")
+        if self.stop_reason == "max_duration":
+            parts.append("[STOPPED: never settled, hit safety cap]")
+        elif self.stop_reason == "cancelled":
+            parts.append("[CANCELLED]")
         if self.simulated:
             parts.append("[SIMULATED]")
         return ", ".join(parts)
@@ -313,6 +390,7 @@ class DptTrace:
                         f"sample_rate_hz={self.sample_rate_hz}",
                         f"pretrigger_samples={self.pretrigger_samples}",
                         f"baseline_v={self.baseline_v:.9g}",
+                        f"stop_reason={self.stop_reason}",
                         f"simulated={self.simulated}"])
             w.writerow(["time_s", "voltage_v", "pressure_torr"])
             for i, (v, p) in enumerate(zip(self.voltages, self.pressures_torr)):
@@ -322,17 +400,29 @@ class DptTrace:
 
 
 class DptRecorder:
-    """Buffered high-rate capture of the combustion pressure history.
+    """Streaming capture of the combustion pressure history, with an adaptive
+    stop: it keeps sampling until the pressure rise has flattened out again,
+    rather than reading a fixed-length window.
 
-    Usage (see procedures/master_phases/ignition_post_ignition.py):
+    Usage -- ignition shot (see procedures/master_phases/ignition_post_ignition.py):
 
         recorder.arm()          # DAQ starts sampling NOW
         ...head start elapses, spark fires...
-        trace = recorder.read_capture()
+        trace = recorder.read_capture()     # blocks until the rise settles
 
-    arm() and read_capture() are split precisely so the DAQ can be running
-    before the spark. The task samples a fixed finite window; read_capture()
-    blocks until it is full, then converts to Torr against the pre-trigger mean.
+    Usage -- manual "Trigger" capture (see gui/sensor_deck.py):
+
+        recorder.arm()
+        trace = recorder.read_capture()     # no external event to wait for;
+                                             # the pre-trigger baseline is just
+                                             # the first head_start_ms of the
+                                             # stream, collected at rest
+
+    arm() and read_capture() are split so the DAQ can be running before the
+    triggering event -- those pre-event samples become read_capture()'s
+    baseline. See DptConfig for the settle-detection tuning
+    (settle_window_ms / settle_slope_torr_per_s / settle_hold_ms) and the
+    max_capture_sec safety cap.
     """
 
     def __init__(self, config=None, ctx=None, simulate=False, data_dir=None):
@@ -343,6 +433,7 @@ class DptRecorder:
         self._task = None
         self._armed_at = None
         self._lock = threading.Lock()
+        self._cancel_event = threading.Event()
 
     def bind_context(self, ctx):
         self._ctx = ctx
@@ -372,10 +463,11 @@ class DptRecorder:
                 raise RuntimeError("DPT recorder is already armed.")
 
             cfg = self._config
+            self._cancel_event.clear()
             if self._simulate:
                 self._armed_at = time.monotonic()
-                self._log(f"[SIM] DPT armed: {cfg.total_samples} samples @ "
-                          f"{cfg.sample_rate_hz:.0f} Hz.")
+                self._log(f"[SIM] DPT armed: streaming @ {cfg.sample_rate_hz:.0f} Hz, "
+                          f"stop when the rise settles (cap {cfg.max_capture_sec:.1f} s).")
                 return
 
             nidaqmx = _import_nidaqmx()
@@ -383,10 +475,13 @@ class DptRecorder:
             try:
                 task = nidaqmx.Task()
                 task.ai_channels.add_ai_voltage_chan(cfg.channel)
+                # CONTINUOUS, not FINITE: the capture length is decided at read
+                # time by the settle condition, not fixed up front. samps_per_chan
+                # here only sizes the driver's circular buffer.
                 task.timing.cfg_samp_clk_timing(
                     rate=cfg.sample_rate_hz,
-                    sample_mode=AcquisitionType.FINITE,
-                    samps_per_chan=cfg.total_samples,
+                    sample_mode=AcquisitionType.CONTINUOUS,
+                    samps_per_chan=cfg.max_samples,
                 )
                 task.start()
             except Exception as e:
@@ -401,11 +496,13 @@ class DptRecorder:
 
             self._task = task
             self._armed_at = time.monotonic()
-            self._log(f"DPT armed: {cfg.total_samples} samples @ "
-                      f"{cfg.sample_rate_hz:.0f} Hz on {cfg.channel}.")
+            self._log(f"DPT armed: streaming @ {cfg.sample_rate_hz:.0f} Hz on "
+                      f"{cfg.channel}, stop when the rise settles "
+                      f"(cap {cfg.max_capture_sec:.1f} s).")
 
     def read_capture(self) -> DptTrace:
-        """Block until the window is full, then return the converted trace.
+        """Stream samples until the pressure rise settles (or the safety cap /
+        cancel() cuts it off), then return the converted trace.
 
         Always releases the DAQ task, including on error -- an un-closed task
         keeps the channel reserved and breaks every subsequent trial."""
@@ -414,21 +511,22 @@ class DptRecorder:
                 raise RuntimeError("DPT recorder is not armed; call arm() first.")
             cfg = self._config
             try:
-                if self._simulate:
-                    volts = self._simulated_volts()
-                else:
-                    # Allow the full window plus headroom before giving up.
-                    timeout = cfg.capture_duration_sec + 5.0
-                    raw = self._task.read(
-                        number_of_samples_per_channel=cfg.total_samples,
-                        timeout=timeout)
-                    volts = [float(v) for v in raw]
+                volts, stop_reason = self._collect_adaptive(cfg)
             except Exception as e:
                 raise DptUnavailableError(f"DPT capture read failed: {e}") from e
             finally:
                 self._close_locked()
 
-        return self._to_trace(volts)
+        self._log(f"DPT capture stopped ({stop_reason}): {len(volts)} samples "
+                  f"({len(volts) / cfg.sample_rate_hz * 1000:.0f} ms).")
+        return self._to_trace(volts, stop_reason)
+
+    def cancel(self):
+        """Ask an in-progress read_capture() to stop at the next chunk boundary.
+
+        Safe to call from another thread (e.g. a GUI "Stop" button) while
+        read_capture() is blocked collecting samples."""
+        self._cancel_event.set()
 
     def abort(self):
         """Release the task without reading (used when the shot is abandoned)."""
@@ -444,8 +542,77 @@ class DptRecorder:
             self._task = None
         self._armed_at = None
 
+    # -- adaptive stop ---------------------------------------------------------
+    def _collect_adaptive(self, cfg):
+        """Read chunks until the post-rise slope goes flat and stays flat.
+
+        Returns (volts, stop_reason). Runs under self._lock, called only from
+        read_capture()."""
+        chunk_n = cfg.poll_chunk_samples
+        pre_n = cfg.pretrigger_samples
+        window_n = cfg.settle_window_samples
+        hold_n = cfg.settle_hold_samples
+
+        volts = []
+        baseline = None
+        rise_threshold = None
+        rise_started = False
+        flat_run = 0
+        stop_reason = "max_duration"
+
+        while len(volts) < cfg.max_samples:
+            if self._cancel_event.is_set():
+                stop_reason = "cancelled"
+                break
+
+            if self._simulate:
+                block = self._simulated_chunk(len(volts), chunk_n)
+            else:
+                timeout = max(5.0, chunk_n / cfg.sample_rate_hz + 5.0)
+                raw = self._task.read(number_of_samples_per_channel=chunk_n, timeout=timeout)
+                block = [float(v) for v in raw]
+            volts.extend(block)
+
+            # Still filling the pre-trigger baseline window -- nothing to judge yet.
+            if baseline is None:
+                if len(volts) < pre_n:
+                    continue
+                pre = volts[:pre_n]
+                baseline = statistics.fmean(pre)
+                noise = statistics.pstdev(pre) if len(pre) > 1 else 0.0
+                rise_threshold = max(noise * cfg.rise_threshold_sigma, 1e-9)
+                continue
+
+            post_n = len(volts) - pre_n
+            if post_n < window_n:
+                continue
+
+            window_pressures = [(v - baseline) * cfg.multiplier for v in volts[-window_n:]]
+
+            if not rise_started:
+                # Wait for the signal to clear the noise floor before the settle
+                # check engages -- otherwise a quiet chamber "settles" instantly.
+                if abs(window_pressures[-1]) > rise_threshold:
+                    rise_started = True
+                continue
+
+            # Least-squares slope over the whole window, not just its two
+            # endpoints -- a two-point difference is dominated by sample noise
+            # (a single noisy sample at either end swings it wildly), while the
+            # regression averages that noise out across all window_n points.
+            slope = _lstsq_slope(window_pressures) * cfg.sample_rate_hz
+            if abs(slope) < cfg.settle_slope_torr_per_s:
+                flat_run += len(block)
+                if flat_run >= hold_n:
+                    stop_reason = "settled"
+                    break
+            else:
+                flat_run = 0
+
+        return volts, stop_reason
+
     # -- conversion ----------------------------------------------------------
-    def _to_trace(self, volts) -> DptTrace:
+    def _to_trace(self, volts, stop_reason="") -> DptTrace:
         cfg = self._config
         pre_n = min(cfg.pretrigger_samples, len(volts))
         pre = volts[:pre_n]
@@ -460,18 +627,19 @@ class DptRecorder:
             pressures_torr=pressures,
             simulated=self._simulate,
             captured_at=datetime.now().isoformat(timespec="seconds"),
+            stop_reason=stop_reason,
         )
 
-    def _simulated_volts(self):
-        """A plausible closed-vessel combustion trace, so simulate runs exercise
-        the same conversion/summary/save code the real shot does."""
+    def _simulated_chunk(self, start_index, n):
+        """n samples of a plausible closed-vessel combustion trace starting at
+        global sample start_index, so simulate runs exercise the same
+        conversion/summary/save/settle code the real shot does."""
         cfg = self._config
         pre_n = cfg.pretrigger_samples
-        n = cfg.total_samples
         peak_v = 300.0 / cfg.multiplier      # ~300 Torr rise
         rise_sec, decay_sec = 0.020, 0.250
-        volts = []
-        for i in range(n):
+        block = []
+        for i in range(start_index, start_index + n):
             t = (i - pre_n) / cfg.sample_rate_hz
             if t <= 0:
                 signal = 0.0
@@ -479,8 +647,8 @@ class DptRecorder:
                 # fast rise, slow decay -- the usual shape of a closed-vessel burn
                 signal = peak_v * (1.0 - math.exp(-t / rise_sec)) * math.exp(-t / decay_sec)
             noise = 0.0002 * math.sin(i * 0.7)
-            volts.append(0.05 + signal + noise)   # 50 mV arbitrary resting offset
-        return volts
+            block.append(0.05 + signal + noise)   # 50 mV arbitrary resting offset
+        return block
 
     # -- persistence ---------------------------------------------------------
     def save_trace(self, trace: DptTrace, *, tag="shot") -> Path:

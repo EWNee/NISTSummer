@@ -51,16 +51,20 @@ def main():
     print(f"OK  calibration matches the manual program: {expected:.2f} Torr/V")
 
     # -- config arithmetic ---------------------------------------------------
-    cfg = DptConfig(sample_rate_hz=10_000, capture_duration_sec=0.5, head_start_ms=15)
-    if cfg.total_samples != 5000:
-        _fail(f"total_samples should be 5000, got {cfg.total_samples}")
+    # max_capture_sec of 1.5s gives the simulated burn's ~0.25s decay tau
+    # (settles around t~0.8s, see below) plenty of room to settle before the
+    # safety cap -- that margin matters for the "stop_reason == settled" check
+    # further down.
+    cfg = DptConfig(sample_rate_hz=10_000, max_capture_sec=1.5, head_start_ms=15)
+    if cfg.max_samples != 15000:
+        _fail(f"max_samples should be 15000, got {cfg.max_samples}")
     if cfg.pretrigger_samples != 150:
         _fail(f"pretrigger_samples should be 150, got {cfg.pretrigger_samples}")
     # An absurd head start must not eat the whole window.
-    silly = DptConfig(sample_rate_hz=10_000, capture_duration_sec=0.5, head_start_ms=99_999)
-    if silly.pretrigger_samples > silly.total_samples // 2:
+    silly = DptConfig(sample_rate_hz=10_000, max_capture_sec=1.5, head_start_ms=99_999)
+    if silly.pretrigger_samples > silly.max_samples // 2:
         _fail("an over-long head start should be clamped to half the window")
-    print(f"OK  window arithmetic: {cfg.total_samples} samples, "
+    print(f"OK  window arithmetic: {cfg.max_samples} max samples, "
           f"{cfg.pretrigger_samples} pre-trigger, clamp holds")
 
     # -- capture is baselined against the pre-trigger window ------------------
@@ -72,8 +76,11 @@ def main():
     if rec.is_armed:
         _fail("read_capture() must disarm/release the task")
 
-    if trace.n_samples != cfg.total_samples:
-        _fail(f"expected {cfg.total_samples} samples, got {trace.n_samples}")
+    if trace.stop_reason != "settled":
+        _fail(f"a simulated burn should settle on its own, got stop_reason={trace.stop_reason!r}")
+    if trace.n_samples >= cfg.max_samples:
+        _fail(f"an adaptive capture should stop well before the {cfg.max_samples}-sample "
+              f"safety cap, got {trace.n_samples}")
     # The simulated signal sits on a 50 mV resting offset; the baseline must
     # absorb it, leaving the pre-trigger pressures at ~0 Torr.
     pre = trace.pressures_torr[:trace.pretrigger_samples]
@@ -93,8 +100,8 @@ def main():
     # -- an arbitrary resting offset must not shift the peak ------------------
     # Same signal, different DC level: the reported peak must be unchanged.
     class _OffsetRecorder(DptRecorder):
-        def _simulated_volts(self):
-            return [v + 1.234 for v in super()._simulated_volts()]
+        def _simulated_chunk(self, start_index, n):
+            return [v + 1.234 for v in super()._simulated_chunk(start_index, n)]
 
     rec2 = _OffsetRecorder(config=cfg, simulate=True)
     rec2.arm()
@@ -117,6 +124,35 @@ def main():
     if first_t >= 0:
         _fail(f"first sample should predate the trigger (t<0), got {first_t}")
     print(f"OK  CSV: {len(lines)} lines, t0 at the trigger (first sample {first_t:.5f} s)")
+
+    # -- a signal that never settles hits the safety cap, not an infinite loop --
+    class _NeverSettlesRecorder(DptRecorder):
+        def _simulated_chunk(self, start_index, n):
+            # A steady ramp: always rising, so the slope never goes flat.
+            return [0.05 + 0.01 * i for i in range(start_index, start_index + n)]
+
+    cap_cfg = DptConfig(sample_rate_hz=10_000, max_capture_sec=0.05, head_start_ms=5)
+    rec4 = _NeverSettlesRecorder(config=cap_cfg, simulate=True)
+    rec4.arm()
+    trace4 = rec4.read_capture()
+    if trace4.stop_reason != "max_duration":
+        _fail(f"a never-settling signal should hit the safety cap, "
+              f"got stop_reason={trace4.stop_reason!r}")
+    if trace4.n_samples != cap_cfg.max_samples:
+        _fail(f"safety-cap stop should collect exactly max_samples "
+              f"({cap_cfg.max_samples}), got {trace4.n_samples}")
+    print(f"OK  never-settling signal stops at the {cap_cfg.max_capture_sec}s safety cap "
+          f"({trace4.n_samples} samples)")
+
+    # -- cancel() interrupts a capture early ---------------------------------
+    rec5 = DptRecorder(config=cfg, simulate=True)
+    rec5.arm()
+    rec5.cancel()
+    trace5 = rec5.read_capture()
+    if trace5.stop_reason != "cancelled":
+        _fail(f"cancel() before any reads should stop with 'cancelled', "
+              f"got {trace5.stop_reason!r}")
+    print("OK  cancel() interrupts a capture early")
 
     # -- double-arm is refused ----------------------------------------------
     rec3 = DptRecorder(config=cfg, simulate=True)

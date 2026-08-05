@@ -97,6 +97,16 @@ class _SensorTile(QGroupBox):
         layout.setContentsMargins(8, 4, 8, 4)
         layout.setSpacing(2)
 
+        # DPT-only: it reads pressure CHANGE relative to a settable zero point,
+        # not absolute pressure like the SPT gauges (Mensor/Baratron/OMEGA) --
+        # say so right under the title so the two are never read the same way.
+        if key == "dpt":
+            subtitle = QLabel("relative to zero point (Δ) — not absolute pressure")
+            subtitle.setAlignment(Qt.AlignCenter)
+            subtitle.setWordWrap(True)
+            subtitle.setStyleSheet(f"color: {theme.hint()}; font-style: italic; font-size: 10px;")
+            layout.addWidget(subtitle)
+
         self.value_label = QLabel("--")
         self.value_label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.value_label, stretch=1)
@@ -123,13 +133,22 @@ class _SensorTile(QGroupBox):
 
         # DPT-only: it is AC-coupled, so its number is meaningless without a
         # recent zero -- the button belongs next to the reading, not elsewhere.
+        # Trigger starts an adaptive capture (4 kHz, stops once the pressure
+        # rise settles) independent of the ignition procedure, e.g. for bench
+        # testing the sensor or recording a manually-fired event.
         self.zero_btn = None
+        self.trigger_btn = None
         if key == "dpt":
             row = QHBoxLayout()
             row.addStretch(1)
             self.zero_btn = QPushButton("Zero")
             self.zero_btn.setToolTip("Capture the current output as the zero reference.")
             row.addWidget(self.zero_btn)
+            self.trigger_btn = QPushButton("Trigger")
+            self.trigger_btn.setToolTip(
+                "Start a capture now: records at 4 kHz and stops automatically once "
+                "the pressure rise flattens out, then saves it to data/dpt/.")
+            row.addWidget(self.trigger_btn)
             row.addStretch(1)
             layout.addLayout(row)
 
@@ -231,6 +250,7 @@ class SensorDeck(QGroupBox):
     """Toggle any subset of gauges; selected ones share the display area."""
 
     value_ready = Signal(object)   # (key, value_or_None_or_"busy")
+    trigger_done = Signal(object)  # dict: ok, message, and (if ok) path/summary
 
     def __init__(self, hub, dpt=None, dpt_recorder=None, parent=None):
         super().__init__("Pressure Monitoring", parent)
@@ -242,6 +262,7 @@ class SensorDeck(QGroupBox):
         self._selection_lock = threading.Lock()
 
         self.value_ready.connect(self._on_value)
+        self.trigger_done.connect(self._on_trigger_done)
 
         root = QVBoxLayout(self)
 
@@ -306,6 +327,8 @@ class SensorDeck(QGroupBox):
                 tile = _SensorTile(key, title, decimals)
                 if tile.zero_btn is not None:
                     tile.zero_btn.clicked.connect(self._zero_dpt)
+                if tile.trigger_btn is not None:
+                    tile.trigger_btn.clicked.connect(self._trigger_dpt)
                 self._tiles[key] = tile
 
         # Place in _GAUGES order so tiles don't jump around as you toggle.
@@ -341,7 +364,8 @@ class SensorDeck(QGroupBox):
                 if self._stop.is_set():
                     break
                 if key == "dpt":
-                    # Never touch the DAQ while an ignition capture holds it.
+                    # Never touch the DAQ while a capture (ignition shot or a
+                    # manual Trigger) holds it.
                     if self._capture_in_progress():
                         self.value_ready.emit(("dpt", "busy"))
                         continue
@@ -364,12 +388,12 @@ class SensorDeck(QGroupBox):
         if tile is None:
             return   # deselected between the read and this callback
         if value == "busy":
-            tile.show_busy("ignition capture in progress")
+            tile.show_busy("DPT capture in progress")
             return
         if key == "dpt":
             zeroed = self._dpt is not None and self._dpt.is_zeroed
-            tile.show_value(value, signed=True,
-                            note="OK" if zeroed else "not zeroed — drift-relative")
+            tile.show_value(value, unit="Δ Torr", signed=True,
+                            note="zeroed" if zeroed else "not zeroed — drift-relative")
         else:
             tile.show_value(value)
 
@@ -390,4 +414,59 @@ class SensorDeck(QGroupBox):
             tile.reset()
             tile.status_label.setText(f"zeroed at {offset * 1000:.2f} mV")
         finally:
+            tile.zero_btn.setEnabled(True)
+
+    # -- DPT trigger -----------------------------------------------------------
+    def _trigger_dpt(self):
+        """Fire an adaptive DPT capture on demand and save it to data/dpt/.
+
+        Runs arm()/read_capture() on a background thread -- read_capture() now
+        blocks for however long the pressure rise takes to settle (up to
+        max_capture_sec), which would freeze the GUI if called directly from
+        this (UI-thread) click handler."""
+        tile = self._tiles.get("dpt")
+        if self._recorder is None or tile is None:
+            return
+        if self._capture_in_progress():
+            tile.status_label.setText("capture already in progress")
+            return
+
+        tile.trigger_btn.setEnabled(False)
+        tile.zero_btn.setEnabled(False)
+        tile.status_label.setText("armed — waiting for the pressure rise…")
+
+        def _worker():
+            try:
+                self._recorder.arm()
+            except Exception as e:
+                self.trigger_done.emit({"ok": False, "message": f"could not arm: {e}"})
+                return
+            try:
+                trace = self._recorder.read_capture()
+            except Exception as e:
+                self.trigger_done.emit({"ok": False, "message": f"capture failed: {e}"})
+                return
+
+            path = None
+            try:
+                path = self._recorder.save_trace(trace, tag="manual")
+            except Exception as e:
+                self.trigger_done.emit({
+                    "ok": True,
+                    "message": f"{trace.summary()} (save failed: {e})",
+                })
+                return
+            self.trigger_done.emit({
+                "ok": True,
+                "message": f"{trace.summary()} — saved {path.name}",
+            })
+
+        threading.Thread(target=_worker, daemon=True, name="dpt-trigger").start()
+
+    @Slot(object)
+    def _on_trigger_done(self, result):
+        tile = self._tiles.get("dpt")
+        if tile is not None:
+            tile.status_label.setText(result["message"])
+            tile.trigger_btn.setEnabled(True)
             tile.zero_btn.setEnabled(True)

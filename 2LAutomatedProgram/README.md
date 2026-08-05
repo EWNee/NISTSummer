@@ -68,8 +68,17 @@ widget covers "watch the Mensor closely while dosing" and "watch everything".
 
 **Only selected gauges are polled.** That matters on real hardware: each read is
 a serial round-trip or a camera frame, and the DPT read touches the same DAQ
-channel the ignition capture needs (the DPT tile shows *capturing…* and stops
-reading while a shot is armed).
+channel a capture needs (the DPT tile shows *capturing…* and stops reading
+while a shot is armed — whether that's the ignition phase or a manual
+**Trigger**, see below).
+
+**The DPT tile reads differently from the SPT gauges on purpose.** Mensor /
+Baratron / OMEGA show absolute chamber pressure; the DPT shows pressure
+*change* relative to its zero point, with a signed value (`+`/`-`), a
+`Δ Torr` unit, a permanent "relative to zero point" subtitle, and a
+"zeroed" / "not zeroed — drift-relative" status so it's never mistaken for an
+absolute reading. Its **Zero** button sets that 0-point; **Trigger** (next to
+it) fires an on-demand capture -- see the DPT section below.
 
 ### There is no Recipe Configurator
 
@@ -567,41 +576,64 @@ the procedure, not configuration.
 analog input. It reads a plain AI **voltage** channel (the conditioner has
 already done charge-to-voltage), calibrated at **10.22 mV/psi** — the same
 constants as `2LManualProgram/DAQ/dynOverTime.py`. Channel and sensitivity live
-in `components.yaml`; sample rate and capture window in `timings.yaml` under
-`dpt:`. `nidaqmx` is lazy-imported like the other gauge drivers, so `--simulate`
-and the config checks run on a machine with no NI driver.
+in `components.yaml`; sample rate and adaptive-stop tuning in `timings.yaml`
+under `dpt:`. `nidaqmx` is lazy-imported like the other gauge drivers, so
+`--simulate` and the config checks run on a machine with no NI driver.
 
 **The DPT is AC-coupled — it measures pressure *change* and drifts, and cannot
-tell you absolute chamber pressure (that's SPT).** Every reading is relative to
-a baseline, and the two consumers get theirs differently:
+tell you absolute chamber pressure (that's SPT).** Concretely: 0 V is wherever
+the sensor happened to be zeroed, not "vacuum" or "atmosphere" — a reading of
++2 V means "2 V of pressure rise above whatever the baseline was", scaled
+through `multiplier` (Torr/V) to get Torr. Every reading is relative to a
+baseline, and the two consumers get theirs differently:
 
 - **Live readout** (the DPT tile in Control Center's monitoring deck) subtracts
   an offset captured by its **Zero** button, and shows "not zeroed —
-  drift-relative" until you press it. A stale zero slowly wanders.
-- **The ignition shot** derives its baseline from the **pre-trigger samples of
-  the capture itself**. This is what ProcedureV3's *"triggers DAQ with 15 ms
-  head start"* is actually for: those pre-spark milliseconds are the only
-  baseline contemporaneous with the event, so the trace can't be thrown off by a
-  stale zero or by where the piezo happened to be resting.
+  drift-relative" until you press it. A stale zero slowly wanders. The tile is
+  deliberately styled unlike the SPT gauges — signed value, `Δ Torr` unit, a
+  permanent "relative to zero point" subtitle — so it can't be misread as an
+  absolute pressure.
+- **A capture** (the ignition shot, or the tile's **Trigger** button) derives
+  its baseline from the **pre-trigger samples of the capture itself**. This is
+  what ProcedureV3's *"triggers DAQ with 15 ms head start"* is actually for:
+  those pre-event milliseconds are the only baseline contemporaneous with the
+  event, so the trace can't be thrown off by a stale zero or by where the
+  piezo happened to be resting.
 
-The ignition phase owns the sequence directly — `arm DAQ → wait head start →
+The ignition phase owns its sequence directly — `arm DAQ → wait head start →
 fire → read trace` — rather than hiding the DAQ inside `IgnitionSystem.trigger()`,
 because **the DAQ is real while the spark is not**. That means the DPT records a
 genuine baseline trace on every run *today*, which is how you verify the whole
 DAQ chain before the ignition circuit exists; when the spark comes online,
 nothing about this path changes. A DAQ failure never blocks the shot — a lost
-trace beats refusing to fire an already-filled, already-charged chamber.
+trace beats refusing to fire an already-filled, already-charged chamber. The
+**Trigger** button runs the same `arm() → read_capture()` pair on demand, with
+no spark to wait for, for bench-testing the sensor or recording an event fired
+some other way.
 
-Each shot is summarized to the log (peak rise, time-to-peak, baseline noise) and
-written to **`data/dpt/trialN_<timestamp>.csv`** (`time_s, voltage_v,
-pressure_torr`, with `t=0` at the trigger so baseline samples carry negative
-times). Set `dpt.save_traces: false` to log without writing. If the peak doesn't
-clear 3× the baseline noise the log says so explicitly — otherwise a "no burn"
-trace looks perfectly valid on disk.
+**Capture length is adaptive, not fixed**, because a combustion event's
+duration isn't known ahead of time: `read_capture()` streams samples at
+`sample_rate_hz` (**4 kHz** by default) and keeps collecting until the signal,
+having risen past the baseline noise, goes flat again — its least-squares
+slope over a trailing `settle_window_ms` window stays under
+`settle_slope_torr_per_s` for `settle_hold_ms` straight. A `max_capture_sec`
+safety cap (2 s by default) stops it regardless if the signal never settles
+(stuck sensor, nothing connected) — the trace's `stop_reason` records which of
+`settled` / `max_duration` / `cancelled` actually ended it.
 
-**Tune before trusting**: `sample_rate_hz` (50 kHz) must be within your cDAQ
-module's max AI rate, and `capture_duration_sec` (1.0 s) should cover the full
-burn — both are starting points, like every other value in `timings.yaml`.
+Each capture is summarized to the log (peak rise, time-to-peak, baseline noise,
+stop reason) and written to **`data/dpt/<tag>_<timestamp>.csv`** (`time_s,
+voltage_v, pressure_torr`, with `t=0` at the trigger so baseline samples carry
+negative times) — `trialN` for an ignition shot, `manual` for the GUI Trigger
+button. Set `dpt.save_traces: false` to log without writing. If the peak
+doesn't clear 3× the baseline noise the log says so explicitly — otherwise a
+"no burn" trace looks perfectly valid on disk.
+
+**Tune before trusting**: `sample_rate_hz` (4 kHz) must be within your cDAQ
+module's max AI rate, and the settle thresholds (`settle_slope_torr_per_s`,
+`settle_hold_ms`) should be loose enough not to cut off a real burn early but
+tight enough not to sit on a flat tail until `max_capture_sec` — all starting
+points, like every other value in `timings.yaml`.
 
 ## PID fill control
 
