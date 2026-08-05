@@ -16,10 +16,10 @@ head start". IgnitionSystem.trigger() (hardware/hvps_ignition_stub.py) now owns
 that sequencing itself -- arm DAQ -> wait daq_head_start_ms -> energize the
 relay -> read the settled trace (adaptive length; read_capture() streams until
 the pressure rise flattens back out, capped by dpt.max_capture_sec, see
-hardware/dpt.py) -- so this phase just calls ig.trigger() and gets the trace
-back. That also makes a manual energize from the GUI (Manual Ignition tab)
-behave identically: the same head start applies no matter who triggered the
-discharge.
+hardware/dpt.py) -- and saves it, so this phase just calls ig.trigger(tag=...)
+and gets the trace back for judging. That also makes a manual energize from
+the GUI (Manual Ignition tab) behave identically: the same head start and
+save-to-CSV apply no matter who triggered the discharge.
 
 A DAQ failure never blocks the shot: a missing trace is a lost measurement, but
 refusing to fire a chamber that is already filled and charged is worse (see
@@ -38,29 +38,19 @@ def _flood_manifold_air_inline(hw, ctx, **_):
     hw["V4"].close()
 
 
-def _judge_and_save_dpt(ctx, trace, *, trial=0):
-    """Flag a dud shot and (optionally) save the trace. trace may be None (no
-    recorder bound, or the capture couldn't be armed/read) -- IgnitionSystem
-    already logged why. Never raises into the run."""
+def _judge_dpt(ctx, trace):
+    """Flag a dud shot. trace may be None (no recorder bound, or the capture
+    couldn't be armed/read) -- IgnitionSystem already logged why, and it
+    already saved the trace (config.save_traces) if there is one. Never
+    raises into the run."""
     if trace is None:
         return
-    t_dpt = ctx.timings.get("dpt", {})
     peak = trace.peak_torr
     noise = trace.baseline_noise_torr
     # A "peak" that never leaves the baseline noise means nothing burned --
     # worth saying plainly, since the trace file will otherwise look valid.
     if peak is not None and noise is not None and noise > 0 and peak < 3.0 * noise:
         ctx.log("DPT: peak is within 3x the baseline noise -- no pressure rise detected.")
-
-    if t_dpt.get("save_traces", True):
-        recorder = getattr(ctx, "dpt_recorder", None)
-        if recorder is None:
-            return
-        try:
-            path = recorder.save_trace(trace, tag=f"trial{trial + 1}")
-            ctx.log(f"DPT trace saved: {path}")
-        except Exception as e:
-            ctx.error(f"Could not save the DPT trace ({e}); the reading above still stands.")
 
 
 def _ignite_inline(hw, ctx, target_energy_mj=None, capacitance_uf=None,
@@ -106,12 +96,12 @@ def _ignite_inline(hw, ctx, target_energy_mj=None, capacitance_uf=None,
         fired = False
         trace = None
         try:
-            trace = ig.trigger()
+            trace = ig.trigger(tag=f"trial{trial + 1}")
             fired = True
             ctx.narrate("Ignition triggered.")
         except (NotImplementedError, IgnitionUnavailableError) as e:
             ctx.error(f"Ignition circuit is not available ({e}) -- cannot fire the spark.")
-        _judge_and_save_dpt(ctx, trace, trial=trial)
+        _judge_dpt(ctx, trace)
 
         if not fired:
             ctx.prompt("Ignition hardware unavailable (expected for now). "

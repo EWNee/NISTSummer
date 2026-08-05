@@ -97,10 +97,13 @@ class DptConfig:
     channel: str = DEFAULT_CHANNEL
     sensitivity_mv_per_psi: float = DEFAULT_SENSITIVITY_MV_PER_PSI
     sample_rate_hz: float = DEFAULT_SAMPLE_RATE_HZ
-    # Safety cap only -- a capture that never settles (stuck sensor, nothing
-    # connected) still has to stop eventually. Real captures normally end long
-    # before this via the settle condition below.
-    max_capture_sec: float = 2.0
+    # Maximum capture time -- a safety cap, not the normal stop condition. The
+    # adaptive stop (below) is what normally ends a capture, once the pressure
+    # rise settles back to flat; this only fires if it never does (stuck
+    # sensor, nothing connected, or a manual ignition/trigger with nothing
+    # actually happening). Configurable via config/timings.yaml: dpt.
+    # max_capture_sec.
+    max_capture_sec: float = 3.0
     # How long the DAQ runs before the spark/trigger. Those samples become the
     # baseline every pressure value in the trace is measured against.
     head_start_ms: float = 15.0

@@ -35,11 +35,20 @@ DPT CAPTURE. If a DptRecorder is bound (bind_dpt_recorder(), or passed at
 construction), EVERY discharge -- trigger(), discharge_capacitor(), or a
 manual energize_relay() from the GUI -- arms it and waits
 config.daq_head_start_ms (default 15 ms, same key dpt.py reads) before the
-relay actually energizes, then reads back the settled trace once it's fired.
-This is the single choke point for "start sampling before the spark," so it
-applies no matter which caller triggered the discharge. A DPT failure never
-blocks the discharge -- a missing trace is a lost measurement, but refusing to
-fire an already-charged bank is worse.
+relay actually energizes, then reads back the settled trace once it's fired
+and (if config.save_traces) saves it to data/dpt/*.csv. This is the single
+choke point for both "start sampling before the spark" and "save what was
+recorded," so both apply no matter which caller triggered the discharge --
+including a manual flick of IGT_IGB from the GUI, which previously recorded
+nothing. A DPT failure never blocks the discharge -- a missing trace is a
+lost measurement, but refusing to fire an already-charged bank is worse.
+
+The capture itself always stops the same way regardless of caller: it streams
+samples until the pressure rise settles back to flat, capped by
+config/timings.yaml's dpt.max_capture_sec (default 3 s) as a safety net for a
+signal that never settles -- see hardware/dpt.py's DptRecorder/DptConfig,
+which this and every other DPT caller (the automated shot, the Pressure
+Monitoring deck's manual Trigger button) share.
 
 STILL STUBBED: read_voltage() and read_current_draw(). Neither
 2LManualProgram/DAQ script reads anything back -- there is no readback
@@ -98,7 +107,8 @@ class IgnitionCircuitConfig:
                  lv_max_v=DEFAULT_LV_MAX_V, hv_max_kv=DEFAULT_HV_MAX_KV,
                  discharge_pulse_ms=DEFAULT_DISCHARGE_PULSE_MS,
                  discharge_hold_sec=DEFAULT_DISCHARGE_HOLD_SEC,
-                 daq_head_start_ms=DEFAULT_DAQ_HEAD_START_MS):
+                 daq_head_start_ms=DEFAULT_DAQ_HEAD_START_MS,
+                 save_traces=True):
         self.relay_channel = relay_channel
         self.voltage_channel = voltage_channel
         self.lv_max_v = lv_max_v
@@ -106,6 +116,10 @@ class IgnitionCircuitConfig:
         self.discharge_pulse_ms = discharge_pulse_ms
         self.discharge_hold_sec = discharge_hold_sec
         self.daq_head_start_ms = daq_head_start_ms
+        # Whether a discharge's DPT trace is written to data/dpt/*.csv. Same
+        # key ignition_post_ignition.py used to read directly before it
+        # started letting IgnitionSystem own the save -- see _read_dpt().
+        self.save_traces = save_traces
 
     @property
     def volts_per_kv(self) -> float:
@@ -143,6 +157,8 @@ def load_config(timings=None, components_path=None) -> IgnitionCircuitConfig:
     cfg.daq_head_start_ms = float(
         (timings or {}).get("ignition_post_ignition", {}).get(
             "daq_head_start_ms", cfg.daq_head_start_ms))
+    cfg.save_traces = bool(
+        (timings or {}).get("dpt", {}).get("save_traces", cfg.save_traces))
     return cfg
 
 
@@ -283,8 +299,9 @@ class IgnitionSystem:
             self._log(f"Could not arm DPT capture ({e}); firing without a trace.")
             return False
 
-    def _read_dpt(self):
-        """Read back and return the trace from an armed capture, or None."""
+    def _read_dpt(self, tag):
+        """Read back the trace from an armed capture, save it (if
+        config.save_traces), and return it -- or None."""
         recorder = self._dpt_recorder
         try:
             trace = recorder.read_capture()
@@ -296,9 +313,16 @@ class IgnitionSystem:
                 pass
             return None
         self._log(f"DPT trace: {trace.summary()}")
+
+        if self._config.save_traces:
+            try:
+                path = recorder.save_trace(trace, tag=tag)
+                self._log(f"DPT trace saved: {path}")
+            except Exception as e:
+                self._log(f"Could not save the DPT trace ({e}); the reading above still stands.")
         return trace
 
-    def _discharge(self, hold_ms=None):
+    def _discharge(self, hold_ms=None, tag="shot"):
         """Energize the relay -- the discharge/spark event -- sampling the DPT
         (if bound) starting config.daq_head_start_ms beforehand.
 
@@ -309,11 +333,12 @@ class IgnitionSystem:
         need, not a procedure wait); simulate mode skips it anyway since
         _set_relay skips the DAQ call regardless.
 
-        Returns the DptTrace read after firing, or None (no recorder bound, or
-        the capture couldn't be armed/read). If the relay write itself fails,
-        the exception still propagates (callers need to know the discharge
-        didn't happen) -- but an armed capture is drained first regardless, so
-        a failed discharge never leaves the DAQ channel held open."""
+        Returns the DptTrace read (and, if config.save_traces, saved under
+        `tag`) after firing, or None (no recorder bound, or the capture
+        couldn't be armed/read). If the relay write itself fails, the
+        exception still propagates (callers need to know the discharge didn't
+        happen) -- but an armed capture is drained first regardless, so a
+        failed discharge never leaves the DAQ channel held open."""
         armed = self._arm_dpt()
         if armed:
             head_start_s = self._config.daq_head_start_ms / 1000.0
@@ -329,25 +354,27 @@ class IgnitionSystem:
                 self._set_relay(False)
         finally:
             if armed:
-                trace = self._read_dpt()
+                trace = self._read_dpt(tag)
         return trace
 
-    def trigger(self, daq_head_start_ms: float = None):
+    def trigger(self, daq_head_start_ms: float = None, tag: str = "shot"):
         """Fire the spark: arm+head-start the DPT (if bound), energize the
         internal relay for config.discharge_pulse_ms, then release it back to
         charging. Returns the DptTrace, or None.
 
         `daq_head_start_ms` overrides config.daq_head_start_ms for this call;
-        leave it None to use the configured value."""
+        leave it None to use the configured value. `tag` names the saved CSV
+        (data/dpt/<tag>_<timestamp>.csv) -- pass e.g. f"trial{trial+1}" for a
+        multi-trial run."""
         self._log(f"Firing ignition spark ({self._config.discharge_pulse_ms:g} ms pulse).")
         if daq_head_start_ms is not None:
             saved = self._config.daq_head_start_ms
             self._config.daq_head_start_ms = daq_head_start_ms
             try:
-                return self._discharge(self._config.discharge_pulse_ms)
+                return self._discharge(self._config.discharge_pulse_ms, tag=tag)
             finally:
                 self._config.daq_head_start_ms = saved
-        return self._discharge(self._config.discharge_pulse_ms)
+        return self._discharge(self._config.discharge_pulse_ms, tag=tag)
 
     def discharge_capacitor(self):
         """Software-commanded full capacitor discharge (Appendix I).
@@ -357,15 +384,16 @@ class IgnitionSystem:
         before a capacitor swap. Returns the DptTrace, or None."""
         self._log(f"Discharging capacitor bank "
                   f"({self._config.discharge_hold_sec:g} s hold).")
-        return self._discharge(self._config.discharge_hold_sec * 1000.0)
+        return self._discharge(self._config.discharge_hold_sec * 1000.0, tag="discharge")
 
     # -- manual control (gui/manual_control_panel.py's IGT_IGB button) -------
     def energize_relay(self):
         """Manually energize the internal relay: capacitors DISCHARGE (spark),
-        and stay that way until de_energize_relay() is called. Arms/reads the
-        DPT the same way trigger() does. Returns the DptTrace, or None."""
+        and stay that way until de_energize_relay() is called. Arms/reads/
+        saves the DPT the same way trigger() does. Returns the DptTrace, or
+        None."""
         self._log("Manually energizing ignition relay (discharge).")
-        return self._discharge(None)
+        return self._discharge(None, tag="manual_ignite")
 
     def de_energize_relay(self):
         """Manually de-energize the internal relay: capacitors resume

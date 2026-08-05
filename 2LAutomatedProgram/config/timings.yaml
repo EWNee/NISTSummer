@@ -18,6 +18,11 @@ global:
   # terminal). Solenoid valves (GCV, LCV) are not motor_ball, so they get none.
   motor_valve_open_sec: 15
   motor_valve_close_sec: 15
+  # Pressure the chamber/manifold must read below before any "pull vacuum,
+  # wait for it to get low enough" step considers the vacuum reached (e.g.
+  # Appendix B Vacuum Test, Appendix D Evacuate Chamber with Mixing Pump
+  # Lines). One shared value so it only needs tuning in one place.
+  vacuum_threshold_torr: 0.1
 
 # --- Appendix A ---
 air_flush_chamber:
@@ -26,7 +31,7 @@ air_flush_chamber:
 
 # --- Appendix B ---
 vacuum_test:
-  vacuum_threshold_torr: 0.1    # dP below which final vacuum pressure is recorded
+  # vacuum threshold: global.vacuum_threshold_torr
   vacuum_timeout_sec: 600
   leak_check_duration_sec: 15   # window over which pressure climb (leak rate) is measured
   vrv_relief_duration_sec: 2
@@ -40,7 +45,7 @@ post_ignition_purge_chamber:
 # --- Appendix D ---
 evacuate_chamber_with_mixing_pump:
   mp32_settle_sec: 5
-  vacuum_target_torr: 0.1       # SPT must read below this
+  # vacuum threshold: global.vacuum_threshold_torr
   vacuum_timeout_sec: 600
   vrv_relief_duration_sec: 2
 
@@ -131,7 +136,7 @@ dpt:
   # Capture length is adaptive, not fixed: read_capture() streams samples and
   # stops once the pressure rise has flattened out again (a combustion event's
   # duration isn't known ahead of time). These tune that stop condition.
-  max_capture_sec: 2.0           # safety cap if the signal never settles
+  max_capture_sec: 3.0           # safety cap if the signal never settles
   poll_chunk_ms: 5               # granularity of the streaming stop check
   rise_threshold_sigma: 3        # "the rise started" once |pressure| clears
                                   # this many multiples of the baseline noise

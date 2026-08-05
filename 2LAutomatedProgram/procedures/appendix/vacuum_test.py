@@ -19,6 +19,7 @@ NAME = "Vacuum Test"
 
 def run(hw, ctx, **params):
     t = ctx.t("vacuum_test")
+    vacuum_threshold_torr = ctx.t("global")["vacuum_threshold_torr"]
     ctx.narrate("Appendix B: Vacuum Test")
     spt = hw["SPT"]
 
@@ -28,7 +29,7 @@ def run(hw, ctx, **params):
 
     # Record final vacuum pressure once pumped down below threshold.
     final_vacuum = sensing.wait_until_below(
-        ctx, spt, t["vacuum_threshold_torr"], timeout=t.get("vacuum_timeout_sec")
+        ctx, spt, vacuum_threshold_torr, timeout=t.get("vacuum_timeout_sec")
     )
     ctx.log(f"Final vacuum pressure: {final_vacuum} Torr")
 

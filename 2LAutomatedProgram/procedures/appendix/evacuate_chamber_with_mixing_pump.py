@@ -18,6 +18,7 @@ class VacuumNotReachedError(RuntimeError):
 
 def run(hw, ctx, **params):
     t = ctx.t("evacuate_chamber_with_mixing_pump")
+    vacuum_target_torr = ctx.t("global")["vacuum_threshold_torr"]
     ctx.narrate("Appendix D: Evacuate Chamber with Mixing Pump Lines")
     spt = hw["SPT"]
 
@@ -31,7 +32,7 @@ def run(hw, ctx, **params):
     hw["SPTV"].open()
 
     vacuum = sensing.wait_until_below(
-        ctx, spt, t["vacuum_target_torr"], timeout=t.get("vacuum_timeout_sec")
+        ctx, spt, vacuum_target_torr, timeout=t.get("vacuum_timeout_sec")
     )
 
     hw["MPIV"].close()
@@ -46,11 +47,11 @@ def run(hw, ctx, **params):
 
     ctx.log(f"Chamber vacuum condition: {vacuum} Torr")
 
-    low_enough = ctx.simulate or (vacuum is not None and vacuum < t["vacuum_target_torr"])
+    low_enough = ctx.simulate or (vacuum is not None and vacuum < vacuum_target_torr)
     hw["SPTV"].close()
     if not low_enough:
         raise VacuumNotReachedError(
-            f"Chamber did not reach {t['vacuum_target_torr']} Torr (got {vacuum})."
+            f"Chamber did not reach {vacuum_target_torr} Torr (got {vacuum})."
         )
 
     return {"vacuum_torr": vacuum}

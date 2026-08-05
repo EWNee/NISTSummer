@@ -364,8 +364,23 @@ class MainWindow(QMainWindow):
         """Mirrors control_gui.py's _deenergize_all_relays_sync: skip the rest
         of a relay module once one call to it fails, so an unreachable module
         costs one ~5s socket timeout, not one per relay (up to ~100s for ~20
-        actuators otherwise -- this is what made the window appear to hang)."""
+        actuators otherwise -- this is what made the window appear to hang).
+
+        Also forces skip_waits on the shared engine ctx for the duration: AC.
+        default()/elevate() block on the motor-ball travel-time sleep
+        (motor_valve_close_sec, 15s each), and with ~16 such valves on the rig
+        that's minutes of the GUI thread sleeping on shutdown for a wait whose
+        whole purpose -- not moving on to the next step before the valve has
+        physically settled -- doesn't matter once there is no next step."""
+        prior_skip_waits = self.engine.ctx.skip_waits
+        self.engine.ctx.skip_waits = True
         failed_modules = set()
+        try:
+            self._deenergize_all_relays(failed_modules)
+        finally:
+            self.engine.ctx.skip_waits = prior_skip_waits
+
+    def _deenergize_all_relays(self, failed_modules):
         for c in self.hw.actuators():
             relay_num = getattr(c, "relay_num", None)
             if relay_num is None:
