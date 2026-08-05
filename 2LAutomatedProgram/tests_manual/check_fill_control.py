@@ -87,6 +87,37 @@ def main():
           f"bang-bang={bb.overshoot_torr:.2f}, PID={pid.overshoot_torr:.2f}, "
           f"staged={staged.overshoot_torr:.2f}")
 
+    # -- Smith predictor cancels dead time; plain PID doesn't -----------------
+    # Same PID gains on both, only the error signal differs (raw reading vs.
+    # dead-time-compensated prediction). With zero dead time they must agree
+    # exactly; as dead time grows, plain PID's overshoot should grow with it
+    # while Smith predictor's should stay pinned near the zero-dead-time floor.
+    same_gains = dict(kp=0.015, ki=0.0008, kd=0.0, duty_max=0.5, integral_limit=200.0)
+    zero_delay_plant = _plant(dead_time_sec=0.0)
+    pid_zero = FillTestRunner(hw, cfg, build_controller("overdamped_pid", **same_gains),
+                              plant=zero_delay_plant, skip_waits=True).run()
+    smith_zero = FillTestRunner(hw, cfg, build_controller(
+        "smith_predictor", model_gain_torr_per_sec=8.0, model_tau_sec=1.5,
+        model_dead_time_sec=0.0, **same_gains),
+        plant=_plant(dead_time_sec=0.0), skip_waits=True).run()
+    assert abs(pid_zero.overshoot_torr - smith_zero.overshoot_torr) < 0.05, \
+        "with zero dead time, Smith predictor should match plain PID almost exactly"
+
+    pid_delayed = FillTestRunner(hw, cfg, build_controller("overdamped_pid", **same_gains),
+                                 plant=_plant(dead_time_sec=2.0), skip_waits=True).run()
+    smith_delayed = FillTestRunner(hw, cfg, build_controller(
+        "smith_predictor", model_gain_torr_per_sec=8.0, model_tau_sec=1.5,
+        model_dead_time_sec=2.0, **same_gains),
+        plant=_plant(dead_time_sec=2.0), skip_waits=True).run()
+    assert smith_delayed.overshoot_torr < pid_delayed.overshoot_torr, \
+        "Smith predictor should overshoot less than plain PID once there's real dead time"
+    assert smith_delayed.overshoot_torr < smith_zero.overshoot_torr + 0.5, \
+        "Smith predictor's overshoot should stay near the zero-dead-time floor"
+    print(f"OK  Smith predictor cancels dead time: at 2s dead time, plain PID "
+          f"overshoot={pid_delayed.overshoot_torr:.2f} Torr vs. "
+          f"Smith={smith_delayed.overshoot_torr:.2f} Torr "
+          f"(zero-dead-time floor={smith_zero.overshoot_torr:.2f} Torr)")
+
     # -- timeout path: stops exactly at the configured limit ------------------
     strict = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0, period_sec=1.0,
                            tolerance_torr=0.001, settle_periods=1000,

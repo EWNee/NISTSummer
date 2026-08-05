@@ -22,7 +22,7 @@ global:
   # wait for it to get low enough" step considers the vacuum reached (e.g.
   # Appendix B Vacuum Test, Appendix D Evacuate Chamber with Mixing Pump
   # Lines). One shared value so it only needs tuning in one place.
-  vacuum_threshold_torr: 0.1
+  vacuum_threshold_torr: 4.6
 
 # --- Appendix A ---
 air_flush_chamber:

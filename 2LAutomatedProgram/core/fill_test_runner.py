@@ -22,12 +22,21 @@ VALVES are returned to default state (which is all core.safety.check_default_
 state actually verifies), matching the model check_default_state already uses.
 
 PWM REALIZATION. GCV is a plain relay-driven solenoid (open/closed only), so a
-controller's duty cycle is realized as one open/close pulse of the valve per
-control period: open for duty*period_sec, closed for the rest. Both the timing
-bookkeeping (dt, elapsed) and the pass/fail criteria are computed in units of
-whole periods, never wall-clock time, which is what makes this runner fully
-deterministic and unit-testable without sleeping in real time (skip_waits=True
-below); wall-clock pacing is a separate, optional concern -- see `time_scale`.
+controller's duty cycle is realized as on/off switching within each control
+period rather than one long pulse. `period_sec` is only how often the
+controller recomputes duty; `pwm_switch_sec` is the (much shorter) interval
+GCV actually toggles at inside that period -- e.g. a 2s period with a 0.1s
+switch interval gives ~20 short pulses, not one 2s-wide one. This is what
+makes a fractional duty (PID, Staged) look like a proportional flow rate to
+the manifold: GCV's own switching time (~20ms) is fast enough that the limit
+on how fine this can go is the manifold's pneumatic response and the
+operator's tolerance for relay wear, not the valve. Bang-bang/Hysteresis are
+unaffected -- they only ever command duty 0 or 1, so there is nothing for
+finer switching to smooth out. Both the timing bookkeeping (dt, elapsed) and
+the pass/fail criteria are computed in units of whole periods, never
+wall-clock time, which is what makes this runner fully deterministic and
+unit-testable without sleeping in real time (skip_waits=True below);
+wall-clock pacing is a separate, optional concern -- see `time_scale`.
 
 SIMULATED PLANT. On real hardware, the pressure feedback is always
 hw["SPT"].read(). Optionally, a core.fill_plant_sim.SimulatedFillPlant can be
@@ -64,7 +73,8 @@ class FillTestError(RuntimeError):
 class FillTestConfig:
     supply_valve: str                       # e.g. "V6" -- which gas
     target_pressure_torr: float
-    period_sec: float = 2.0                 # PWM control period
+    period_sec: float = 2.0                 # controller recompute cadence
+    pwm_switch_sec: float = 0.1             # GCV on/off switching interval within a period
     tolerance_torr: float = 0.5             # "at target" band
     settle_periods: int = 3                 # consecutive in-band periods to call it settled
     manifold_fill_wait_sec: float = 5.0     # matches add_gas_reactants' manifold_fill_wait_sec
@@ -205,7 +215,7 @@ class FillTestRunner:
                 samples.append(sample)
                 self._sample_fn(sample)
 
-                self._pulse(gcv, duty, cfg.period_sec)
+                self._pulse(gcv, duty, cfg.period_sec, cfg.pwm_switch_sec)
 
                 pressure = (self.plant.step(duty, cfg.period_sec) if self.plant is not None
                            else self._read(spt))
@@ -256,18 +266,32 @@ class FillTestRunner:
         return sensor.read()
 
     # -- valve pulsing -------------------------------------------------------
-    def _pulse(self, gcv, duty, period_sec):
-        """Realize one period's duty as a single open/close pulse."""
-        on_t = duty * period_sec
-        off_t = period_sec - on_t
-        if on_t > 1e-9:
+    def _pulse(self, gcv, duty, period_sec, switch_sec):
+        """Realize one period's duty as repeated short on/off cycles at
+        `switch_sec` cadence, rather than a single open/close pulse -- see the
+        module docstring's PWM REALIZATION note. duty 0 and 1 are handled as a
+        single hold each way, since there's nothing to chop up at either
+        extreme."""
+        if duty <= 0.0:
+            gcv.default()
+            self._interruptible_sleep(period_sec / self.time_scale)
+            return
+        if duty >= 1.0:
+            gcv.elevate()
+            self._interruptible_sleep(period_sec / self.time_scale)
+            return
+
+        switch_sec = min(switch_sec, period_sec) if switch_sec > 0 else period_sec
+        remaining = period_sec
+        while remaining > 1e-9:
+            this_switch = min(switch_sec, remaining)
+            on_t = duty * this_switch
+            off_t = this_switch - on_t
             gcv.elevate()
             self._interruptible_sleep(on_t / self.time_scale)
-        else:
-            gcv.default()
-        if off_t > 1e-9:
             gcv.default()
             self._interruptible_sleep(off_t / self.time_scale)
+            remaining -= this_switch
 
     # -- timing / abort --------------------------------------------------------
     def _check_abort(self):

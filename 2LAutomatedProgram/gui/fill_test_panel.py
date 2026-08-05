@@ -190,10 +190,23 @@ class FillTestPanel(QWidget):
 
         self.period_field = self._spin(0.05, 300.0, 2.0, 2, " s")
         self.period_field.setToolTip(
-            "PWM control period: GCV opens/closes once per period. A pure "
-            "on/off scheme's overshoot floor is roughly fill-rate x this "
-            "period, so a shorter period tightens that floor.")
+            "How often the controller recomputes duty. For a pure on/off "
+            "scheme (Bang-Bang, Hysteresis) this is also the widest a single "
+            "pulse can be, so a shorter period tightens their overshoot "
+            "floor. Fractional-duty schemes (PID, Staged) instead get their "
+            "duty chopped up within the period -- see PWM switching below.")
         form.addRow("Control period:", self.period_field)
+
+        self.pwm_switch_field = self._spin(0.02, 300.0, 0.1, 2, " s")
+        self.pwm_switch_field.setToolTip(
+            "How often GCV actually toggles on/off within a control period "
+            "(clamped to the period). A fractional duty (PID, Staged) is "
+            "realized as many short pulses at this cadence instead of one "
+            "long one, so the manifold's pneumatic response -- not GCV's own "
+            "~20ms switching time -- is what limits how proportional the "
+            "resulting flow looks. Bang-bang/Hysteresis are unaffected: they "
+            "only ever command duty 0 or 1.")
+        form.addRow("PWM switching period:", self.pwm_switch_field)
 
         self.tolerance_field = self._spin(0.01, 500.0, 0.5, 3, " Torr")
         form.addRow("Settle tolerance:", self.tolerance_field)
@@ -245,6 +258,14 @@ class FillTestPanel(QWidget):
             "bang-bang scheme overshoot in the simulation, same as it would on "
             "real hardware.")
         form.addRow("Response lag (tau):", self.plant_lag_field)
+
+        self.plant_dead_time_field = self._spin(0.0, 60.0, 0.0, 2, " s")
+        self.plant_dead_time_field.setToolTip(
+            "Pure delay on the READING only (true pressure moves in real "
+            "time; what's reported lags it by this much) -- distinct from "
+            "Response lag above. This is what Smith Predictor's Model sensor "
+            "dead time param is meant to match and cancel out.")
+        form.addRow("Sensor dead time:", self.plant_dead_time_field)
 
         self.plant_noise_field = self._spin(0.0, 50.0, 0.05, 3, " Torr")
         form.addRow("Sensor noise (std):", self.plant_noise_field)
@@ -308,6 +329,7 @@ class FillTestPanel(QWidget):
             supply_valve=gas,
             target_pressure_torr=self.target_field.value(),
             period_sec=self.period_field.value(),
+            pwm_switch_sec=self.pwm_switch_field.value(),
             tolerance_torr=self.tolerance_field.value(),
             settle_periods=self.settle_periods_field.value(),
             manifold_fill_wait_sec=self.fill_wait_field.value(),
@@ -321,6 +343,7 @@ class FillTestPanel(QWidget):
             fill_gain_torr_per_sec=self.plant_gain_field.value(),
             leak_torr_per_sec=self.plant_leak_field.value(),
             lag_tau_sec=self.plant_lag_field.value(),
+            dead_time_sec=self.plant_dead_time_field.value(),
             noise_std_torr=self.plant_noise_field.value(),
         )
 

@@ -15,7 +15,7 @@ has the same job: given the current error, pick a duty that reaches the target
 without overshooting it, because once past target there is no way to remove gas
 through GCV alone.
 
-FOUR SCHEMES, from naive to increasingly overshoot-aware:
+FIVE SCHEMES, from naive to increasingly overshoot-aware:
   * BangBangController        -- today's behaviour, kept as the baseline every
                                  other scheme is judged against.
   * OverdampedPIDController   -- a standard PID whose OUTPUT is the duty cycle,
@@ -28,6 +28,11 @@ FOUR SCHEMES, from naive to increasingly overshoot-aware:
   * HysteresisBandController  -- bang-bang, but the on/off band SHRINKS as the
                                  error shrinks, so it stops chattering at a wide
                                  tolerance and gets progressively more careful.
+  * SmithPredictorController  -- PID driven by a dead-time-compensated model
+                                 prediction instead of the raw reading, for
+                                 plants (like SPT) with a known, significant
+                                 sensor/reporting delay -- see its own
+                                 docstring for why plain PID struggles there.
 
 Every controller exposes its tunable knobs as PARAMS (see ControllerParam) so
 the GUI can generate a form for them without per-controller UI code, and every
@@ -243,10 +248,166 @@ class HysteresisBandController(FillController):
 
 
 # ---------------------------------------------------------------------------
+class SmithPredictorController(FillController):
+    """PID, but driven by a dead-time-compensated PREDICTION of pressure
+    instead of the raw sensor reading.
+
+    WHY PLAIN PID STRUGGLES HERE. SPT's reading is delayed by roughly
+    model_dead_time_sec behind the true pressure -- by the time a change
+    shows up in `pressure`, it already happened that long ago. A control
+    period of the same order as that delay (2s period vs. ~2s dead time,
+    the case that motivated this scheme) means PID is essentially always
+    reacting to what the plant was doing a FULL PERIOD AGO, not what it's
+    doing now. Its derivative term makes this worse, not better -- it's
+    estimating the slope of already-stale data, which is a large part of
+    why OverdampedPIDController looks twitchy/oscillatory here rather than
+    smoothly converging: see core.fill_control's PID vs. this class for a
+    direct comparison, and try kd=0 on the plain PID first if you just want
+    a quick sanity check that dead time -- not gain tuning -- is the cause.
+
+    THE FIX (Smith predictor, a standard dead-time compensation technique).
+    Keep an internal model of the plant driven by the SAME commanded duties
+    this controller has been issuing (model_gain_torr_per_sec /
+    model_tau_sec mirror fill_plant_sim.py's fill_gain/lag_tau -- set them to
+    match the real system, or the Simulated plant box's values when tuning
+    in --simulate). That model gives two numbers every period:
+      * p_model      -- the model's estimate of TRUE pressure right now,
+                        with no delay, built by integrating the model
+                        forward using the duties actually commanded.
+      * p_model_delayed -- what that same model predicted model_dead_time_sec
+                        ago (looked up from its own short history), i.e. what
+                        the model expects THIS period's real sensor reading
+                        to say, when it eventually arrives delayed.
+    The gap between the just-arrived (delayed) reading and p_model_delayed is
+    the model's error -- how wrong the model's own dynamics are, independent
+    of the delay itself. Adding that gap to p_model gives a dead-time-
+    compensated estimate of pressure RIGHT NOW:
+
+        p_hat = p_model + (pressure_measured - p_model_delayed)
+
+    PID then runs on `target - p_hat` instead of `target - pressure`, so it's
+    reacting to an undelayed (model-corrected) estimate rather than a stale
+    reading. A perfect model with zero mismatch reduces the correction term
+    to zero and this becomes pure model-following, which is why the model
+    parameters matter: a badly mismatched model reintroduces the same lag
+    problem it's meant to remove.
+    """
+
+    name = "smith_predictor"
+    description = ("Smith predictor -- PID driven by a dead-time-compensated model "
+                    "prediction, for a plant with significant sensor delay.")
+    PARAMS = (
+        ControllerParam("kp", "Kp", default=0.015, minimum=0.0, maximum=10.0,
+                        decimals=5, step=0.001, suffix=" duty/Torr"),
+        ControllerParam("ki", "Ki", default=0.0008, minimum=0.0, maximum=5.0,
+                        decimals=6, step=0.0005, suffix=" duty/(Torr·s)"),
+        ControllerParam("kd", "Kd", default=0.0, minimum=0.0, maximum=10.0,
+                        decimals=5, step=0.001, suffix=" duty·s/Torr",
+                        tooltip="Derivative is on the dead-time-compensated "
+                                "estimate here, not the raw reading, so it's "
+                                "safer than on plain PID -- but 0 is still "
+                                "the sane default to start tuning from."),
+        ControllerParam("duty_max", "Max duty", default=0.5, minimum=0.01,
+                        maximum=1.0, decimals=2, step=0.05,
+                        tooltip="With dead time compensated, this can likely "
+                                "go higher than OverdampedPID's default "
+                                "safely -- it's kept matched to that baseline "
+                                "here specifically so the two are comparable "
+                                "on the SAME gains (see the module's overshoot "
+                                "test in tests_manual/check_fill_control.py)."),
+        ControllerParam("integral_limit", "Integral clamp", default=200.0,
+                        minimum=0.0, maximum=1e6, decimals=1, step=10.0,
+                        suffix=" Torr·s"),
+        ControllerParam("model_gain_torr_per_sec", "Model fill gain", default=8.0,
+                        minimum=0.01, maximum=1000.0, decimals=2, step=0.5,
+                        suffix=" Torr/s", tooltip="Estimated dP/dt at duty=1 -- "
+                                "match the real system, or the Simulated plant "
+                                "box's Fill gain when tuning in --simulate."),
+        ControllerParam("model_tau_sec", "Model response lag", default=1.5,
+                        minimum=0.0, maximum=60.0, decimals=2, step=0.1,
+                        suffix=" s", tooltip="Estimated valve/gas-transport lag "
+                                "-- NOT the dead time. Matches the Simulated "
+                                "plant box's Response lag (tau)."),
+        ControllerParam("model_dead_time_sec", "Model sensor dead time", default=2.0,
+                        minimum=0.0, maximum=60.0, decimals=2, step=0.1,
+                        suffix=" s", tooltip="Estimated pure reporting delay "
+                                "between a real pressure change and SPT "
+                                "reflecting it -- what this scheme exists to "
+                                "cancel out."),
+    )
+
+    def reset(self):
+        self._integral = 0.0
+        self._prev_error = None
+        self._duty_eff_model = 0.0
+        self._p_model = 0.0
+        self._history: list[tuple[float, float]] = []
+        self._last_duty = 0.0
+        self._seeded = False
+
+    def compute(self, *, pressure, target, dt, elapsed):
+        v = self.values
+
+        if not self._seeded:
+            seed = pressure if pressure is not None else target
+            self._p_model = seed
+            self._history = [(elapsed, seed)]
+            self._seeded = True
+
+        # advance the model using the duty actually commanded last period --
+        # that's what produced the real pressure change now being read.
+        if v["model_tau_sec"] > 0 and dt > 0:
+            alpha = dt / (v["model_tau_sec"] + dt)
+            self._duty_eff_model += (self._last_duty - self._duty_eff_model) * alpha
+        else:
+            self._duty_eff_model = self._last_duty
+        self._p_model += v["model_gain_torr_per_sec"] * self._duty_eff_model * dt
+
+        now = elapsed + dt
+        self._history.append((now, self._p_model))
+        p_model_delayed = self._model_at(now - v["model_dead_time_sec"])
+
+        bias = 0.0 if pressure is None else (pressure - p_model_delayed)
+        p_hat = self._p_model + bias
+
+        error = target - p_hat
+        if error <= 0:
+            self._integral = 0.0
+            self._prev_error = 0.0
+            duty = 0.0
+        else:
+            self._integral = _clamp(self._integral + error * dt,
+                                    -v["integral_limit"], v["integral_limit"])
+            derivative = 0.0 if (self._prev_error is None or dt <= 0) \
+                else (error - self._prev_error) / dt
+            self._prev_error = error
+            duty = v["kp"] * error + v["ki"] * self._integral + v["kd"] * derivative
+            duty = _clamp(duty, 0.0, v["duty_max"])
+
+        self._last_duty = duty
+        return duty
+
+    def _model_at(self, t: float) -> float:
+        """Interpolate the model's own pressure history at time t (used to
+        find what the model predicted model_dead_time_sec ago)."""
+        hist = self._history
+        while len(hist) > 2 and hist[1][0] <= t:
+            hist.pop(0)
+        t0, p0 = hist[0]
+        if t <= t0:
+            return p0
+        for t1, p1 in hist[1:]:
+            if t1 >= t:
+                return p0 if t1 == t0 else p0 + (p1 - p0) * (t - t0) / (t1 - t0)
+            t0, p0 = t1, p1
+        return hist[-1][1]
+
+
+# ---------------------------------------------------------------------------
 CONTROLLERS: dict[str, type[FillController]] = {
     c.name: c for c in
     (BangBangController, OverdampedPIDController, StagedApproachController,
-     HysteresisBandController)
+     HysteresisBandController, SmithPredictorController)
 }
 
 
