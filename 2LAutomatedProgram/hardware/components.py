@@ -70,16 +70,27 @@ class AC:
             return
         time.sleep(seconds)
 
+    def _send(self, elevate: bool) -> bool:
+        """Write the relay only -- no travel-time wait. Returns the backend's
+        module-acknowledgement bool; raises if the write itself failed (module
+        unreachable), same failure surface elevate()/default() have always
+        had. Split out from elevate()/default() so a caller (the manual
+        panel) can tell "still talking to the module" apart from "now waiting
+        out travel time" instead of treating the whole actuation as one
+        opaque busy window."""
+        ok = self._backend.set(self.relay_num, elevate)
+        self._elevated = elevate
+        logger.info("%s -> %s (%s)", self.label,
+                   self.elevated_label if elevate else self.default_label,
+                   "elevated" if elevate else "default")
+        return ok
+
     def elevate(self):
-        self._backend.set(self.relay_num, True)
-        self._elevated = True
-        logger.info("%s -> %s (elevated)", self.label, self.elevated_label)
+        self._send(True)
         self._actuation_wait(self.open_delay_sec)
 
     def default(self):
-        self._backend.set(self.relay_num, False)
-        self._elevated = False
-        logger.info("%s -> %s (default)", self.label, self.default_label)
+        self._send(False)
         self._actuation_wait(self.close_delay_sec)
 
     def is_default_state(self):

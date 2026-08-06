@@ -6,7 +6,8 @@ uses), so manual and automated actuation stay consistent.
 
 A QTimer polls component state every 250 ms and recolors buttons, so the panel
 stays a truthful readout of relay state even while LOCKED during an automated
-run (the engine is actuating the same components underneath).
+run (the engine is actuating the same components underneath). The same tick
+drives a flash phase for buttons mid-travel (see "waiting state" below).
 
 lock()/unlock() disable/enable interaction without stopping the state polling.
 
@@ -21,13 +22,34 @@ still renders but clicking it just logs that no ignition system is wired up.
 `groups=` optionally restricts which component groups render at all -- used by
 the Manual Ignition tab to show just the ignition group instead of the whole
 rig.
+
+Waiting state: a motor-ball valve mid-travel used to just show solid yellow,
+which is also the color reserved elsewhere for "can't reach this device at
+all" (e.g. a Modbus module that stopped answering). To keep those visually
+distinct, a busy button FLASHES instead: yellow/green while opening (elevate),
+yellow/grey while closing (default) -- previewing the ON/OFF color it's
+headed toward. Plain solid yellow stays free for non-travel warnings.
+
+That flash only starts once the relay write is actually acknowledged. The
+write and the travel-time wait are two separate steps (AC._send then
+AC._actuation_wait); a click shows solid yellow for the write itself, and
+only starts flashing once _send comes back connected -- so an unreachable
+Modbus module never flashes, it just sits solid yellow, same as any other
+"can't talk to this device" indication. A write that fails outright (raises)
+leaves the button solid yellow rather than snapping back to ON/OFF, since
+that state is now unconfirmed, not a step towards a known state -- it clears
+only once a later write to the same label succeeds.
+
+Each group's buttons live in a _FlowBox, a QGroupBox that re-wraps its grid to
+however many columns fit the box's current width, so the panel never needs a
+horizontal scrollbar regardless of window size or how many relays a group has.
 """
 
 from __future__ import annotations
 
 import threading
 
-from PySide6.QtCore import QTimer, Signal, Slot
+from PySide6.QtCore import QTimer, Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
@@ -51,12 +73,52 @@ from hardware.components import ManualAC, PlaceholderActuator
 _TEXT = "color: #111111;"
 _ON_STYLE = f"background-color: #2ecc71; {_TEXT}"
 _OFF_STYLE = f"background-color: #d9d9d9; {_TEXT}"
-_BUSY_STYLE = f"background-color: #f1c40f; {_TEXT}"
+_BUSY_STYLE = f"background-color: #f1c40f; {_TEXT}"     # reserved for non-travel warnings
+_OPENING_STYLES = (_BUSY_STYLE, _ON_STYLE)               # flash yellow/green
+_CLOSING_STYLES = (_BUSY_STYLE, _OFF_STYLE)              # flash yellow/grey
 _MANUAL_STYLE = f"background-color: #aed6f1; {_TEXT}"   # manual valves: operator-controlled
+
+_BUTTON_SIZE = (112, 40)   # a little smaller than the old 150x46
+
+
+class _FlowBox(QGroupBox):
+    """A QGroupBox that re-flows its buttons into however many columns fit its
+    current width, so a wide group never forces the panel to scroll sideways
+    -- it just grows taller instead."""
+
+    def __init__(self, title, buttons, button_w, parent=None):
+        super().__init__(title, parent)
+        self._buttons = buttons
+        self._button_w = button_w
+        self._grid = QGridLayout(self)
+        self._grid.setSpacing(6)
+        self._cols = 0
+        for b in buttons:
+            b.setParent(self)
+        self._relayout()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._relayout()
+
+    def _relayout(self):
+        spacing = self._grid.spacing() or 0
+        margins = self._grid.contentsMargins()
+        avail = self.width() - margins.left() - margins.right()
+        cols = max(1, avail // (self._button_w + spacing))
+        cols = min(cols, len(self._buttons)) or 1
+        if cols == self._cols:
+            return
+        self._cols = cols
+        while self._grid.count():
+            self._grid.takeAt(0)
+        for idx, btn in enumerate(self._buttons):
+            r, c = divmod(idx, cols)
+            self._grid.addWidget(btn, r, c, Qt.AlignLeft | Qt.AlignTop)
 
 
 class ManualControlPanel(QGroupBox):
-    _result = Signal(str, bool, str)   # (label, ok, error)
+    _result = Signal(str, bool, bool, str)   # (label, ok, connected, error)
 
     def __init__(self, hardware, log_fn=None, parent=None, ignition=None, groups=None):
         super().__init__("Manual Control Panel", parent)
@@ -66,6 +128,10 @@ class ManualControlPanel(QGroupBox):
         self._group_filter = set(groups) if groups else None
         self._buttons: dict[str, QPushButton] = {}
         self._busy: set[str] = set()
+        self._busy_elevating: dict[str, bool] = {}   # label -> True if opening, False if closing
+        self._busy_connected: dict[str, bool] = {}   # label -> module acked the write yet?
+        self._unreachable: set[str] = set()           # labels whose last write failed outright
+        self._flash_on = False
         self._locked = False
 
         self._result.connect(self._on_result)
@@ -90,25 +156,23 @@ class ManualControlPanel(QGroupBox):
         self._timer.start(250)
 
     def _build_group(self, group, components):
-        box = QGroupBox(schematic_layout.GROUP_TITLES.get(group, group))
-        grid = QGridLayout(box)
-        col_count = 4
-        idx = 0
+        buttons = []
         for c in components:
             if not hasattr(c, "elevate"):   # skip sensors
                 continue
             btn = QPushButton(self._button_text(c))
-            btn.setFixedSize(150, 46)
+            btn.setFixedSize(*_BUTTON_SIZE)
             btn.setStyleSheet(_MANUAL_STYLE if isinstance(c, ManualAC) else _OFF_STYLE)
             btn.clicked.connect(lambda _=False, label=c.label: self._toggle(label))
-            r, col = divmod(idx, col_count)
-            grid.addWidget(btn, r, col)
+            buttons.append(btn)
             self._buttons[c.label] = btn
-            idx += 1
-        return box
+        return _FlowBox(schematic_layout.GROUP_TITLES.get(group, group),
+                        buttons, _BUTTON_SIZE[0])
 
     def _button_text(self, c):
-        return f"{c.label}\n{c.state_label}"
+        relay = getattr(c, "relay_num", None)
+        relay_txt = f"relay {relay}" if relay is not None else "no relay"
+        return f"{c.label} ({relay_txt})\n{c.state_label}"
 
     # -- actuation -----------------------------------------------------------
     def _needs_ignition_system(self, c):
@@ -140,13 +204,15 @@ class ManualControlPanel(QGroupBox):
             return
         desired_elevate = not c.is_elevated
         self._busy.add(label)
+        self._busy_elevating[label] = desired_elevate
+        self._busy_connected.pop(label, None)   # unknown until the write is acked
         btn = self._buttons[label]
-        btn.setStyleSheet(_BUSY_STYLE)
+        btn.setStyleSheet(_BUSY_STYLE)           # solid yellow until connectivity is confirmed
         threading.Thread(target=self._actuate, args=(label, desired_elevate),
                          daemon=True).start()
 
     def _actuate(self, label, elevate):
-        ok, error = True, ""
+        ok, error, connected = True, "", True
         try:
             c = self._hw[label]
             if self._needs_ignition_system(c):
@@ -161,32 +227,59 @@ class ManualControlPanel(QGroupBox):
                     self._ignition.de_energize_relay()
                 c._elevated = not self._ignition.is_charging
             else:
-                c.elevate() if elevate else c.default()
+                # Write the relay first (fast; raises/returns False if the
+                # module can't be reached) and only start the travel-time
+                # wait once it's acked -- self._busy_connected flips as soon
+                # as this returns, so _refresh_states knows whether to flash
+                # or hold solid yellow for the rest of this busy window.
+                connected = c._send(elevate)
+                self._busy_connected[label] = connected
+                wait = c.open_delay_sec if elevate else c.close_delay_sec
+                c._actuation_wait(wait)
         except Exception as e:
-            ok, error = False, str(e)
-        self._result.emit(label, ok, error)
+            ok, error, connected = False, str(e), False
+        self._result.emit(label, ok, connected, error)
 
-    @Slot(str, bool, str)
-    def _on_result(self, label, ok, error):
+    @Slot(str, bool, bool, str)
+    def _on_result(self, label, ok, connected, error):
         self._busy.discard(label)
+        self._busy_elevating.pop(label, None)
+        self._busy_connected.pop(label, None)
         btn = self._buttons[label]
         btn.setEnabled(not self._locked)
         c = self._hw[label]
         btn.setText(self._button_text(c))
-        btn.setStyleSheet(_ON_STYLE if c.is_elevated else _OFF_STYLE)
         if ok:
+            self._unreachable.discard(label)
+            btn.setStyleSheet(_ON_STYLE if c.is_elevated else _OFF_STYLE)
             self._log(f"{label} -> {c.state_label}")
         else:
+            # A failed write means the module didn't confirm the command --
+            # that's not a known ON/OFF state, so leave it solid yellow
+            # (same color reserved for "can't reach this device") instead of
+            # reporting a state we don't actually know we're in. It clears
+            # the next time a write to this label succeeds.
+            self._unreachable.add(label)
+            btn.setStyleSheet(_BUSY_STYLE)
             self._log(f"{label} actuation FAILED: {error}")
 
     # -- live state polling --------------------------------------------------
     def _refresh_states(self):
+        self._flash_on = not self._flash_on
         for label, btn in self._buttons.items():
             if label in self._busy:
+                if self._busy_connected.get(label, False):
+                    styles = (_OPENING_STYLES if self._busy_elevating.get(label, True)
+                             else _CLOSING_STYLES)
+                    btn.setStyleSheet(styles[int(self._flash_on)])
+                else:
+                    btn.setStyleSheet(_BUSY_STYLE)   # write not (yet) confirmed -- don't flash
                 continue
             c = self._hw[label]
             btn.setText(self._button_text(c))
-            if isinstance(c, ManualAC):
+            if label in self._unreachable:
+                btn.setStyleSheet(_BUSY_STYLE)
+            elif isinstance(c, ManualAC):
                 btn.setStyleSheet(_MANUAL_STYLE)
             else:
                 btn.setStyleSheet(_ON_STYLE if c.is_elevated else _OFF_STYLE)

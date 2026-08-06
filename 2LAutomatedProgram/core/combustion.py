@@ -46,6 +46,7 @@ from pathlib import Path
 #   hw.by_role("fuel")            -> which valves can carry a fuel
 #   hw.role_holder("oxidizer_o2") -> where O2 doses
 #   hw.role_holder("oxidizer_n2") -> where N2 doses
+#   hw.role_holder("oxidizer_air") -> where straight air doses (single-valve mode)
 # so that reassigning a valve in the GUI's Relay Map tab changes the sweep too.
 # (Water doses as liquid via LIPV -> RecipeParams.liquid_target_pressure_torr.)
 #
@@ -54,6 +55,11 @@ from pathlib import Path
 DEFAULT_FUEL_VALVES = ["V2", "V3", "V7", "V8"]
 DEFAULT_O2_VALVE = "V5"
 DEFAULT_N2_VALVE = "V6"
+DEFAULT_AIR_VALVE = "V4"
+
+# Standard dry-air O2 mole fraction, used when the "straight air" oxidizer
+# mode is selected instead of a specific N2/O2 fill.
+AIR_O2_FRACTION = 0.20946
 
 
 def fuel_valves(hw=None):
@@ -73,6 +79,12 @@ def n2_valve(hw=None):
     if hw is None:
         return DEFAULT_N2_VALVE
     return hw.role_holder("oxidizer_n2") or DEFAULT_N2_VALVE
+
+
+def air_valve(hw=None):
+    if hw is None:
+        return DEFAULT_AIR_VALVE
+    return hw.role_holder("oxidizer_air") or DEFAULT_AIR_VALVE
 
 _GAMMA_CSV = Path(__file__).resolve().parent.parent / "config" / "fuels_gamma.csv"
 
@@ -189,11 +201,16 @@ def _validate_fuels(fuels):
 
 def compute_grid_point(*, phi, total_pressure_torr, fuels, x_o2_ox,
                        x_h2o_ox, gamma_table: GammaTable,
-                       o2_valve=None, n2_valve=None) -> GridPoint:
+                       o2_valve=None, n2_valve=None, air_valve=None) -> GridPoint:
     """Partial pressures for one (phi, total pressure) point. See module docstring.
 
     o2_valve / n2_valve default to the fallbacks above; callers with a Hardware
-    registry should pass the role holders so a remapped bench is honored."""
+    registry should pass the role holders so a remapped bench is honored.
+
+    air_valve: when given (straight-air oxidizer mode), the combined O2+N2
+    amount doses on this single valve instead of split across o2_valve/
+    n2_valve -- x_o2_ox should be AIR_O2_FRACTION in that case (the GUI pins
+    it there and disables the O2/N2 fields)."""
     o2_v = o2_valve or DEFAULT_O2_VALVE
     n2_v = n2_valve or DEFAULT_N2_VALVE
     if phi <= 0:
@@ -223,10 +240,14 @@ def compute_grid_point(*, phi, total_pressure_torr, fuels, x_o2_ox,
     a_h2o = (gamma_x_sum * (1.0 / x_o2_ox) * x_h2o_ox / (1.0 - x_h2o_ox)
              if x_h2o_ox > 0 else 0.0)
 
-    amounts[o2_v] = amounts.get(o2_v, 0.0) + a_o2
-    labels[o2_v] = "O2"
-    amounts[n2_v] = amounts.get(n2_v, 0.0) + a_n2
-    labels[n2_v] = "N2"
+    if air_valve:
+        amounts[air_valve] = amounts.get(air_valve, 0.0) + a_o2 + a_n2
+        labels[air_valve] = "Air"
+    else:
+        amounts[o2_v] = amounts.get(o2_v, 0.0) + a_o2
+        labels[o2_v] = "O2"
+        amounts[n2_v] = amounts.get(n2_v, 0.0) + a_n2
+        labels[n2_v] = "N2"
 
     total = sum(amounts.values()) + a_h2o
     scale = total_pressure_torr / total
@@ -249,7 +270,8 @@ def linspace(lo: float, hi: float, steps: int) -> list:
 
 
 def build_grid(*, phi_range, pressure_range, fuels, x_o2_ox, x_h2o_ox,
-               gamma_table: GammaTable, o2_valve=None, n2_valve=None) -> list:
+               gamma_table: GammaTable, o2_valve=None, n2_valve=None,
+               air_valve=None) -> list:
     """Full 2D sweep. phi_range / pressure_range are (lo, hi, steps) tuples;
     a single value is just steps=1. Returns GridPoints ordered by phi then pressure."""
     points = []
@@ -258,5 +280,5 @@ def build_grid(*, phi_range, pressure_range, fuels, x_o2_ox, x_h2o_ox,
             points.append(compute_grid_point(
                 phi=phi, total_pressure_torr=p, fuels=fuels,
                 x_o2_ox=x_o2_ox, x_h2o_ox=x_h2o_ox, gamma_table=gamma_table,
-                o2_valve=o2_valve, n2_valve=n2_valve))
+                o2_valve=o2_valve, n2_valve=n2_valve, air_valve=air_valve))
     return points

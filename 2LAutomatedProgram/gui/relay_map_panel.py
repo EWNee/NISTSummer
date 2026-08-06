@@ -88,6 +88,8 @@ _ROLE_HELP = {
     "fuel": "Selectable as a fuel in the Equivalence Sweep (needs a gamma entry).",
     "oxidizer_o2": "Where the sweep doses O2. Exactly one component.",
     "oxidizer_n2": "Where the sweep doses N2. Exactly one component.",
+    "oxidizer_air": "Where the sweep doses straight air, when \"Straight air\" "
+                    "is selected instead of a specific N2/O2 fill. Exactly one component.",
 }
 
 

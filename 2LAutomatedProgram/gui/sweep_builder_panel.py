@@ -40,8 +40,10 @@ from PySide6.QtWidgets import (
 )
 
 from core.combustion import (
+    AIR_O2_FRACTION,
     FuelChoice,
     GammaTable,
+    air_valve,
     build_grid,
     fuel_valves,
     n2_valve,
@@ -137,8 +139,12 @@ class SweepBuilderPanel(QGroupBox):
         root.addWidget(fuel_box)
 
         # -- oxidizer --
-        ox_box = QGroupBox("Oxidizer (O2 + N2 mole fractions, sum to 1.00)")
+        ox_box = QGroupBox("Oxidizer")
         ox_form = QFormLayout(ox_box)
+        self.ox_mode_field = QComboBox()
+        self.ox_mode_field.addItems(["N2 / O2 (specific fill)", "Straight air (single supply)"])
+        self.ox_mode_field.currentIndexChanged.connect(self._on_ox_mode_changed)
+        ox_form.addRow("Fill method:", self.ox_mode_field)
         self.o2_field = QDoubleSpinBox()
         self.o2_field.setRange(0.0, 1.0); self.o2_field.setDecimals(4)
         self.o2_field.setSingleStep(0.01); self.o2_field.setValue(0.21)
@@ -152,8 +158,16 @@ class SweepBuilderPanel(QGroupBox):
         self.ox_sum_label = QLabel("O2 + N2 = 1.0000")
         self.ox_sum_label.setStyleSheet(f"color: {theme.hint()};")
         ox_form.addRow("", self.ox_sum_label)
+        self.ox_air_note = QLabel(
+            f"Straight air: doses on a single supply valve (V4 by default; the "
+            f"\"oxidizer_air\" role in the Relay Map tab) at the standard air "
+            f"O2 fraction ({AIR_O2_FRACTION:.4f}). No separate O2/N2 fill needed.")
+        self.ox_air_note.setStyleSheet(f"color: {theme.hint()};")
+        self.ox_air_note.setWordWrap(True)
+        ox_form.addRow(self.ox_air_note)
         root.addWidget(ox_box)
         self._syncing_ox = False
+        self._on_ox_mode_changed(0)
 
         # -- water --
         water_box = QGroupBox("Water (added as liquid, wet-oxidizer basis)")
@@ -228,6 +242,22 @@ class SweepBuilderPanel(QGroupBox):
         self._syncing_ox = True
         self.o2_field.setValue(round(1.0 - val, 6))
         self._syncing_ox = False
+        self._update_derived()
+
+    # -- oxidizer fill method: specific N2/O2 fill vs. straight air ---------
+    def _using_air(self):
+        return self.ox_mode_field.currentIndex() == 1
+
+    def _on_ox_mode_changed(self, idx):
+        air = (idx == 1)
+        self.o2_field.setEnabled(not air)
+        self.n2_field.setEnabled(not air)
+        self.ox_air_note.setVisible(air)
+        if air:
+            self._syncing_ox = True
+            self.o2_field.setValue(AIR_O2_FRACTION)
+            self.n2_field.setValue(round(1.0 - AIR_O2_FRACTION, 6))
+            self._syncing_ox = False
         self._update_derived()
 
     # -- derived live labels -------------------------------------------------
@@ -333,7 +363,8 @@ class SweepBuilderPanel(QGroupBox):
                 pressure_range=(self.p_min.value(), self.p_max.value(), self.p_steps.value()),
                 fuels=fuels, x_o2_ox=o2, x_h2o_ox=self.water_field.value(),
                 gamma_table=self._gamma,
-                o2_valve=o2_valve(self._hw), n2_valve=n2_valve(self._hw))
+                o2_valve=o2_valve(self._hw), n2_valve=n2_valve(self._hw),
+                air_valve=(air_valve(self._hw) if self._using_air() else None))
         except Exception as e:
             self._fail(f"Could not build grid: {e}")
             return
@@ -426,7 +457,9 @@ class SweepBuilderPanel(QGroupBox):
         should be able to set the fuels and immediately queue a matching Startup
         without pressing Preview first."""
         valves = [f.valve for f in self._active_fuels()]
-        for v in (o2_valve(self._hw), n2_valve(self._hw)):
+        ox_valves = ([air_valve(self._hw)] if self._using_air()
+                    else [o2_valve(self._hw), n2_valve(self._hw)])
+        for v in ox_valves:
             if v and v not in valves:
                 valves.append(v)
         return valves
@@ -438,9 +471,10 @@ class SweepBuilderPanel(QGroupBox):
         return self._grid_recipes[0] if self._grid_recipes else None
 
     def _fill_table(self, grid):
-        # stable valve order: fuel valves (as configured) then O2, N2
+        # stable valve order: fuel valves (as configured) then oxidizer valve(s)
         valves = [f.valve for f in self._active_fuels()]
-        valves += [o2_valve(self._hw), n2_valve(self._hw)]
+        valves += ([air_valve(self._hw)] if self._using_air()
+                  else [o2_valve(self._hw), n2_valve(self._hw)])
         labels = grid[0].labels
         has_water = any(gp.water_pressure_torr > 0 for gp in grid)
 

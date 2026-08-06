@@ -36,7 +36,7 @@ logger = logging.getLogger(__name__)
 _DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config" / "relay_map.yaml"
 
 # Roles that mean "exactly one component holds this", as opposed to set membership.
-SINGLETON_ROLES = ("oxidizer_o2", "oxidizer_n2")
+SINGLETON_ROLES = ("oxidizer_o2", "oxidizer_n2", "oxidizer_air")
 
 ALL_ROLES = ("supply", "fuel") + SINGLETON_ROLES
 

@@ -88,7 +88,7 @@ components:
     default_state: closed
     elevated_state: open
     group: gas_supply
-    roles: [supply]
+    roles: [supply, oxidizer_air]
 
   V5:
     description: "O2 Supply"
