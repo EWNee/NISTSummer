@@ -51,6 +51,9 @@ from gui import theme
 
 _STOP_REASON_TEXT = {
     "settled": "Settled within tolerance.",
+    "plateaued": "Valve closed and pressure has leveled off outside tolerance "
+                 "(overshoot -- see peak below). GCV can't vent, so this is as "
+                 "settled as it will get.",
     "timeout": "Timed out before settling -- see overshoot below.",
     "aborted": "Stopped by operator.",
     "error": "Could not run -- see message.",

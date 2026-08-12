@@ -52,6 +52,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 from core.safety import check_default_state
@@ -92,7 +93,7 @@ class FillSample:
 @dataclass
 class FillTestResult:
     samples: list = field(default_factory=list)
-    stopped_reason: str = "error"           # settled | timeout | aborted | error
+    stopped_reason: str = "error"           # settled | plateaued | timeout | aborted | error
     reached_target: bool = False
     time_to_target_sec: float = None
     settle_time_sec: float = None
@@ -195,6 +196,18 @@ class FillTestRunner:
             elapsed = 0.0
             settled_count = 0
             none_streak = 0
+            # Plateau detection: GCV can only ADD gas, never remove it, so an
+            # overshoot past tolerance_torr can never settle by the tight
+            # in-band check above -- it would just sit there until timeout_sec
+            # (up to 5 minutes) with nothing left to do. Once the valve has
+            # been fully closed for settle_periods in a row AND the reading
+            # has stopped moving over that same span, there is nothing more
+            # this run can accomplish; stop it instead of waiting out the
+            # timeout. See core.fill_control's PredictiveSmithController for
+            # the companion fix that tries to avoid this overshoot happening
+            # in the first place.
+            zero_duty_streak = 0
+            plateau_window: deque = deque(maxlen=cfg.settle_periods + 1)
 
             while True:
                 self._check_abort()
@@ -230,8 +243,22 @@ class FillTestRunner:
                 else:
                     settled_count = 0
 
+                zero_duty_streak = zero_duty_streak + 1 if duty <= 0.0 else 0
+                plateau_window.append(pressure)
+
                 if settled_count >= cfg.settle_periods:
                     stopped_reason = "settled"
+                    break
+                if (pressure is not None
+                        and zero_duty_streak >= cfg.settle_periods
+                        and pressure >= cfg.target_pressure_torr - cfg.tolerance_torr
+                        and len(plateau_window) > cfg.settle_periods
+                        and plateau_window[0] is not None
+                        and abs(pressure - plateau_window[0]) <= cfg.tolerance_torr):
+                    # Valve's been shut for a full settle window and the
+                    # reading has stopped moving: this is as settled as it's
+                    # going to get, whether or not it's inside tolerance.
+                    stopped_reason = "plateaued"
                     break
                 if elapsed >= cfg.timeout_sec:
                     stopped_reason = "timeout"

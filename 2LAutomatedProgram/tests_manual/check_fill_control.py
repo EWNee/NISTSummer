@@ -51,7 +51,7 @@ def main():
                                 skip_waits=True)
         result = runner.run()
         assert result.final_pressure_torr is not None, f"{name}: no final reading"
-        assert result.stopped_reason in ("settled", "timeout"), \
+        assert result.stopped_reason in ("settled", "plateaued", "timeout"), \
             f"{name}: unexpected stop reason {result.stopped_reason}"
         for label in ("GCV", "GIV", "V6", "SPTV"):
             assert not hw[label].is_elevated, f"{name}: {label} left open"
@@ -118,6 +118,45 @@ def main():
           f"Smith={smith_delayed.overshoot_torr:.2f} Torr "
           f"(zero-dead-time floor={smith_zero.overshoot_torr:.2f} Torr)")
 
+    # -- gas-flow cap: PredictiveSmith overshoots less than plain Smith -------
+    smith_no_cap = FillTestRunner(hw, cfg, build_controller(
+        "smith_predictor", model_gain_torr_per_sec=8.0, model_tau_sec=1.5,
+        model_dead_time_sec=2.0, duty_max=1.0, kp=0.05, ki=0.0008, kd=0.0,
+        integral_limit=200.0), plant=_plant(dead_time_sec=2.0), skip_waits=True).run()
+    predictive = FillTestRunner(hw, cfg, build_controller(
+        "predictive_smith", model_gain_torr_per_sec=8.0, model_tau_sec=1.5,
+        model_dead_time_sec=2.0, duty_max=1.0, kp=0.05, ki=0.0008, kd=0.0,
+        integral_limit=200.0, safety_margin_torr=0.2),
+        plant=_plant(dead_time_sec=2.0), skip_waits=True).run()
+    assert predictive.overshoot_torr < smith_no_cap.overshoot_torr, \
+        "the gas-flow cap should overshoot less than Smith predictor alone " \
+        f"(got predictive={predictive.overshoot_torr:.2f}, " \
+        f"smith={smith_no_cap.overshoot_torr:.2f})"
+    assert predictive.overshoot_torr < 0.5, \
+        "the gas-flow cap should land at/near target, not merely improve on " \
+        f"a bad baseline (got predictive={predictive.overshoot_torr:.2f} Torr)"
+    print(f"OK  gas-flow cap reduces overshoot vs. Smith predictor alone: "
+          f"Smith={smith_no_cap.overshoot_torr:.2f} Torr vs. "
+          f"PredictiveSmith={predictive.overshoot_torr:.2f} Torr")
+
+    # -- plateau auto-stop: an overshoot past tolerance can never re-enter the
+    # band through GCV alone (it only adds gas), so it must not just run out
+    # the clock waiting for a "settled" that can't happen -----------------
+    plateau_cfg = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0,
+                                 period_sec=1.0, tolerance_torr=0.01, settle_periods=3,
+                                 manifold_fill_wait_sec=0.0, timeout_sec=60.0)
+    overshot = FillTestRunner(hw, plateau_cfg, build_controller("bang_bang"),
+                              plant=_plant(), skip_waits=True).run()
+    assert overshot.overshoot_torr > plateau_cfg.tolerance_torr, \
+        "test setup: expected bang-bang to overshoot past this tight tolerance"
+    assert overshot.stopped_reason == "plateaued", \
+        f"expected plateau auto-stop once the reading levels off, got {overshot.stopped_reason!r}"
+    assert overshot.samples[-1].t < plateau_cfg.timeout_sec, \
+        "plateau detection should stop well before the timeout"
+    print(f"OK  plateau auto-stop fires at t={overshot.samples[-1].t:.1f}s "
+          f"(timeout was {plateau_cfg.timeout_sec:g}s), overshoot="
+          f"{overshot.overshoot_torr:.2f} Torr outside {plateau_cfg.tolerance_torr:g} Torr tolerance")
+
     # -- timeout path: stops exactly at the configured limit ------------------
     strict = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0, period_sec=1.0,
                            tolerance_torr=0.001, settle_periods=1000,
@@ -149,6 +188,12 @@ def main():
     hub = SensorHub(simulate=True)
     hub.set_simulated_value("mensor", 42.0)
     hw2 = Hardware(SimulatedRelayBackend(), sensor_hub=hub)
+    # Pin which physical gauge hw2["SPT"] reads instead of trusting whatever
+    # config/spt_gauge.yaml happens to hold on this machine (it's a bench
+    # preference, e.g. "baritron", not a test default) -- see
+    # core/sensor_prefs.py. Without this the test's simulated "mensor" value
+    # is silently ignored whenever the committed file names a different gauge.
+    hw2.set_spt_gauge("mensor")
     cfg2 = FillTestConfig(supply_valve="V6", target_pressure_torr=42.0, period_sec=1.0,
                          tolerance_torr=0.5, settle_periods=2, manifold_fill_wait_sec=0.0,
                          timeout_sec=10.0)

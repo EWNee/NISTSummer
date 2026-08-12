@@ -15,7 +15,7 @@ has the same job: given the current error, pick a duty that reaches the target
 without overshooting it, because once past target there is no way to remove gas
 through GCV alone.
 
-FIVE SCHEMES, from naive to increasingly overshoot-aware:
+SIX SCHEMES, from naive to increasingly overshoot-aware:
   * BangBangController        -- today's behaviour, kept as the baseline every
                                  other scheme is judged against.
   * OverdampedPIDController   -- a standard PID whose OUTPUT is the duty cycle,
@@ -33,6 +33,12 @@ FIVE SCHEMES, from naive to increasingly overshoot-aware:
                                  plants (like SPT) with a known, significant
                                  sensor/reporting delay -- see its own
                                  docstring for why plain PID struggles there.
+  * PredictiveSmithController -- SmithPredictor plus a feed-forward gas-flow
+                                 cap: predicts the pressure rise EACH PERIOD's
+                                 own open time would cause and shrinks duty
+                                 rather than commit to a period that would
+                                 overshoot target -- see its own docstring for
+                                 why Smith predictor alone still overshoots.
 
 Every controller exposes its tunable knobs as PARAMS (see ControllerParam) so
 the GUI can generate a form for them without per-controller UI code, and every
@@ -384,7 +390,13 @@ class SmithPredictorController(FillController):
             duty = v["kp"] * error + v["ki"] * self._integral + v["kd"] * derivative
             duty = _clamp(duty, 0.0, v["duty_max"])
 
+        duty = self._apply_flow_cap(duty, p_hat=p_hat, target=target, dt=dt)
         self._last_duty = duty
+        return duty
+
+    def _apply_flow_cap(self, duty, *, p_hat, target, dt):
+        """Hook for subclasses: given the duty PID would otherwise commit to,
+        optionally shrink it. No-op here -- see PredictiveSmithController."""
         return duty
 
     def _model_at(self, t: float) -> float:
@@ -404,10 +416,106 @@ class SmithPredictorController(FillController):
 
 
 # ---------------------------------------------------------------------------
+class PredictiveSmithController(SmithPredictorController):
+    """Smith predictor PLUS a feed-forward gas-flow cap: before committing to
+    a duty, predict the pressure rise THIS PERIOD's open time would itself
+    cause -- solenoid-open -> expected dP, from the same fill-rate model the
+    Smith predictor already keeps -- and refuse any duty that would carry the
+    dead-time-compensated estimate past target by the end of the period.
+
+    WHY SMITH PREDICTOR ALONE STILL OVERSHOOTS. Smith predictor fixes what the
+    controller BELIEVES the pressure is RIGHT NOW (p_hat) -- it cancels the
+    sensor's dead time out of the current estimate. It does nothing about GAS
+    ALREADY IN MOTION that hasn't shown up as pressure yet: GCV's commanded
+    duty doesn't take effect instantly -- model_tau_sec's lag means the
+    EFFECTIVE duty driving the plant right now is still relaxing toward
+    whatever was last commanded, and even a fresh command of duty=0 doesn't
+    stop that -- it just starts the effective duty decaying back toward 0
+    over roughly model_tau_sec more. Every bit of that decaying tail is more
+    gas still coming, on top of THIS period's own admission. p_hat correctly
+    says "not there yet, so open a bit," the valve opens, and by the time the
+    momentum already spinning up (from this period AND the decay tail left
+    over after it) has fully landed, it overshoots -- which is exactly the
+    "pauses just before threshold, then opens and overshoots" failure mode:
+    the controller was right about where things stood right then, but had no
+    model of how much MORE was still going to arrive from what it was about
+    to command. Shrinking gains only trades this off against how long the
+    approach takes; it does not remove it, because plain Smith predictor never
+    predicts the EVENTUAL settled pressure, only corrects the current one.
+
+    THE FIX: a gas-flow predictor. Reuse the same duty_eff/tau lag model
+    SmithPredictorController's internal plant already keeps (self._duty_eff_
+    model), and predict the EVENTUAL settled pressure -- p_hat plus this
+    period's own admission plus the full decay tail of momentum left after
+    it -- if duty `d` were commanded now and 0 forever after:
+
+        u1(d)     = u0 + (d - u0) * alpha          # duty_eff at period's end
+        eventual  = p_hat + gain*dt*(u0+u1)/2       # this period's admission
+                          + gain*tau*u1              # decay tail after it
+
+    (u0 is the effective duty already in motion; alpha is the same one-step
+    blend factor the internal model uses. The two integral terms are: a
+    trapezoidal estimate of gas admitted while duty_eff blends from u0 toward
+    d across the period, plus gain*tau*u1 -- the standard total area under an
+    exponential decay from u1 back to 0, i.e. everything still to land after
+    the valve shuts.) Solving eventual(d) = target - safety_margin for d gives
+    a closed-form cap, clamped to [0, PID's own duty] (this only ever SHRINKS
+    what PID asked for) and to [0, duty_max]. safety_margin_torr biases the
+    cap to land slightly short of target: landing short costs one more
+    period of dosing, landing over cannot be undone through GCV alone, so
+    ties go to short. With model_tau_sec == 0 (no lag to carry momentum) this
+    collapses to the simple one-period cap gain*d*dt == headroom.
+    """
+
+    name = "predictive_smith"
+    description = ("Smith predictor + gas-flow cap -- predicts each period's own "
+                    "pressure rise from solenoid-open time and shrinks duty rather "
+                    "than let it overshoot target by period's end.")
+    PARAMS = SmithPredictorController.PARAMS + (
+        ControllerParam("safety_margin_torr", "Safety margin", default=0.2,
+                        minimum=0.0, maximum=100.0, decimals=3, step=0.05,
+                        suffix=" Torr", tooltip="The flow cap targets this far "
+                                "below target rather than exactly at it -- "
+                                "landing short just costs one more period; "
+                                "landing over cannot be undone through GCV alone."),
+    )
+
+    def _apply_flow_cap(self, duty, *, p_hat, target, dt):
+        v = self.values
+        if duty <= 0.0 or dt <= 0:
+            return duty
+        gain = v["model_gain_torr_per_sec"]
+        tau = v["model_tau_sec"]
+        if gain <= 0:
+            return duty
+        target_hat = target - v["safety_margin_torr"]
+        u0 = self._duty_eff_model
+
+        if tau <= 0:
+            # No lag to carry momentum -- this period's admission is the
+            # whole story, same as the plain one-period cap.
+            headroom = target_hat - p_hat
+            duty_cap = headroom / (gain * dt) if headroom > 0 else 0.0
+            return _clamp(min(duty, duty_cap), 0.0, v["duty_max"])
+
+        alpha = dt / (tau + dt)
+        # eventual(d) = p_hat + gain*dt*(u0 + u1)/2 + gain*tau*u1, u1 = u0 + (d-u0)*alpha
+        # Solve eventual(d) = target_hat for d.
+        coeff_this_period = gain * dt / 2.0
+        coeff_tail = gain * tau
+        eventual_at_u0 = p_hat + coeff_this_period * u0 + (coeff_this_period + coeff_tail) * u0
+        slope = (coeff_this_period + coeff_tail) * alpha
+        if slope <= 0:
+            return duty
+        duty_cap = (target_hat - eventual_at_u0) / slope + u0
+        return _clamp(min(duty, duty_cap), 0.0, v["duty_max"])
+
+
+# ---------------------------------------------------------------------------
 CONTROLLERS: dict[str, type[FillController]] = {
     c.name: c for c in
     (BangBangController, OverdampedPIDController, StagedApproachController,
-     HysteresisBandController, SmithPredictorController)
+     HysteresisBandController, SmithPredictorController, PredictiveSmithController)
 }
 
 
