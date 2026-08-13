@@ -478,6 +478,19 @@ class PredictiveSmithController(SmithPredictorController):
                                 "below target rather than exactly at it -- "
                                 "landing short just costs one more period; "
                                 "landing over cannot be undone through GCV alone."),
+        ControllerParam("closing_fraction", "Closing fraction", default=1.0,
+                        minimum=0.05, maximum=1.0, decimals=2, step=0.05,
+                        tooltip="Scales the cap's solved duty down by this "
+                                "much AFTER solving for the duty that would "
+                                "land at target - safety_margin. Unlike the "
+                                "margin (which only shifts the target the cap "
+                                "solves for), this hedges against the model "
+                                "itself being wrong -- e.g. 0.8 means 'only "
+                                "commit to 80% of what the model says is "
+                                "needed,' leaving the rest for another period's "
+                                "reassessment even if model_gain/model_tau_sec "
+                                "turn out to be off. 1.0 (default) reproduces "
+                                "the old plain safety-margin behavior."),
     )
 
     def _apply_flow_cap(self, duty, *, p_hat, target, dt):
@@ -491,11 +504,14 @@ class PredictiveSmithController(SmithPredictorController):
         target_hat = target - v["safety_margin_torr"]
         u0 = self._duty_eff_model
 
+        closing_fraction = v["closing_fraction"]
+
         if tau <= 0:
             # No lag to carry momentum -- this period's admission is the
             # whole story, same as the plain one-period cap.
             headroom = target_hat - p_hat
             duty_cap = headroom / (gain * dt) if headroom > 0 else 0.0
+            duty_cap *= closing_fraction
             return _clamp(min(duty, duty_cap), 0.0, v["duty_max"])
 
         alpha = dt / (tau + dt)
@@ -508,6 +524,7 @@ class PredictiveSmithController(SmithPredictorController):
         if slope <= 0:
             return duty
         duty_cap = (target_hat - eventual_at_u0) / slope + u0
+        duty_cap *= closing_fraction
         return _clamp(min(duty, duty_cap), 0.0, v["duty_max"])
 
 

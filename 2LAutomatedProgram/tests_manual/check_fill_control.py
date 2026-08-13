@@ -157,6 +157,23 @@ def main():
           f"(timeout was {plateau_cfg.timeout_sec:g}s), overshoot="
           f"{overshot.overshoot_torr:.2f} Torr outside {plateau_cfg.tolerance_torr:g} Torr tolerance")
 
+    # -- absolute pressure ceiling: trips regardless of controller/target,
+    # even a wildly unsafe one, and closes GCV -------------------------------
+    from core.fill_test_runner import ABSOLUTE_PRESSURE_CEILING_TORR
+    unsafe_cfg = FillTestConfig(supply_valve="V6", target_pressure_torr=10000.0,
+                                period_sec=0.5, pwm_switch_sec=0.1, timeout_sec=5.0)
+    unsafe_ctrl = build_controller("predictive_smith", kp=5.0, ki=0.0, kd=0.0,
+                                   duty_max=1.0, closing_fraction=1.0,
+                                   safety_margin_torr=0.0)
+    hot_plant = _plant(fill_gain_torr_per_sec=200.0, lag_tau_sec=0.0, dead_time_sec=0.0)
+    breached = FillTestRunner(hw, unsafe_cfg, unsafe_ctrl, plant=hot_plant,
+                              skip_waits=True).run()
+    assert breached.stopped_reason == "ceiling_breach", \
+        f"expected the ceiling watchdog to fire, got {breached.stopped_reason!r}"
+    assert not hw["GCV"].is_elevated, "GCV must be forced closed on a ceiling breach"
+    print(f"OK  absolute pressure ceiling ({ABSOLUTE_PRESSURE_CEILING_TORR:g} Torr) "
+          f"trips independent of controller/target and force-closes GCV")
+
     # -- timeout path: stops exactly at the configured limit ------------------
     strict = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0, period_sec=1.0,
                            tolerance_torr=0.001, settle_periods=1000,

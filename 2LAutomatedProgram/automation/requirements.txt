@@ -1,0 +1,5 @@
+# Dependencies for the automation/ layer only -- kept separate from the
+# main app's requirements.txt since this is tooling that drives the app
+# from outside, not part of the app itself.
+pywinauto
+keyboard

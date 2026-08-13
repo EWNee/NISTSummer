@@ -1,5 +1,6 @@
 """Live chart for the Fill Testing tab: SPT pressure vs. time, against the
-target, with the commanded GCV duty cycle plotted underneath.
+target, with the commanded GCV duty cycle and the resulting GCV on/off state
+plotted underneath.
 
 This is the "compare against static pressure transducer data" view -- the SPT
 trace (solid) is what actually happened; the target (dashed) and tolerance band
@@ -49,12 +50,14 @@ class FillTestChart(QWidget):
         root.addWidget(NavigationToolbar(self.canvas, self))
         root.addWidget(self.canvas, stretch=1)
 
-        self.ax_p, self.ax_duty = self.figure.subplots(
-            2, 1, sharex=True, height_ratios=[3, 1])
+        self.ax_p, self.ax_duty, self.ax_gcv = self.figure.subplots(
+            3, 1, sharex=True, height_ratios=[3, 1, 1])
 
         self._t: list[float] = []
         self._p: list[float] = []
         self._duty: list[float] = []
+        self._gcv_t: list[float] = []
+        self._gcv_state: list[float] = []
         self._prev_t: list[float] = []
         self._prev_p: list[float] = []
         self._dirty = False
@@ -69,8 +72,12 @@ class FillTestChart(QWidget):
     def _build_artists(self):
         self.ax_p.set_ylabel("SPT pressure (Torr)")
         self.ax_duty.set_ylabel("GCV duty")
-        self.ax_duty.set_xlabel("time since dosing began (s)")
         self.ax_duty.set_ylim(-0.05, 1.05)
+        self.ax_gcv.set_ylabel("GCV state")
+        self.ax_gcv.set_xlabel("time since dosing began (s)")
+        self.ax_gcv.set_ylim(-0.15, 1.15)
+        self.ax_gcv.set_yticks([0, 1])
+        self.ax_gcv.set_yticklabels(["OFF", "ON"])
 
         self.line_prev, = self.ax_p.plot([], [], color="#888888", alpha=0.55,
                                          lw=1.5, label="previous run")
@@ -83,6 +90,8 @@ class FillTestChart(QWidget):
 
         self.line_duty, = self.ax_duty.step([], [], where="post", color="#1a7a32")
 
+        self.line_gcv, = self.ax_gcv.step([], [], where="post", color="#8e44ad", lw=1.5)
+
     # -- public ---------------------------------------------------------------
     def start_run(self, *, target_torr: float, tolerance_torr: float):
         """Fade the just-finished trace to grey and clear the live one."""
@@ -91,8 +100,10 @@ class FillTestChart(QWidget):
             self.line_prev.set_data(self._prev_t, self._prev_p)
 
         self._t, self._p, self._duty = [], [], []
+        self._gcv_t, self._gcv_state = [], []
         self.line_p.set_data([], [])
         self.line_duty.set_data([], [])
+        self.line_gcv.set_data([], [])
         self.line_target.set_ydata([target_torr, target_torr])
 
         self.band.remove()
@@ -108,12 +119,24 @@ class FillTestChart(QWidget):
         self._duty.append(duty)
         self._dirty = True
 
+    def add_gcv_event(self, t: float, is_on: bool):
+        """Record an actual GCV relay transition (see
+        FillTestRunner's gcv_state_fn) -- fires once per elevate()/default()
+        call, including every on/off chop within a period's PWM realization,
+        so a mid-range duty shows up as real relay chatter rather than one
+        flat "on" span for the whole period."""
+        self._gcv_t.append(t)
+        self._gcv_state.append(1.0 if is_on else 0.0)
+        self._dirty = True
+
     def clear(self):
         self._t, self._p, self._duty = [], [], []
+        self._gcv_t, self._gcv_state = [], []
         self._prev_t, self._prev_p = [], []
         self.line_p.set_data([], [])
         self.line_prev.set_data([], [])
         self.line_duty.set_data([], [])
+        self.line_gcv.set_data([], [])
         self._flush()
 
     # -- drawing ---------------------------------------------------------------
@@ -123,9 +146,12 @@ class FillTestChart(QWidget):
         self._dirty = False
         self.line_p.set_data(self._t, self._p)
         self.line_duty.set_data(self._t, self._duty)
+        self.line_gcv.set_data(self._gcv_t, self._gcv_state)
         for ax in (self.ax_p, self.ax_duty):
             ax.relim()
             ax.autoscale_view()
+        self.ax_gcv.relim()
+        self.ax_gcv.autoscale_view(scaley=False)
         self.canvas.draw_idle()
 
     def flush_now(self):

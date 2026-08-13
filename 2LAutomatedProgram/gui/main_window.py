@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
 from gui.engine_bridge import EngineBridge
 from gui.fill_test_chart import FillTestChart
 from gui.fill_test_panel import FillTestPanel
+from gui.gcv_duty_panel import GcvDutyPanel
 from gui.ignition_energy_panel import IgnitionEnergyPanel
 from gui.ignition_voltage_panel import IgnitionVoltagePanel
 from gui.job_queue_panel import JobQueuePanel
@@ -110,6 +111,8 @@ class MainWindow(QMainWindow):
         self.sensor_deck = SensorDeck(self.hub, dpt=stack.dpt,
                                       dpt_recorder=stack.dpt_recorder)
         self.job_queue = JobQueuePanel(self.engine, stack.timings)
+        self.gcv_duty = GcvDutyPanel(self.hw, log_fn=self._log)
+        self.gcv_duty.running_changed.connect(self._on_gcv_duty_running_changed)
 
         # One shared TimingOverridesPanel: lives in the Sweep tab, also read by
         # the Procedures tab so Startup/End honour the same overrides.
@@ -161,6 +164,7 @@ class MainWindow(QMainWindow):
                 target_torr=target, tolerance_torr=tol))
         self.fill_test.sample_ready.connect(
             lambda s: self.fill_test_chart.add_sample(s.t, s.pressure, s.duty))
+        self.fill_test.gcv_state_changed.connect(self.fill_test_chart.add_gcv_event)
         self.fill_test.run_finished.connect(lambda _r: self.fill_test_chart.flush_now())
         self.fill_test.running_changed.connect(self._on_fill_test_running_changed)
 
@@ -201,6 +205,7 @@ class MainWindow(QMainWindow):
 
         left = QVBoxLayout()
         left.addWidget(self._scroll(self.manual_panel))
+        left.addWidget(self.gcv_duty)
         root.addLayout(left, stretch=3)
 
         middle = QVBoxLayout()
@@ -308,22 +313,31 @@ class MainWindow(QMainWindow):
     def _on_fill_test_running_changed(self, _running):
         self._refresh_hw_lock_ui()
 
+    def _on_gcv_duty_running_changed(self, _running):
+        self._refresh_hw_lock_ui()
+
     def _refresh_hw_lock_ui(self):
         """Single source of truth for who currently holds the hardware:
-        queued automation (self.engine) and the Fill Testing tab both actuate
-        the same relays from their own thread (see hardware.registry.Hardware.
-        actuation_lock), and either one running must lock the same UI --
-        recomputing from both flags every time either changes means the two
-        callers can never race each other into disagreeing about the lock
-        state."""
-        busy = self.engine.is_running or self.fill_test.is_running
-        reason = "automation running" if self.engine.is_running else "fill test running"
+        queued automation (self.engine), the Fill Testing tab and the GCV
+        Manual Duty Cycle panel all actuate the same relays from their own
+        thread (see hardware.registry.Hardware.actuation_lock), and any one
+        of them running must lock the same UI -- recomputing from all three
+        flags every time any of them changes means they can never race each
+        other into disagreeing about the lock state."""
+        automation_busy = self.engine.is_running or self.fill_test.is_running
+        busy = automation_busy or self.gcv_duty.is_running
+        reason = ("automation running" if self.engine.is_running else
+                  "fill test running" if self.fill_test.is_running else
+                  "GCV manual duty running")
         for panel in (self.manual_panel, self.manual_panel_fill, self.manual_panel_ignition,
                      self.ignition_voltage_panel):
             panel.lock(reason=reason) if busy else panel.unlock()
         self.terminal.set_commands_enabled(not busy)
         # Never let a relay be reassigned out from under a running step.
         self.relay_map.set_locked(busy)
+        # Only automation/fill-test lock GCV Duty out -- if it's the one
+        # currently running, its own Start/Stop already reflect that.
+        self.gcv_duty.set_start_enabled(not automation_busy)
 
     def _on_relay_map_changed(self):
         """Roles drive which valves the Equivalence Sweep offers, so rebuild its

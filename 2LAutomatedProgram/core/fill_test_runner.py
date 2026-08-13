@@ -70,6 +70,24 @@ class FillTestError(RuntimeError):
     before this propagates -- see FillTestRunner.run()'s finally block."""
 
 
+# Absolute physical ceiling: SPT must never read above ~500 Torr. This is
+# checked against the RAW reading only -- never p_hat, never a model
+# prediction, never anything a FillController or its params can influence --
+# and it is intentionally NOT part of FillTestConfig, so no caller (automated
+# or manual) can raise it at call time. The only way to change this number is
+# to edit this constant directly. 450 leaves margin below the sensor's ~500
+# Torr limit for the gap between a reading and the runner reacting to it.
+ABSOLUTE_PRESSURE_CEILING_TORR = 450.0
+
+
+class FillTestCeilingBreach(FillTestError):
+    """The one fault a FillTestRunner can never be configured around. Distinct
+    from FillTestError so callers (see automation code) can latch on this
+    specifically and refuse to start another run until a human clears it --
+    ordinary FillTestError conditions (bad config, dead sensor) don't need
+    that, this one does."""
+
+
 @dataclass
 class FillTestConfig:
     supply_valve: str                       # e.g. "V6" -- which gas
@@ -93,7 +111,7 @@ class FillSample:
 @dataclass
 class FillTestResult:
     samples: list = field(default_factory=list)
-    stopped_reason: str = "error"           # settled | plateaued | timeout | aborted | error
+    stopped_reason: str = "error"           # settled | plateaued | timeout | aborted | error | ceiling_breach
     reached_target: bool = False
     time_to_target_sec: float = None
     settle_time_sec: float = None
@@ -111,7 +129,7 @@ class FillTestResult:
 class FillTestRunner:
     def __init__(self, hw, config: FillTestConfig, controller, *, plant=None,
                  time_scale: float = 1.0, skip_waits: bool = False,
-                 log_fn=None, narrate_fn=None, sample_fn=None):
+                 log_fn=None, narrate_fn=None, sample_fn=None, gcv_state_fn=None):
         """
         :param hw: the shared Hardware registry (same instance the engine uses)
         :param controller: a core.fill_control.FillController instance
@@ -127,6 +145,14 @@ class FillTestRunner:
         :param sample_fn: callable(FillSample) -- fired once per period, safe to
                           call from the runner's own thread (the GUI wraps it to
                           marshal onto the Qt thread).
+        :param gcv_state_fn: callable(t, is_on) -- fired on every actual GCV
+                          relay transition (elevate/default), including each
+                          on/off chop within a period's PWM realization -- see
+                          `_pulse`. This is the real relay chatter, at
+                          `pwm_switch_sec` resolution, NOT just once per period
+                          like `sample_fn`; a duty of e.g. 0.3 shows up as
+                          repeated short on/off pulses rather than one flat
+                          "on" span. Same threading note as sample_fn.
         """
         self.hw = hw
         self.config = config
@@ -137,6 +163,7 @@ class FillTestRunner:
         self._log = log_fn or (lambda m: None)
         self._narrate = narrate_fn or (lambda m: None)
         self._sample_fn = sample_fn or (lambda s: None)
+        self._gcv_state_fn = gcv_state_fn or (lambda t, on: None)
         self._abort = threading.Event()
 
     def request_abort(self):
@@ -228,10 +255,11 @@ class FillTestRunner:
                 samples.append(sample)
                 self._sample_fn(sample)
 
-                self._pulse(gcv, duty, cfg.period_sec, cfg.pwm_switch_sec)
+                self._pulse(gcv, duty, cfg.period_sec, cfg.pwm_switch_sec, spt, elapsed)
 
                 pressure = (self.plant.step(duty, cfg.period_sec) if self.plant is not None
                            else self._read(spt))
+                self._check_ceiling(pressure, gcv)
                 elapsed += cfg.period_sec
 
                 if pressure is not None:
@@ -271,6 +299,10 @@ class FillTestRunner:
 
         except FillTestAborted:
             stopped_reason = "aborted"
+        except FillTestCeilingBreach as e:
+            stopped_reason = "ceiling_breach"
+            error_message = str(e)
+            self._log(f"FILL TEST HARD FAULT: {e}")
         except FillTestError as e:
             stopped_reason = "error"
             error_message = str(e)
@@ -293,32 +325,72 @@ class FillTestRunner:
         return sensor.read()
 
     # -- valve pulsing -------------------------------------------------------
-    def _pulse(self, gcv, duty, period_sec, switch_sec):
+    def _pulse(self, gcv, duty, period_sec, switch_sec, spt, period_start):
         """Realize one period's duty as repeated short on/off cycles at
         `switch_sec` cadence, rather than a single open/close pulse -- see the
         module docstring's PWM REALIZATION note. duty 0 and 1 are handled as a
         single hold each way, since there's nothing to chop up at either
-        extreme."""
+        extreme.
+
+        Every actual relay transition is reported to `_gcv_state_fn` with its
+        timestamp (seconds since dosing began, `period_start` + offset within
+        this period) -- that's the real on/off chatter a duty of e.g. 0.3
+        produces, not just "on for the whole period".
+
+        On real hardware (self.plant is None) this also re-reads SPT and
+        checks it against ABSOLUTE_PRESSURE_CEILING_TORR at `switch_sec`
+        cadence (~0.1s default) rather than waiting for the once-per-period
+        check in run()'s main loop -- period_sec can be several seconds, and
+        the ceiling is the one thing here that shouldn't wait that long to be
+        noticed. Simulated-plant runs skip this: the plant only advances via
+        plant.step() once per period, so an extra mid-period read would just
+        return a stale value, and run()'s post-pulse check already covers it.
+        """
         if duty <= 0.0:
             gcv.default()
+            self._gcv_state_fn(period_start, False)
             self._interruptible_sleep(period_sec / self.time_scale)
             return
         if duty >= 1.0:
             gcv.elevate()
+            self._gcv_state_fn(period_start, True)
             self._interruptible_sleep(period_sec / self.time_scale)
+            self._mid_pulse_ceiling_check(spt, gcv)
             return
 
         switch_sec = min(switch_sec, period_sec) if switch_sec > 0 else period_sec
         remaining = period_sec
+        t_cursor = period_start
         while remaining > 1e-9:
             this_switch = min(switch_sec, remaining)
             on_t = duty * this_switch
             off_t = this_switch - on_t
             gcv.elevate()
+            self._gcv_state_fn(t_cursor, True)
             self._interruptible_sleep(on_t / self.time_scale)
             gcv.default()
+            self._gcv_state_fn(t_cursor + on_t, False)
             self._interruptible_sleep(off_t / self.time_scale)
+            self._mid_pulse_ceiling_check(spt, gcv)
             remaining -= this_switch
+            t_cursor += this_switch
+
+    def _mid_pulse_ceiling_check(self, spt, gcv):
+        if self.plant is not None:
+            return
+        self._check_ceiling(self._read(spt), gcv)
+
+    # -- safety ceiling ------------------------------------------------------
+    def _check_ceiling(self, pressure, gcv):
+        if pressure is not None and pressure > ABSOLUTE_PRESSURE_CEILING_TORR:
+            try:
+                gcv.default()
+            except Exception as e:
+                self._log(f"GCV close FAILED during ceiling breach: {e}")
+            raise FillTestCeilingBreach(
+                f"SPT read {pressure:g} Torr, above the "
+                f"{ABSOLUTE_PRESSURE_CEILING_TORR:g} Torr absolute ceiling -- "
+                "GCV forced closed. This is a hard fault, not a normal stop.")
 
     # -- timing / abort --------------------------------------------------------
     def _check_abort(self):

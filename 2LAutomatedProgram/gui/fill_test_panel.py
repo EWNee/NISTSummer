@@ -62,6 +62,7 @@ _STOP_REASON_TEXT = {
 
 class FillTestPanel(QWidget):
     sample_ready = Signal(object)          # FillSample, once per control period
+    gcv_state_changed = Signal(float, bool)  # t, is_on -- every actual relay transition
     run_started = Signal(float, float)     # target_torr, tolerance_torr
     run_finished = Signal(object)          # FillTestResult
     running_changed = Signal(bool)         # for MainWindow to lock manual control etc.
@@ -372,7 +373,8 @@ class FillTestPanel(QWidget):
         self._runner = FillTestRunner(
             self._hw, cfg, controller, plant=plant, time_scale=time_scale,
             log_fn=self._log, narrate_fn=self._log,
-            sample_fn=self.sample_ready.emit)
+            sample_fn=self.sample_ready.emit,
+            gcv_state_fn=self.gcv_state_changed.emit)
 
         self._log(f"Starting fill test: {cfg.supply_valve} -> "
                   f"{cfg.target_pressure_torr:g} Torr via {controller.name}"
