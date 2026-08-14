@@ -297,10 +297,10 @@ class MixingVolumePanel(QWidget):
         outer = QVBoxLayout(box)
 
         row = QHBoxLayout()
-        self.start_btn = QPushButton("Start Mixing Volume Test")
+        self.start_btn = QPushButton("Add Mixing Volume Test to Queue")
         self.start_btn.clicked.connect(self._start)
         row.addWidget(self.start_btn)
-        self.stop_btn = QPushButton("Stop")
+        self.stop_btn = QPushButton("Abort Running Test")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop)
         row.addWidget(self.stop_btn)

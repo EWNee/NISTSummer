@@ -13,7 +13,10 @@ ALLOWED ACTIONS, AND ONLY THESE THREE:
     1. set_predictive_smith_params(**overrides) -- Fill Testing tab,
        Predictive Smith scheme only. Any other scheme is never touched.
     2. start_fill_test(supply_valve, target_pressure_torr) -- Fill Testing
-       tab, "Start Fill Test" button only.
+       tab, "Add Fill Test to Queue" button only. That button QUEUES the test
+       for ProcedureEngine rather than starting it directly, so this call now
+       covers a queued-then-running period; it waits for the run to finish
+       either way.
     3. evacuate() -- Procedures tab, Appendix D ("Evacuate Chamber with
        Mixing Pump Lines") only, via its own "Add" button.
 
@@ -58,7 +61,14 @@ from core.fill_control import PredictiveSmithController          # noqa: E402
 from core.fill_test_runner import ABSOLUTE_PRESSURE_CEILING_TORR  # noqa: E402
 
 _PARAM_BOUNDS = {p.key: (p.minimum, p.maximum, p.label) for p in PredictiveSmithController.PARAMS}
-_SCHEME_LABEL = "Predictive Smith"  # must match PredictiveSmithController.name.replace("_"," ").title()
+# must match PredictiveSmithController.name.replace("_"," ").title()
+_SCHEME_LABEL = "Predictive Smith"
+
+# Button texts on the Fill Testing tab's "Run" group. Both changed when the tab
+# became a queue SUBMITTER rather than a runner; they are named here so the
+# next rename is one edit instead of three.
+_START_BUTTON = "Add Fill Test to Queue"
+_ABORT_BUTTON = "Abort Running Test"
 
 
 class GuiDriverError(RuntimeError):
@@ -190,10 +200,16 @@ class GuiDriver:
         time.sleep(0.3)
 
     def is_fill_test_running(self):
+        """Is OUR fill test the job the engine is currently running?
+
+        This used to read "the Start button is disabled". That stopped being
+        true when the tab became a queue submitter: Start (now "Add Fill Test
+        to Queue") stays enabled while a test runs, because queuing another one
+        is allowed. The abort button is the honest signal -- the panel enables
+        it only while its own job is the running one."""
         self._goto_fill_testing_unchecked()
         run_group = self._group("Run")
-        start_btn = self._button(run_group, "Start Fill Test")
-        return not start_btn.is_enabled()
+        return self._button(run_group, _ABORT_BUTTON).is_enabled()
 
     @staticmethod
     def _button(group, text):
@@ -284,24 +300,33 @@ class GuiDriver:
         self._set_spinbox(target_ctrl, f"{target_pressure_torr:g}")
 
         run_group = self._group("Run")
-        start_btn = self._button(run_group, "Start Fill Test")
-        start_btn.invoke()
+        # Note this QUEUES the test now rather than starting it; the wait below
+        # covers the queued-then-running period, which is why its outer bound
+        # is generous.
+        self._button(run_group, _START_BUTTON).invoke()
 
         return self._wait_for_result(poll_sec, extra_timeout_sec)
 
     def _wait_for_result(self, poll_sec, extra_timeout_sec):
         deadline = time.monotonic() + extra_timeout_sec + 600.0  # generous outer bound
         last_live_text = ""
+        # The job may sit QUEUED for a while before it runs, so "not running"
+        # is only meaningful once it has actually started.
+        started = False
         while time.monotonic() < deadline:
             time.sleep(poll_sec)
             run_group = self._group("Run")
-            start_btn = self._button(run_group, "Start Fill Test")
+            abort_btn = self._button(run_group, _ABORT_BUTTON)
             statics = [c for c in run_group.children() if c.friendly_class_name() == "Static"]
             texts = [s.window_text() for s in statics]
             if texts:
                 last_live_text = texts[-1]
-            if start_btn.is_enabled():
+            # Finished = our job is no longer the running one. Waiting on the
+            # START button going enabled would return immediately now, since it
+            # never disables.
+            if started and not abort_btn.is_enabled():
                 break
+            started = started or abort_btn.is_enabled()
         else:
             raise GuiDriverError("Timed out waiting for the fill test to finish (outer bound hit).")
 

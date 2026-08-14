@@ -220,6 +220,9 @@ class FillTestPanel(QWidget):
             return
         is_pulse = getattr(cls, "output_mode", "duty") == "pulse"
         self.period_field.setEnabled(not is_pulse)
+        self.period_label.setEnabled(not is_pulse)
+        self.pwm_switch_label.setText(
+            self._PWM_PULSE_LABEL if is_pulse else self._PWM_LABEL)
         if is_pulse:
             self.period_field.setToolTip(
                 "Not used by a pulse-dose scheme: its cycle length is its own "
@@ -241,6 +244,13 @@ class FillTestPanel(QWidget):
     # -- timing -----------------------------------------------------------------
     # Held as constants because _sync_timing_fields swaps them out for
     # pulse-scheme wording and has to be able to put them back.
+    _PERIOD_LABEL = "Control period:"
+    _PWM_LABEL = "PWM switching period:"
+    # In pulse mode the valve is held open in ONE contiguous pulse, so nothing
+    # is being switched -- the interval only sets how often SPT is re-read
+    # against the absolute ceiling during that hold. Same widget, different
+    # job, so it gets a different name rather than a stale one.
+    _PWM_PULSE_LABEL = "Ceiling re-check interval:"
     _PERIOD_TOOLTIP = (
         "How often the controller recomputes duty. For a pure on/off "
         "scheme (Bang-Bang, Hysteresis) this is also the widest a single "
@@ -263,11 +273,16 @@ class FillTestPanel(QWidget):
 
         self.period_field = self._spin(0.05, 300.0, 2.0, 2, " s")
         self.period_field.setToolTip(self._PERIOD_TOOLTIP)
-        form.addRow("Control period:", self.period_field)
+        self.period_label = QLabel(self._PERIOD_LABEL)
+        form.addRow(self.period_label, self.period_field)
 
         self.pwm_switch_field = self._spin(0.02, 300.0, 0.1, 2, " s")
         self.pwm_switch_field.setToolTip(self._PWM_TOOLTIP)
-        form.addRow("PWM switching period:", self.pwm_switch_field)
+        # Held as a QLabel rather than a bare string: in pulse mode this field
+        # is not switching anything, and a row still labelled "PWM" would be
+        # actively misleading. See _sync_timing_fields.
+        self.pwm_switch_label = QLabel(self._PWM_LABEL)
+        form.addRow(self.pwm_switch_label, self.pwm_switch_field)
 
         self.tolerance_field = self._spin(0.01, 500.0, 0.5, 3, " Torr")
         form.addRow("Settle tolerance:", self.tolerance_field)
@@ -453,10 +468,10 @@ class FillTestPanel(QWidget):
         outer = QVBoxLayout(box)
 
         row = QHBoxLayout()
-        self.start_btn = QPushButton("Start Fill Test")
+        self.start_btn = QPushButton("Add Fill Test to Queue")
         self.start_btn.clicked.connect(self._start)
         row.addWidget(self.start_btn)
-        self.stop_btn = QPushButton("Stop")
+        self.stop_btn = QPushButton("Abort Running Test")
         self.stop_btn.setEnabled(False)
         self.stop_btn.clicked.connect(self._stop)
         row.addWidget(self.stop_btn)
