@@ -127,6 +127,32 @@ class RunContext:
             if self._abort.wait(min(remaining, 0.1)):
                 raise AbortedProcedure("Aborted during wait.")
 
+    # -- actuation -------------------------------------------------------------
+    def pause_for_actuation(self, seconds):
+        """Wait up to `seconds`, returning EARLY (never raising) the moment an
+        abort is requested. Used by hardware/components.py's AC._actuation_wait
+        for a motor-ball valve's travel-time wait: the relay write has ALREADY
+        happened by the time this runs, so an abort here cannot undo the
+        valve's physical travel -- it only means the calling code stops
+        sitting out the rest of that wait once the operator has hit Abort,
+        instead of blocking the worker thread (and therefore the manual
+        panel's unlock) for up to motor_valve_close_sec more seconds.
+
+        Deliberately does NOT raise, unlike sleep(): the Manual Control Panel
+        and Terminal share this exact context (see hardware.registry.Hardware.
+        bind_context), and a leftover abort flag from a PREVIOUS run must not
+        turn an operator's own manual valve click into an unexpected
+        AbortedProcedure. It just returns a little early either way."""
+        if seconds <= 0:
+            return
+        deadline = time.monotonic() + seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if self._abort.wait(min(remaining, 0.1)):
+                return
+
     # -- abort ---------------------------------------------------------------
     def request_abort(self):
         self._abort.set()

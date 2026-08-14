@@ -104,8 +104,13 @@ refuses rather than waits; a default-state pre-flight check runs first;
 ABSOLUTE_PRESSURE_CEILING_TORR is checked against the RAW SPT reading (never a
 derived or predicted value) at every reading this runner takes and before the
 run starts, against the operator's target; sleeps are interruptible by an abort
-Event; and a finally block closes every valve and pump this sequence can touch
-INDEPENDENTLY, so one failed close cannot leave the others open.
+Event; and on every NORMAL stop (complete, a ceiling breach, vacuum not
+reached, a genuine error) a finally block closes every valve and pump this
+sequence can touch INDEPENDENTLY, so one failed close cannot leave the others
+open. An OPERATOR ABORT is the one exception to that finally block -- see
+core/fill_test_runner.py's module docstring, ABORT MEANS STOP: cleanup is
+deliberately skipped so the operator gets the hardware back instantly instead
+of waiting out however many motor-ball valves this run has open.
 
 The ceiling is checked at each phase boundary rather than by a background
 poller: SPT is a real serial/DAQ gauge that the running sub-process is already
@@ -566,7 +571,14 @@ class MixingVolumeRunner:
             logger.exception("Mixing volume test failed.")
             self._log(f"Mixing volume test failed: {result.error_message}")
         finally:
-            if started:
+            # An operator abort does NOT clean up -- see core.fill_test_
+            # runner's module docstring, ABORT MEANS STOP: closing this
+            # sequence's motor-ball valves costs real travel time, and the
+            # whole point of Abort is getting the hardware back instantly,
+            # not after automation tidies up first. Every OTHER stop reason
+            # (ceiling breach, vacuum not reached, error, normal completion)
+            # still closes up as before.
+            if started and result.stopped_reason != "aborted":
                 self._safe_close_all()
             if have_lock:
                 hw.actuation_lock.release()
@@ -757,18 +769,20 @@ class MixingVolumeRunner:
             raise MixingVolumeAborted()
 
     def _safe_close_all(self):
-        """Close/stop everything this sequence can touch, each independently --
-        one failure must not leave the rest open. Valves first, then pumps, so
-        a pump is never left drawing through a path this loop has already
-        given up on closing."""
-        for label in _TOUCHED_LABELS + (self.config.supply_valve,):
-            component = self.hw.get(label)
-            if component is None:
-                continue
-            try:
-                component.default()
-            except Exception as e:
-                self._log(f"{label} close FAILED after mixing-volume test: {e}")
+        """Close/stop everything this sequence can touch. Valves close
+        CONCURRENTLY with each other (see Hardware.close_many) -- several of
+        them (SPTV, GIV, HFGV, MPIV, MVV, VRV, the supply valve) are
+        motor-ball valves with a real travel-time wait each, and closing six
+        or more of them one at a time stacked that wait for no reason. Pumps
+        (MP, VP) are still stopped only AFTER every valve has finished,
+        preserving the original ordering: a pump must never be left drawing
+        through a path this loop is still in the middle of closing."""
+        labels = _TOUCHED_LABELS + (self.config.supply_valve,)
+        valve_labels = tuple(l for l in labels if l not in ("MP", "VP"))
+        pump_labels = tuple(l for l in labels if l in ("MP", "VP"))
+        log_fn = lambda m: self._log(f"{m} after mixing-volume test")
+        self.hw.close_many(valve_labels, log_fn=log_fn)
+        self.hw.close_many(pump_labels, log_fn=log_fn)
 
 
 def record_result(result, config, *, csv_path=None, store_path=None,

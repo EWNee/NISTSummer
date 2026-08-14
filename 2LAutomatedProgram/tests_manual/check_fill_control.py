@@ -32,12 +32,20 @@ from core.fill_test_runner import (                                    # noqa: E
     FillTestCeilingBreach,
     FillTestConfig,
     FillTestRunner,
+    PulseCharacterizationConfig,
+    PulseCharacterizationRunner,
 )
+from core import pulse_characterization_log                           # noqa: E402
 from hardware.registry import Hardware                                # noqa: E402
 from hardware.relay_link import SimulatedRelayBackend                  # noqa: E402
 from hardware.sensors import SensorHub                                 # noqa: E402
 from procedures.engine import ProcedureEngine                          # noqa: E402
 from procedures.jobs import Job, appendix_step                         # noqa: E402
+from procedures.appendix import evacuate_chamber_with_mixing_pump          # noqa: E402
+from procedures.pulse_characterization_job import (                    # noqa: E402
+    EVACUATE_ABOVE_TORR,
+    PulseCharacterizationJobRunner,
+)
 
 
 def _fresh_hw():
@@ -133,6 +141,56 @@ class _DeadSensor:
 
     def read(self):
         return None
+
+
+class _OpenDurationValve:
+    """Like _DoseValve, but total_open_sec reflects REAL cumulative open
+    time no matter when it's asked for -- live (elapsed-so-far) while
+    currently open, same as _DoseSensor's model, AND still correct via a
+    read taken only AFTER the valve has already closed again. The latter is
+    what _DoseSensor above can't do: it only accrues pressure if read()
+    happens while is_open is True right then, so a caller that never reads
+    mid-hold (exactly what proving 'boundary-only checking' requires) gets
+    zero rise from it even though the valve really was open the whole time
+    -- every rise gets silently lost instead of appearing at the next read."""
+    label = "GCV"
+
+    def __init__(self):
+        self.is_open = False
+        self._closed_total_sec = 0.0
+        self._opened_at = None
+
+    def elevate(self):
+        if not self.is_open:
+            self._opened_at = time.monotonic()
+        self.is_open = True
+
+    def default(self):
+        if self.is_open and self._opened_at is not None:
+            self._closed_total_sec += time.monotonic() - self._opened_at
+        self.is_open = False
+        self._opened_at = None
+
+    @property
+    def total_open_sec(self) -> float:
+        total = self._closed_total_sec
+        if self.is_open and self._opened_at is not None:
+            total += time.monotonic() - self._opened_at
+        return total
+
+    open = elevate
+    close = default
+
+
+class _OpenDurationSensor:
+    label = "SPT"
+
+    def __init__(self, valve, torr_per_sec):
+        self._valve = valve
+        self._rate = torr_per_sec
+
+    def read(self):
+        return self._rate * self._valve.total_open_sec
 
 
 def _dose_ctx(messages):
@@ -298,6 +356,332 @@ def main():
           f"one GCV open each, cycles {dosing[0].cycle_sec:.2f}..."
           f"{dosing[-1].cycle_sec:.2f}s (period_sec={cfg.period_sec:g} unused)")
 
+    # -- pulse characterization: open-loop, no controller -- measures whether
+    # delta-P actually scales with commanded open time, which is exactly what
+    # pulse_pid's Kp assumes. On a lag-free plant it must scale exactly. ------
+    pchar_cfg = PulseCharacterizationConfig(
+        supply_valve="V6", open_secs=[0.1, 0.5, 1.0], settle_sec=0.5, repeats=2,
+        manifold_fill_wait_sec=0.0)
+    pchar_plant = _plant(lag_tau_sec=0.0, noise_std_torr=0.0)
+    pchar = PulseCharacterizationRunner(hw, pchar_cfg, plant=pchar_plant,
+                                        skip_waits=True).run()
+    assert pchar.stopped_reason == "completed", \
+        f"expected characterization to complete, got {pchar.stopped_reason!r}: " \
+        f"{pchar.error_message}"
+    assert len(pchar.points) == 6, \
+        f"expected 6 points (3 durations x2 repeats), got {len(pchar.points)}"
+    for p in pchar.points:
+        expected = pchar_plant.fill_gain_torr_per_sec * p.open_sec
+        assert p.delta_torr is not None and abs(p.delta_torr - expected) < 1e-6, \
+            f"pulse {p.open_sec:g}s: expected ~{expected:.3f} Torr, got {p.delta_torr}"
+    for label in ("GCV", "GIV", "V6", "SPTV"):
+        assert not hw[label].is_elevated, f"{label} left open after pulse characterization"
+    print(f"OK  pulse characterization: delta-P scales linearly with open time on "
+          f"a lag-free plant ({len(pchar.points)} pulses, "
+          f"{pchar_plant.fill_gain_torr_per_sec:g} Torr/s gain)")
+
+    # -- pulse characterization also respects the absolute pressure ceiling ---
+    hot_pchar_plant = _plant(fill_gain_torr_per_sec=1000.0, lag_tau_sec=0.0,
+                             noise_std_torr=0.0)
+    hot_pchar_cfg = PulseCharacterizationConfig(
+        supply_valve="V6", open_secs=[5.0], settle_sec=0.1, manifold_fill_wait_sec=0.0)
+    hot_pchar = PulseCharacterizationRunner(hw, hot_pchar_cfg, plant=hot_pchar_plant,
+                                            skip_waits=True).run()
+    assert hot_pchar.stopped_reason == "ceiling_breach", \
+        f"expected the ceiling watchdog to fire, got {hot_pchar.stopped_reason!r}"
+    assert not hw["GCV"].is_elevated, "GCV must be forced closed on a ceiling breach"
+    print("OK  pulse characterization also trips the absolute pressure ceiling "
+          "and force-closes GCV")
+
+    # -- ...but NEVER mid-pulse -- only AT pulse boundaries -------------------
+    # The check above uses a plant, which was already a no-op for the
+    # parent's mid-hold re-reads (see _mid_pulse_ceiling_check) -- it doesn't
+    # exercise this at all. Needs REAL elapsed time (no plant, no skip_waits),
+    # since that's the only path FillTestRunner._hold's periodic mid-hold
+    # checks were ever live on -- hence _OpenDurationValve/_OpenDurationSensor
+    # rather than _DoseValve/_DoseSensor (see the former's own docstring for
+    # why: this test's entire point is that nothing reads mid-hold anymore).
+    hot_valve = _OpenDurationValve()
+    hot_sensor = _OpenDurationSensor(hot_valve, torr_per_sec=3000.0)
+    hot_pulse_cfg = PulseCharacterizationConfig(
+        supply_valve="V6", open_secs=[0.4], settle_sec=0.1, pwm_switch_sec=0.1,
+        manifold_fill_wait_sec=0.0)
+    hot_pulse_runner = PulseCharacterizationRunner(hw, hot_pulse_cfg, skip_waits=False)
+    hold_start = time.monotonic()
+    try:
+        hot_pulse_runner.characterize_one_pulse(hot_valve, hot_sensor, 0.4, 0.0)
+        raised = False
+    except FillTestCeilingBreach:
+        raised = True
+    hold_elapsed = time.monotonic() - hold_start
+    assert raised, \
+        "a pulse ending above the absolute ceiling must still raise -- just " \
+        "not mid-hold"
+    assert hold_elapsed >= 0.4, \
+        f"the ceiling must only be checked AT pulse boundaries, not mid-hold " \
+        f"-- the breach fired after {hold_elapsed:.2f}s, before the full " \
+        f"0.4s open time even elapsed (a real mid-hold check at the 0.1s " \
+        f"pwm_switch_sec cadence would have cut this pulse short around " \
+        f"0.1-0.2s instead)"
+    print("OK  pulse characterization checks the absolute ceiling only "
+          "between pulses, never mid-pulse -- a breach still raises, but "
+          "only once the full open+settle hold completes")
+
+    # -- pulse characterization JOB: CSV logging + conditional evacuation -----
+    # A run that stays at/under the trigger must NOT touch Appendix D at all.
+    messages = []
+    ctx = _dose_ctx(messages)
+    ctx.timings = {
+        "global": {"vacuum_threshold_torr": 4.6},
+        "evacuate_chamber_with_mixing_pump": {
+            "mp32_settle_sec": 0.0, "vacuum_timeout_sec": 600, "vrv_relief_duration_sec": 0.0},
+    }
+    ctx.simulate = True    # short-circuits Appendix D's own wait_until_below
+    ctx.skip_waits = True  # this test's timings are 0 anyway, but be explicit
+    real_evac_run = evacuate_chamber_with_mixing_pump.run
+    with tempfile.TemporaryDirectory() as tmpdir:
+        csv_path = Path(tmpdir) / "pulse_characterization_tests.csv"
+        cool_cfg = PulseCharacterizationConfig(
+            supply_valve="V6", open_secs=[0.2, 0.4], settle_sec=0.1, repeats=1,
+            manifold_fill_wait_sec=0.0)
+        cool_runner = PulseCharacterizationJobRunner(
+            cool_cfg, plant=_plant(fill_gain_torr_per_sec=50.0, lag_tau_sec=0.0,
+                                   noise_std_torr=0.0),
+            log_fn=messages.append, csv_path=csv_path, skip_waits=True)
+        cool_runner.prepare(hw, ctx)
+        cool_runner.characterize(hw, ctx)
+        cool_runner.finish(hw, ctx)
+        cool_runner.verify(hw, ctx)
+        assert cool_runner.evacuation_count == 0, \
+            "a run that stays under the trigger must not evacuate"
+        rows = pulse_characterization_log.read_rows(csv_path)
+        assert len(rows) == 2, f"expected 2 CSV rows (2 durations x1 repeat), got {len(rows)}"
+        assert {r["open_sec"] for r in rows} == {"0.2", "0.4"}, \
+            f"unexpected open_sec values logged: {[r['open_sec'] for r in rows]}"
+        assert all(float(r["delta_torr"]) > 0 for r in rows), \
+            "every logged pulse should show a positive pressure rise"
+        for label in ("GCV", "GIV", "V6", "SPTV"):
+            assert not hw[label].is_elevated, \
+                f"{label} left open after a pulse test that stayed under the trigger"
+        print(f"OK  pulse characterization job logs every pulse to CSV "
+              f"({len(rows)} rows at {csv_path.name}) and skips evacuation "
+              f"under {EVACUATE_ABOVE_TORR:g} Torr")
+
+        # A run whose (only, last) trial ends above the trigger (but under the
+        # 450 Torr absolute ceiling, which is a different, harder fault -- see
+        # the ceiling check above) MUST run the REAL Appendix D and report it.
+        hot_cfg = PulseCharacterizationConfig(
+            supply_valve="V6", open_secs=[3.0], settle_sec=0.1, repeats=1,
+            manifold_fill_wait_sec=0.0)
+        hot_runner = PulseCharacterizationJobRunner(
+            hot_cfg, plant=_plant(fill_gain_torr_per_sec=80.0, lag_tau_sec=0.0,
+                                  noise_std_torr=0.0, pressure_torr=0.0),
+            log_fn=messages.append, csv_path=csv_path, skip_waits=True)
+
+        # ctx.simulate short-circuits Appendix D's own vacuum-wait, so it
+        # would "succeed" regardless of real valve state -- that's exactly
+        # how this bug (evacuating with relays still energized, so a real VP
+        # would just fight a live gas feed forever) slipped past the rest of
+        # this suite. Wrap the real Appendix D to record whether EVERY relay
+        # this run activated (not just the supply valve) was actually
+        # de-energized at the moment it's invoked -- matching
+        # add_gas_reactants.py's own discipline before it reaches Appendix H.
+        activated_state_at_evac = []
+        _ACTIVATED_LABELS = ("GCV", "GIV", "V6", "SPTV")
+
+        def _checked_evac_run(hw, ctx, **params):
+            activated_state_at_evac.append(
+                {label: hw[label].is_elevated for label in _ACTIVATED_LABELS})
+            return real_evac_run(hw, ctx, **params)
+
+        evacuate_chamber_with_mixing_pump.run = _checked_evac_run
+        try:
+            hot_runner.prepare(hw, ctx)
+            hot_runner.characterize(hw, ctx)
+        finally:
+            evacuate_chamber_with_mixing_pump.run = real_evac_run
+        assert hot_runner.evacuation_count == 1, \
+            f"a run ending above {EVACUATE_ABOVE_TORR:g} Torr must trigger " \
+            f"Appendix D exactly once, got {hot_runner.evacuation_count}"
+        assert activated_state_at_evac == [{l: False for l in _ACTIVATED_LABELS}], \
+            "EVERY relay this run activated (GCV, GIV, supply, SPTV) must " \
+            "be de-energized before Appendix D runs, no exceptions -- " \
+            "evacuating with any of them still open means the vacuum pump " \
+            "is fighting a live gas feed and the chamber is never actually " \
+            f"brought to a state Appendix D can work from (observed: " \
+            f"{activated_state_at_evac})"
+        # ...and it must come back OPEN afterward, before finish() closes
+        # everything -- otherwise a sweep with more trials behind this one
+        # would dose the rest of them into a dead-ended manifold.
+        assert hw[hot_cfg.supply_valve].is_elevated and hw["GIV"].is_elevated, \
+            "the supply valve and GIV must be reopened after evacuation, " \
+            "before the sweep is done with them"
+        hot_runner.finish(hw, ctx)
+        hot_runner.verify(hw, ctx)
+        assert hot_runner.evacuation_error is None, \
+            f"evacuation should have succeeded under ctx.simulate, got " \
+            f"{hot_runner.evacuation_error!r}"
+        for label in ("GCV", "GIV", "V6", "SPTV", "MVV", "MPIV", "VP", "VRV"):
+            assert not hw[label].is_elevated, \
+                f"{label} left open after Appendix D evacuation"
+        rows_after = pulse_characterization_log.read_rows(csv_path)
+        assert len(rows_after) == 3, \
+            f"expected 2 + 1 = 3 CSV rows across both runs, got {len(rows_after)}"
+        print(f"OK  pulse characterization job runs the real Appendix D when "
+              f"the chamber ends above {EVACUATE_ABOVE_TORR:g} Torr, and "
+              f"every valve it touched returns to default")
+
+        # -- NEW: the chamber is ALREADY above the trigger before trial 1 -----
+        # ever fires (e.g. leftover from a previous run) -- Appendix D must
+        # clear it in prepare(), before the sweep's first pulse, not after.
+        # Appendix D only touches real valves, never the synthetic plant (see
+        # module docstring), so the fake below stands in for "vacuum was
+        # pulled" by resetting the plant itself -- this also lets the test
+        # prove trial 1 measured from the POST-evacuation baseline, not the
+        # original 250 Torr.
+        pre_plant = _plant(fill_gain_torr_per_sec=50.0, lag_tau_sec=0.0,
+                           noise_std_torr=0.0, pressure_torr=250.0)
+
+        def _fake_evac_reset_pre(hw, ctx, **params):
+            for label in ("GCV", "GIV", pre_cfg.supply_valve, "SPTV"):
+                assert not hw[label].is_elevated, \
+                    f"{label} must be de-energized before the pre-sweep " \
+                    f"evacuation runs, same reasoning as the hot_runner " \
+                    f"check above"
+            pre_plant.pressure_torr = 0.0
+            return {"vacuum_torr": 0.0}
+
+        pre_cfg = PulseCharacterizationConfig(
+            supply_valve="V6", open_secs=[0.1], settle_sec=0.1, repeats=1,
+            manifold_fill_wait_sec=0.0)
+        pre_runner = PulseCharacterizationJobRunner(
+            pre_cfg, plant=pre_plant, log_fn=messages.append,
+            csv_path=csv_path, skip_waits=True)
+        evacuate_chamber_with_mixing_pump.run = _fake_evac_reset_pre
+        try:
+            pre_runner.prepare(hw, ctx)
+            assert pre_runner.evacuation_count == 1, \
+                f"chamber already at 250 Torr must evacuate once before " \
+                f"trial 1, got {pre_runner.evacuation_count}"
+            # prepare()'s own unconditional tail must have reopened the
+            # supply valve (and GIV) after the pre-sweep evacuation closed
+            # them -- otherwise trial 1 fires into a dead-ended manifold.
+            assert hw[pre_cfg.supply_valve].is_elevated and hw["GIV"].is_elevated, \
+                "supply valve and GIV must both be open again after the " \
+                "pre-sweep evacuation, before trial 1 fires"
+            pre_runner.characterize(hw, ctx)
+        finally:
+            evacuate_chamber_with_mixing_pump.run = real_evac_run
+        pre_runner.finish(hw, ctx)
+        pre_runner.verify(hw, ctx)
+        assert pre_runner.result.stopped_reason == "completed"
+        assert pre_runner.evacuation_count == 1, \
+            "trial 1's own small rise must not trigger a second evacuation"
+        assert pre_runner.result.points[0].pressure_before is not None \
+            and pre_runner.result.points[0].pressure_before < 10.0, \
+            f"trial 1 should measure from the post-evacuation baseline, " \
+            f"not the original 250 Torr, got " \
+            f"{pre_runner.result.points[0].pressure_before}"
+        for label in ("GCV", "GIV", "V6", "SPTV"):
+            assert not hw[label].is_elevated, \
+                f"{label} left open after a pre-sweep evacuation"
+        print("OK  pulse characterization job evacuates BEFORE trial 1 if "
+              "the chamber is already above the trigger, and trial 1 "
+              "measures from the post-evacuation baseline")
+
+        # -- NEW: an EARLY trial (not the last) crosses the trigger mid-sweep -
+        # Appendix D must run before the NEXT pulse fires (not just once at
+        # the very end), the sweep must still finish every remaining trial,
+        # and every trial's row must still reach the CSV, in order.
+        mid_evac_call_count = [0]
+        mid_plant = _plant(fill_gain_torr_per_sec=1000.0, lag_tau_sec=0.0,
+                           noise_std_torr=0.0, pressure_torr=0.0)
+
+        def _fake_evac_reset_mid(hw, ctx, **params):
+            # This is the case that actually exercises it: by now prepare()
+            # has opened the supply valve and GIV and they've stayed open
+            # across every prior trial, so this is the real proof every
+            # relay -- not just the supply valve -- gets de-energized before
+            # a MID-sweep evacuation, not only the pre-sweep one above.
+            for label in ("GCV", "GIV", mid_cfg.supply_valve, "SPTV"):
+                assert not hw[label].is_elevated, \
+                    f"{label} must be de-energized before a mid-sweep " \
+                    f"evacuation runs, same reasoning as the hot_runner " \
+                    f"check above"
+            mid_evac_call_count[0] += 1
+            mid_plant.pressure_torr = 0.0
+            return {"vacuum_torr": 0.0}
+
+        # trial 1 (0.3s @ 1000 Torr/s) alone crosses 200 Torr; trials 2-4
+        # (0.05s each) rise ~50 Torr apiece from whatever baseline they start
+        # at, so if (and only if) trial 1's crossing is cleared before trial 2
+        # fires, none of the rest come anywhere near the trigger again.
+        mid_cfg = PulseCharacterizationConfig(
+            supply_valve="V6", open_secs=[0.3, 0.05, 0.05, 0.05], settle_sec=0.05,
+            repeats=1, manifold_fill_wait_sec=0.0)
+        mid_runner = PulseCharacterizationJobRunner(
+            mid_cfg, plant=mid_plant, log_fn=messages.append,
+            csv_path=csv_path, skip_waits=True)
+        rows_before_mid = len(pulse_characterization_log.read_rows(csv_path))
+        evacuate_chamber_with_mixing_pump.run = _fake_evac_reset_mid
+        try:
+            mid_runner.prepare(hw, ctx)
+            assert mid_runner.evacuation_count == 0, \
+                "chamber starts clean; no pre-sweep evacuation expected here"
+            mid_runner.characterize(hw, ctx)
+        finally:
+            evacuate_chamber_with_mixing_pump.run = real_evac_run
+        # The sweep finished with no evacuation pending -- the supply valve
+        # must have come back open after trial 1's mid-sweep evacuation and
+        # stayed open through trials 2-4, or those trials fired into a
+        # dead-ended manifold (their delta-P wouldn't show it: the synthetic
+        # plant is decoupled from real valve state -- see its module
+        # docstring -- so this is the only way this suite can catch that).
+        assert hw[mid_cfg.supply_valve].is_elevated, \
+            "the supply valve must be reopened after the mid-sweep " \
+            "evacuation, before the remaining trials fire"
+        mid_runner.finish(hw, ctx)
+        mid_runner.verify(hw, ctx)
+
+        r = mid_runner.result
+        assert r.stopped_reason == "completed", \
+            f"the sweep must complete every trial despite the mid-sweep " \
+            f"evacuation, got {r.stopped_reason!r}: {r.error_message}"
+        assert len(r.points) == 4, \
+            f"expected all 4 trials to run (mid-sweep evacuation must not " \
+            f"stop the sweep early), got {len(r.points)}"
+        assert mid_evac_call_count[0] == 1 and mid_runner.evacuation_count == 1, \
+            f"only trial 1 should cross the trigger, got " \
+            f"{mid_evac_call_count[0]} Appendix D call(s)"
+        assert r.points[0].pressure_after > EVACUATE_ABOVE_TORR, \
+            "test setup: trial 1 must actually cross the trigger"
+        # The proof Appendix D ran BEFORE trial 2's pulse (not just once at
+        # the very end): trial 2 starts from the post-evacuation baseline,
+        # not from trial 1's elevated ending pressure.
+        assert r.points[1].pressure_before is not None \
+            and r.points[1].pressure_before < 10.0, \
+            f"trial 2 should start after Appendix D reset the chamber " \
+            f"between trials 1 and 2, got {r.points[1].pressure_before}"
+        for p in r.points[1:]:
+            assert p.pressure_after <= EVACUATE_ABOVE_TORR, \
+                "trials after the mid-sweep reset should stay under the trigger"
+        for label in ("GCV", "GIV", "V6", "SPTV"):
+            assert not hw[label].is_elevated, \
+                f"{label} left open after a mid-sweep evacuation"
+        rows_after_mid = pulse_characterization_log.read_rows(csv_path)
+        assert len(rows_after_mid) - rows_before_mid == 4, \
+            f"expected all 4 trials logged to the CSV despite the mid-sweep " \
+            f"evacuation, got {len(rows_after_mid) - rows_before_mid}"
+        logged_mid_rows = rows_after_mid[-4:]
+        assert [r_["open_sec"] for r_ in logged_mid_rows] == \
+            ["0.3", "0.05", "0.05", "0.05"], \
+            f"CSV rows must stay in trial order, got " \
+            f"{[r_['open_sec'] for r_ in logged_mid_rows]}"
+        print(f"OK  pulse characterization job evacuates an early trial's "
+              f"crossing BEFORE the next pulse (not just once at the end), "
+              f"finishes all {len(r.points)} trials, and logs every row "
+              f"in order")
+
     # -- the adaptive scheme measures the valve rather than trusting its knob --
     # Started with a 4x-too-slow rate estimate: it must still converge (a fixed
     # feed-forward at that estimate would dose 4x too long every cycle), and its
@@ -362,15 +746,27 @@ def main():
     assert abs(t.samples[-1].t - strict.timeout_sec) < 1e-6
     print("OK  timeout path stops at the configured limit")
 
-    # -- abort mid-run leaves everything closed -------------------------------
+    # -- abort mid-run stops touching hardware immediately, no cleanup --------
+    # ABORT MEANS STOP: valves are left exactly as they were at the moment of
+    # abort rather than run() spending time closing them -- that wait was the
+    # actual cause of "I hit Abort and it took N seconds to get manual
+    # control back" (see core/fill_test_runner.py's module docstring and
+    # hardware.registry.Hardware.close_many's). The operator reclaims the
+    # valves through Manual Control afterward, same as this test does below.
     runner = FillTestRunner(hw, cfg, build_controller("bang_bang"), plant=_plant(),
                             skip_waits=True)
     runner._sample_fn = lambda s: runner.request_abort() if s.t >= 3.0 else None
     result = runner.run()
     assert result.stopped_reason == "aborted"
+    assert hw["GCV"].is_elevated or any(hw[l].is_elevated for l in ("GIV", "V6", "SPTV")), \
+        "test setup: abort should catch this run with something still open " \
+        "(otherwise this isn't exercising the no-cleanup path at all)"
+    print("OK  abort mid-run stops touching hardware immediately, leaving "
+          "cleanup to the operator instead of spending time closing valves")
+    hw.close_many(("GCV", "GIV", "V6", "SPTV"))
     for label in ("GCV", "GIV", "V6", "SPTV"):
-        assert not hw[label].is_elevated, f"{label} left open after abort"
-    print("OK  abort mid-run stops cleanly and closes every valve")
+        assert not hw[label].is_elevated, \
+            f"{label} should be back to default after manual cleanup"
 
     # -- pre-flight default-state check refuses to start ----------------------
     hw["V6"].elevate()
@@ -528,18 +924,28 @@ def main():
         ctx = _dose_ctx(messages := [])
         valve = _DoseValve()
         # Abort from inside the loop, the way the operator's Abort button does:
-        # ctx.request_abort() while gas is going in.
-        sensor = _DoseSensor(valve, torr_per_sec=20.0,
-                             on_read=lambda p: ctx.request_abort() if p > 5 else None)
+        # ctx.request_abort() while gas is going in. ABORT MEANS STOP (see
+        # core/fill_test_runner.py's module docstring): unlike a failure, an
+        # abort must NOT touch the valve at all -- so record its state at the
+        # exact moment of abort and assert it is UNCHANGED afterward, whether
+        # that moment caught it open or (mid-PWM-chop) momentarily closed.
+        state_at_abort = {}
+        def _abort_when_high(p):
+            if p > 5 and "valve_open" not in state_at_abort:
+                state_at_abort["valve_open"] = valve.is_open
+                ctx.request_abort()
+        sensor = _DoseSensor(valve, torr_per_sec=20.0, on_read=_abort_when_high)
         try:
             sensing.dose_to_pressure(ctx, valve, sensor, 100.0, tolerance=0.5,
                                      timeout=60.0, scheme_path=scheme_path)
             raise AssertionError("an aborted dose must raise AbortedProcedure")
         except AbortedProcedure:
             pass
-        assert not valve.is_open and valve.events[-1] == "close", \
-            "the dose valve must be closed after an abort"
-        print("OK  the dose valve is closed on every exit path (failure, abort)")
+        assert valve.is_open == state_at_abort["valve_open"], (
+            "the dose valve must be left EXACTLY as it was at the moment of "
+            "abort, not touched by cleanup -- an abort is not a failure")
+        print("OK  a failure still closes the dose valve, but an abort leaves "
+              "it exactly as it was -- no cleanup, no wait")
 
         # -- fallback: missing, garbage, unknown scheme, out-of-range value ---
         missing = Path(tmp) / "not_written_yet.yaml"

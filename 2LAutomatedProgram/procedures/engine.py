@@ -42,6 +42,7 @@ class ProcedureEngine:
         self.on_default_state_violation = []   # (list_of_labels,)
         self.on_automation_running_changed = []   # (running: bool,)
         self.on_queue_changed = []       # ()
+        self.on_queue_halted_changed = []   # (halted: bool,)
 
         self._queue: list = []
         self._lock = threading.Lock()
@@ -52,6 +53,11 @@ class ProcedureEngine:
         # Pause/resume for default-state violations and step errors.
         self._resume = threading.Event()
         self._resume_action = None           # "resume" | "abort"
+
+        # Set by abort_current_subprocess(), cleared by resume_queue(). While
+        # True, _next_job() refuses to hand the worker loop anything even
+        # though jobs may still sit in _queue -- see abort_current_subprocess.
+        self._queue_halted = False
 
         # Timing snapshot state (guarded by _lock).
         self._session_start = None
@@ -130,11 +136,37 @@ class ProcedureEngine:
 
     # -- abort / resume ------------------------------------------------------
     def abort_current_subprocess(self):
-        """Abort the running step. The job stops (does not auto-advance) and the
-        manual panel unlocks."""
+        """Abort the running step AND halt the queue.
+
+        The job that's aborting is wiped -- it stops mid-sequence and
+        _run_job_locked's own finally block pops it from _queue the moment it
+        unwinds, same as any job that stops. Everything ELSE already queued
+        stays queued: Abort is not "clear my work", it's "stop touching
+        hardware right now". But without halting, the worker loop's own
+        _next_job()/_run_job() would pick up whatever was queued behind the
+        aborted job and start actuating again within a worker-loop tick, so
+        "abort" would only ever interrupt the CURRENT job while automation
+        kept running and the manual panel re-locked almost immediately -- the
+        opposite of what pressing this button is for. Halting instead of
+        clearing means the operator gets the hardware back for good AND keeps
+        the work they had lined up, resumable with one deliberate action
+        (resume_queue()) instead of having to re-build the queue from
+        scratch."""
         self.ctx.request_abort()
         self._resume_action = "abort"
         self._resume.set()
+        with self._lock:
+            self._queue_halted = True
+        self._emit(self.on_queue_halted_changed, True)
+
+    def resume_queue(self):
+        """Let the worker loop pick up queued jobs again after an abort
+        halted it. The operator must do this explicitly -- see
+        abort_current_subprocess -- so a queue never resumes itself."""
+        with self._lock:
+            self._queue_halted = False
+        self._emit(self.on_queue_halted_changed, False)
+        self._wake.set()
 
     def resume(self):
         """Continue past a paused default-state violation or step error."""
@@ -145,6 +177,11 @@ class ProcedureEngine:
     def is_running(self):
         with self._lock:
             return self._running
+
+    @property
+    def queue_halted(self):
+        with self._lock:
+            return self._queue_halted
 
     # -- worker loop ---------------------------------------------------------
     def _worker_loop(self):
@@ -158,6 +195,8 @@ class ProcedureEngine:
 
     def _next_job(self):
         with self._lock:
+            if self._queue_halted:
+                return None
             for job in self._queue:
                 return job
             return None

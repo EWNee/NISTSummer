@@ -66,11 +66,20 @@ class FillTestJobRunner:
         """Appendix G's opening moves, reproduced (not called): SPTV, the
         supply valve, wait for the manifold to fill, then GIV.
 
-        On ANY failure this closes what it opened before re-raising. When the
-        runner owned the whole sequence a single `finally` covered that; split
-        across steps, a failed step stops the job and the later "close valves"
-        step never runs -- so each step that can leave a valve open has to be
-        responsible for its own cleanup. That invariant is not negotiable."""
+        On a genuine FAILURE this closes what it opened before re-raising --
+        when the runner owned the whole sequence a single `finally` covered
+        that; split across steps, a failed step stops the job and the later
+        "close valves" step never runs, so each step that can leave a valve
+        open is responsible for its own cleanup. An operator ABORT is
+        different and deliberately excluded from that cleanup -- see
+        core.fill_test_runner's module docstring, ABORT MEANS STOP: closing
+        motor-ball valves costs real travel time (config/timings.yaml), and
+        the whole point of Abort is the operator gets the hardware back
+        instantly, not after automation tidies up first. ctx.check_abort()
+        between the two opens below means a still-pending valve open never
+        fires once the operator has already hit Abort -- SPTV's own open
+        already checked abort going in, and ctx.sleep() checks again before
+        GIV, so this is the one gap that needed an explicit check."""
         cfg = self.config
         if cfg.supply_valve not in hw:
             raise FillTestError(f"No such supply valve: {cfg.supply_valve!r}")
@@ -92,10 +101,13 @@ class FillTestJobRunner:
                     f"({self.controller.name}).")
         try:
             hw["SPTV"].open()
+            ctx.check_abort()
             hw[cfg.supply_valve].open()
             self._opened = True
             ctx.sleep(cfg.manifold_fill_wait_sec)
             hw["GIV"].open()
+        except AbortedProcedure:
+            raise
         except BaseException:
             self._close_all(hw)
             raise
@@ -103,11 +115,16 @@ class FillTestJobRunner:
     def dose(self, hw, ctx):
         """The part being tested: the closed loop, through GCV only.
 
-        Same cleanup rule as prepare(): an abort here (the operator hitting
-        Abort Sub-process) or a ceiling breach stops the job, so this step must
-        not rely on the close-valves step running afterwards."""
+        Same cleanup rule as prepare(): a ceiling breach or a genuine error
+        stops the job, so this step must not rely on the close-valves step
+        running afterwards. An operator abort (dose_only() returns with
+        stopped_reason == "aborted" for both this runner's own abort and the
+        engine's ctx-level one -- see core.fill_test_runner) does NOT clean
+        up -- see the ABORT MEANS STOP note there."""
         try:
             self.result = self._runner.dose_only(hw["GCV"], hw["SPT"])
+        except AbortedProcedure:
+            raise
         except BaseException:
             self._close_all(hw)
             raise
@@ -124,7 +141,6 @@ class FillTestJobRunner:
             self._close_all(hw)
             raise FillTestError(r.error_message or "Absolute pressure ceiling breached.")
         if r.stopped_reason == "aborted":
-            self._close_all(hw)
             raise AbortedProcedure()
 
     def finish(self, hw, ctx):
@@ -140,13 +156,15 @@ class FillTestJobRunner:
         ctx.log("Fill test: valves returned to default state.")
 
     def _close_all(self, hw):
+        """CONCURRENT close (see Hardware.close_many) -- SPTV/GIV/the supply
+        valve are all motor-ball valves with a real travel-time wait each;
+        closing them one at a time would stack that wait, which is exactly
+        what made aborting mid-run feel like it wasn't working (the manual
+        panel doesn't unlock until this returns)."""
         if not self._opened:
             return
-        for label in ("GCV", "GIV", self.config.supply_valve, "SPTV"):
-            try:
-                hw[label].default()
-            except Exception as e:
-                self._log(f"{label} close FAILED after fill test: {e}")
+        hw.close_many(("GCV", "GIV", self.config.supply_valve, "SPTV"),
+                     log_fn=lambda m: self._log(f"{m} after fill test"))
 
 
 def _inline(name, fn, *, leaves_valves_open=False) -> StepSpec:

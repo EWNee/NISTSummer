@@ -21,6 +21,7 @@ class EngineBridge(QObject):
     default_state_violation = Signal(list)
     automation_running_changed = Signal(bool)
     queue_changed = Signal()
+    queue_halted_changed = Signal(bool)
 
     def __init__(self, engine, parent=None):
         super().__init__(parent)
@@ -36,6 +37,7 @@ class EngineBridge(QObject):
         engine.on_automation_running_changed.append(
             self.automation_running_changed.emit)
         engine.on_queue_changed.append(self.queue_changed.emit)
+        engine.on_queue_halted_changed.append(self.queue_halted_changed.emit)
 
     @property
     def engine(self):

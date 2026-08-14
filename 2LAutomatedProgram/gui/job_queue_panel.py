@@ -3,12 +3,26 @@
 Shows each queued Job with its ETA. The running job expands to show its steps
 with live status icons (updated from EngineBridge.step_started/step_finished).
 Provides:
-  - "Abort Sub-process": stops the current step/job and unlocks manual control
-    (does NOT auto-advance to the next job -- an abort mid-subprocess likely
-    leaves the chamber non-default).
+  - "Abort Sub-process": stops the current step/job (wiped the moment it
+    unwinds, same as any job that stops) and unlocks manual control
+    INSTANTLY -- it does not close any valve first. See core/fill_test_
+    runner.py's module docstring, ABORT MEANS STOP: every valve is left
+    exactly as it was commanded, because closing several motor-ball valves
+    first would mean the operator waits real travel time before getting the
+    hardware back, which defeats the point of the button. Does NOT discard
+    whatever else is queued behind it -- but it DOES halt the queue, so
+    nothing queued starts running on its own. See procedures/engine.py's
+    abort_current_subprocess() for why: without the halt, the worker loop
+    would hand the next queued job the hardware within a tick of the abort,
+    and the manual panel would re-lock almost immediately -- the opposite of
+    what this button is for.
+  - "Resume Queue": re-arms the queue after an abort so whatever is still
+    queued can run. Only enabled while halted; this is the one deliberate
+    action that lets automation touch hardware again post-abort.
   - "Remove selected": drops the queued (not-yet-running) jobs that are
     selected. The tree is in extended-selection mode, so ctrl-click and
-    shift-click pick multiple jobs to remove at once.
+    shift-click pick multiple jobs to remove at once. Works whether or not
+    the queue is halted.
 """
 
 from __future__ import annotations
@@ -18,11 +32,14 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QGroupBox,
     QHBoxLayout,
+    QLabel,
     QPushButton,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
 )
+
+from gui import theme
 
 
 def _fmt_eta(seconds):
@@ -56,10 +73,24 @@ class JobQueuePanel(QGroupBox):
         self.abort_btn.setEnabled(False)
         btn_row.addWidget(self.abort_btn)
 
+        self.resume_btn = QPushButton("Resume Queue")
+        self.resume_btn.setToolTip(
+            "Re-arm the queue after an abort so whatever's still queued can run.")
+        self.resume_btn.clicked.connect(self._resume_queue)
+        self.resume_btn.setEnabled(False)
+        btn_row.addWidget(self.resume_btn)
+
         self.remove_btn = QPushButton("Remove selected jobs")
         self.remove_btn.clicked.connect(self._remove_selected)
         btn_row.addWidget(self.remove_btn)
         layout.addLayout(btn_row)
+
+        self.halted_label = QLabel(
+            "Queue halted by abort -- press Resume Queue to let the rest run.")
+        self.halted_label.setWordWrap(True)
+        self.halted_label.setStyleSheet(f"color: {theme.warning()}; font-weight: bold;")
+        self.halted_label.setVisible(False)
+        layout.addWidget(self.halted_label)
 
     # -- rebuild from engine queue ------------------------------------------
     def refresh_queue(self):
@@ -99,9 +130,17 @@ class JobQueuePanel(QGroupBox):
         if item is not None:
             item.setText(1, "done" if ok else "stopped")
 
+    # -- queue-halted state (set by an abort, cleared by Resume Queue) -------
+    def on_queue_halted_changed(self, halted):
+        self.halted_label.setVisible(halted)
+        self.resume_btn.setEnabled(halted)
+
     # -- controls ------------------------------------------------------------
     def _abort(self):
         self._engine.abort_current_subprocess()
+
+    def _resume_queue(self):
+        self._engine.resume_queue()
 
     def _remove_selected(self):
         # Map every selected row (job or sub-process) up to its top-level job,

@@ -67,9 +67,24 @@ has already opened SPTV/GIV/the supply valve and the ProcedureEngine already
 holds the actuation lock -- so it does none of that and only drives the dosing
 loop against the valve and sensor it is handed. Both share _dose_loop() and
 therefore share every safety invariant that matters (the raw-reading pressure
-ceiling, valve closed on every exit path including exceptions, abort
-responsiveness), and the PWM/pulse actuation math exists exactly once. See
-dose_only()'s docstring for why it must NOT touch the lock.
+ceiling and abort responsiveness), and the PWM/pulse actuation math exists
+exactly once. See dose_only()'s docstring for why it must NOT touch the lock.
+
+ABORT MEANS STOP, NOT STOP-AND-TIDY-UP. On every OTHER exit path (settled,
+plateaued, timeout, a ceiling breach, a genuine error) the valves this run
+opened get closed -- that is ordinary cleanup, and the operator is not
+standing over the controls waiting on it. An operator-initiated abort is
+different: they hit that button because they want the automation to let go of
+the hardware RIGHT NOW, and closing several motor-ball valves first (each a
+real ~15s travel-time wait -- see config/timings.yaml's motor_valve_close_sec)
+would mean "abort" quietly cost them 15-45+ seconds before they actually got
+manual control back, which defeats the entire point of the button. So an
+abort (FillTestAborted from this runner's own request_abort(), or
+AbortedProcedure from the operator's ctx-level abort) skips ALL of it --
+valves are left exactly as they were commanded, whatever that state is -- and
+the exception is left to propagate immediately. The operator gets the
+hardware back instantly and decides for themselves, from the Manual Control
+Panel, what (if anything) needs closing.
 """
 
 from __future__ import annotations
@@ -80,6 +95,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
+from core.context import AbortedProcedure
 from core.safety import check_default_state
 
 logger = logging.getLogger(__name__)
@@ -272,7 +288,9 @@ class FillTestRunner:
             stopped_reason, reached_target, time_to_target = self._dose_loop(
                 gcv, spt, samples)
 
-        except FillTestAborted:
+        except (FillTestAborted, AbortedProcedure):
+            # Operator abort: stop touching hardware, full stop -- no
+            # cleanup, no wait. See the module docstring's ABORT MEANS STOP.
             stopped_reason = "aborted"
         except FillTestCeilingBreach as e:
             stopped_reason = "ceiling_breach"
@@ -283,7 +301,7 @@ class FillTestRunner:
             error_message = str(e)
             self._log(f"Fill test stopped: {e}")
         finally:
-            if opened:
+            if opened and stopped_reason != "aborted":
                 self._safe_close_all(hw, cfg.supply_valve)
             if have_lock:
                 hw.actuation_lock.release()
@@ -336,7 +354,9 @@ class FillTestRunner:
                 raise FillTestError("Target pressure must be > 0.")
             stopped_reason, reached_target, time_to_target = self._dose_loop(
                 valve, sensor, samples)
-        except FillTestAborted:
+        except (FillTestAborted, AbortedProcedure):
+            # Operator abort: stop touching hardware, full stop -- no
+            # cleanup, no wait. See the module docstring's ABORT MEANS STOP.
             stopped_reason = "aborted"
         except FillTestCeilingBreach as e:
             stopped_reason = "ceiling_breach"
@@ -347,13 +367,15 @@ class FillTestRunner:
             error_message = str(e)
             self._log(f"Dose stopped: {e}")
         finally:
-            # Every exit path, including an abort or an exception on its way
-            # out to the engine: this valve does not stay open.
-            try:
-                valve.default()
-            except Exception as e:
-                self._log(f"{getattr(valve, 'label', 'dose valve')} close "
-                          f"FAILED after dose: {e}")
+            # Every NON-aborted exit path, including a genuine exception on
+            # its way out to the engine: this valve does not stay open. An
+            # abort is deliberately excluded -- see ABORT MEANS STOP above.
+            if stopped_reason != "aborted":
+                try:
+                    valve.default()
+                except Exception as e:
+                    self._log(f"{getattr(valve, 'label', 'dose valve')} close "
+                              f"FAILED after dose: {e}")
 
         return self._build_result(samples, stopped_reason, reached_target,
                                   time_to_target, error_message)
@@ -630,14 +652,11 @@ class FillTestRunner:
 
     # -- shutdown --------------------------------------------------------------
     def _safe_close_all(self, hw, supply_label):
-        """Close every valve this test opened, independently -- one failure
-        must not leave the others open. Mirrors MainWindow._deenergize_all's
-        one-failure-doesn't-stop-the-rest pattern."""
-        for label in ("GCV", "GIV", supply_label, "SPTV"):
-            try:
-                hw[label].default()
-            except Exception as e:
-                self._log(f"{label} close FAILED after fill test: {e}")
+        """Close every valve this test opened, CONCURRENTLY -- one failure
+        must not leave the others open, and one valve's motor travel time
+        must not stack onto another's. See Hardware.close_many."""
+        hw.close_many(("GCV", "GIV", supply_label, "SPTV"),
+                     log_fn=lambda m: self._log(f"{m} after fill test"))
 
     # -- result ------------------------------------------------------------
     def _build_result(self, samples, stopped_reason, reached_target,
@@ -655,3 +674,251 @@ class FillTestRunner:
             settle_time_sec=settle_time, peak_pressure_torr=peak,
             overshoot_torr=overshoot, overshoot_pct=overshoot_pct,
             final_pressure_torr=final_pressure, error_message=error_message)
+
+
+# ---------------------------------------------------------------------------
+@dataclass
+class PulseCharacterizationConfig:
+    """A fixed, caller-given SEQUENCE of GCV open times to test open-loop --
+    no controller involved. Answers the question a pulse-dose scheme's Kp and
+    min_open_sec are tuned against: does the pressure rise per pulse actually
+    scale with commanded open time, or does it floor out/go noisy below some
+    real minimum meaningful actuation? Measuring it directly, one duration at
+    a time, is more trustworthy than inferring it from a closed-loop trace
+    where dose size and error are both changing every cycle."""
+    supply_valve: str
+    open_secs: list                         # commanded pulse durations, in test order
+    settle_sec: float = 3.0                 # wait after each pulse before reading (must let the dose arrive)
+    repeats: int = 1                        # repeat the whole duration list this many times, interleaved
+    manifold_fill_wait_sec: float = 5.0     # matches add_gas_reactants' manifold_fill_wait_sec
+    pwm_switch_sec: float = 0.1             # mid-hold ceiling re-check cadence; see FillTestRunner._hold
+
+
+@dataclass
+class PulseCharacterizationPoint:
+    t: float                # seconds since characterization began
+    open_sec: float         # commanded pulse duration this point measured
+    pressure_before: float
+    pressure_after: float
+    delta_torr: float = None  # None if either reading was None
+
+
+@dataclass
+class PulseCharacterizationResult:
+    points: list = field(default_factory=list)
+    stopped_reason: str = "error"    # completed | aborted | error | ceiling_breach
+    error_message: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.stopped_reason == "completed"
+
+
+class PulseCharacterizationRunner(FillTestRunner):
+    """Open-loop diagnostic, not a control scheme: hold GCV open for each
+    duration in config.open_secs in turn (no controller in the loop) and
+    record the pressure rise each one causes.
+
+    Subclasses FillTestRunner purely to reuse its hardware-sequencing and
+    safety plumbing (_pulse_dose's contiguous open+settle hold, the ceiling
+    check against the raw reading, interruptible sleep, valve-closed-on-
+    every-exit) -- see PulseCharacterizationConfig's docstring for why this
+    needs to exist alongside the closed-loop pulse schemes rather than being
+    inferred from one of their traces. `controller` is never touched here
+    (this class never calls run()/dose_only()/_dose_loop), so it is passed
+    as None to the parent constructor."""
+
+    def __init__(self, hw, config: PulseCharacterizationConfig, *,
+                 plant=None, time_scale: float = 1.0, skip_waits: bool = False,
+                 log_fn=None, narrate_fn=None, sample_fn=None, gcv_state_fn=None,
+                 abort_check_fn=None):
+        super().__init__(hw, config, None, plant=plant, time_scale=time_scale,
+                         skip_waits=skip_waits, log_fn=log_fn, narrate_fn=narrate_fn,
+                         sample_fn=sample_fn, gcv_state_fn=gcv_state_fn,
+                         abort_check_fn=abort_check_fn)
+
+    def sequence(self):
+        """Every open_sec this sweep will fire, in order (repeats x durations,
+        interleaved). Public so a caller driving pulses one at a time (see
+        procedures/pulse_characterization_job.py's per-trial evacuation check)
+        can iterate the same order _characterize_loop uses, without
+        re-deriving it."""
+        for _ in range(max(1, self.config.repeats)):
+            for open_sec in self.config.open_secs:
+                yield max(0.0, open_sec)
+
+    def cycle_sec(self, open_sec) -> float:
+        """The elapsed time one pulse's cycle consumes (open + clamped
+        settle) -- shared with _characterize_loop so a pulse-at-a-time caller
+        advances `elapsed` identically."""
+        return open_sec + max(MIN_SETTLE_SEC, self.config.settle_sec)
+
+    def current_pressure(self, spt):
+        """The reading this runner would use as a baseline right now --
+        respects the simulated-plant substitution exactly like each pulse's
+        "before" reading does (see the module docstring's SIMULATED PLANT).
+        Public so a caller can take a genuine reading between pulses (e.g. a
+        pre-sweep check before trial 1 ever fires) without duplicating the
+        plant-or-real-sensor branch."""
+        return self._initial_reading(spt)
+
+    def _hold(self, seconds, spt, gcv):
+        """Overrides FillTestRunner._hold: sleep the full duration WITHOUT
+        the parent's periodic mid-hold ceiling re-reads. Pressure is checked
+        only AT PULSE BOUNDARIES here -- once after each pulse completes, in
+        characterize_one_pulse's own _check_ceiling(after, gcv) call below,
+        and again by the caller's between-trial evacuation check
+        (procedures/pulse_characterization_job.py) -- never partway through a
+        single pulse's open or settle wait. A pulse-dose CONTROL SCHEME (the
+        parent's own use of _hold, via pulse_pid/adaptive_pulse) can run for
+        several seconds per cycle and genuinely benefits from a mid-hold
+        safety re-read at that timescale; this class fires short, fixed,
+        caller-chosen durations specifically to characterize the valve
+        itself, where interrupting a pulse partway through would corrupt the
+        very delta-P measurement the pulse exists to produce. Overridden
+        here rather than changed in the parent so pulse-dose control schemes
+        keep their own mid-hold monitoring unchanged."""
+        self._interruptible_sleep(seconds / self.time_scale)
+
+    # -- the run ---------------------------------------------------------------
+    def run(self) -> PulseCharacterizationResult:
+        cfg = self.config
+        hw = self.hw
+        points: list[PulseCharacterizationPoint] = []
+        stopped_reason = "error"
+        error_message = ""
+        opened = False
+        have_lock = False
+
+        try:
+            have_lock = hw.actuation_lock.acquire(blocking=False)
+            if not have_lock:
+                raise FillTestError(
+                    "Hardware is in use elsewhere (automation is running). "
+                    "Wait for it to finish, or abort it, before starting a "
+                    "pulse characterization.")
+
+            violations = check_default_state(hw, halt_on_failure=False)
+            if violations:
+                raise FillTestError(
+                    "Default-state check failed for: " + ", ".join(violations) +
+                    " -- resolve before starting a pulse characterization.")
+            if cfg.supply_valve not in hw:
+                raise FillTestError(f"No such supply valve: {cfg.supply_valve!r}")
+            if not cfg.open_secs:
+                raise FillTestError("No pulse durations to test.")
+
+            supply = hw[cfg.supply_valve]
+            gcv = hw["GCV"]
+            giv = hw["GIV"]
+            sptv = hw["SPTV"]
+            spt = hw["SPT"]
+
+            n = len(cfg.open_secs) * max(1, cfg.repeats)
+            self._narrate(f"Pulse characterization: {cfg.supply_valve} -> GCV, "
+                         f"{n} pulse(s).")
+            sptv.open()
+            supply.open()
+            opened = True
+            self._interruptible_sleep(cfg.manifold_fill_wait_sec)
+            self._check_abort()
+            giv.open()
+
+            stopped_reason = self._characterize_loop(gcv, spt, points)
+
+        except (FillTestAborted, AbortedProcedure):
+            # Operator abort: stop touching hardware, full stop -- no
+            # cleanup, no wait. See the module docstring's ABORT MEANS STOP.
+            stopped_reason = "aborted"
+        except FillTestCeilingBreach as e:
+            stopped_reason = "ceiling_breach"
+            error_message = str(e)
+            self._log(f"PULSE CHARACTERIZATION HARD FAULT: {e}")
+        except FillTestError as e:
+            stopped_reason = "error"
+            error_message = str(e)
+            self._log(f"Pulse characterization stopped: {e}")
+        finally:
+            if opened and stopped_reason != "aborted":
+                self._safe_close_all(hw, cfg.supply_valve)
+            if have_lock:
+                hw.actuation_lock.release()
+
+        return PulseCharacterizationResult(
+            points=points, stopped_reason=stopped_reason, error_message=error_message)
+
+    # -- the run, without the test scaffolding ---------------------------------
+    def characterize_only(self, valve, sensor) -> PulseCharacterizationResult:
+        """Lock-free entry point for use inside a queued Job step -- mirrors
+        FillTestRunner.dose_only(); see its docstring for why this must not
+        touch hw.actuation_lock or open/close anything but `valve`."""
+        points: list[PulseCharacterizationPoint] = []
+        stopped_reason = "error"
+        error_message = ""
+
+        try:
+            if not self.config.open_secs:
+                raise FillTestError("No pulse durations to test.")
+            stopped_reason = self._characterize_loop(valve, sensor, points)
+        except (FillTestAborted, AbortedProcedure):
+            # Operator abort: stop touching hardware, full stop -- no
+            # cleanup, no wait. See the module docstring's ABORT MEANS STOP.
+            stopped_reason = "aborted"
+        except FillTestCeilingBreach as e:
+            stopped_reason = "ceiling_breach"
+            error_message = str(e)
+            self._log(f"PULSE CHARACTERIZATION HARD FAULT: {e}")
+        except FillTestError as e:
+            stopped_reason = "error"
+            error_message = str(e)
+            self._log(f"Pulse characterization stopped: {e}")
+        finally:
+            if stopped_reason != "aborted":
+                try:
+                    valve.default()
+                except Exception as e:
+                    self._log(f"{getattr(valve, 'label', 'dose valve')} close FAILED "
+                             f"after pulse characterization: {e}")
+
+        return PulseCharacterizationResult(
+            points=points, stopped_reason=stopped_reason, error_message=error_message)
+
+    # -- the loop itself, shared by both entry points --------------------------
+    def _characterize_loop(self, gcv, spt, points):
+        elapsed = 0.0
+        for open_sec in self.sequence():
+            point = self.characterize_one_pulse(gcv, spt, open_sec, elapsed)
+            points.append(point)
+            self._sample_fn(point)
+            elapsed += self.cycle_sec(open_sec)
+        return "completed"
+
+    # -- one pulse, extracted so a caller can drive the sweep pulse-at-a-time --
+    def characterize_one_pulse(self, gcv, spt, open_sec,
+                               elapsed) -> PulseCharacterizationPoint:
+        """Fire ONE pulse of `open_sec` and measure the resulting delta-P:
+        the actuation/measurement guts _characterize_loop's per-pulse body
+        also uses, extracted so a caller that needs to act BETWEEN pulses
+        (see procedures/pulse_characterization_job.py's per-trial evacuation
+        check, which must run Appendix D before the NEXT pulse fires rather
+        than only once at the very end) can drive the sweep one pulse at a
+        time without duplicating this logic. `elapsed` is the caller's own
+        bookkeeping (see cycle_sec()) -- this method does not advance it."""
+        self._check_abort()
+        settle_sec = max(MIN_SETTLE_SEC, self.config.settle_sec)
+        before = self.current_pressure(spt)
+
+        self._pulse_dose(gcv, open_sec, settle_sec, spt, elapsed)
+
+        if self.plant is not None:
+            if open_sec > 0:
+                self.plant.step(1.0, open_sec)
+            after = self.plant.step(0.0, settle_sec)
+        else:
+            after = self._read(spt)
+        self._check_ceiling(after, gcv)
+
+        delta = (after - before) if (before is not None and after is not None) else None
+        return PulseCharacterizationPoint(
+            t=elapsed, open_sec=open_sec, pressure_before=before,
+            pressure_after=after, delta_torr=delta)

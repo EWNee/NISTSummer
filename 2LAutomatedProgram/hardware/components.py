@@ -66,9 +66,16 @@ class AC:
     def _actuation_wait(self, seconds):
         if seconds <= 0:
             return
-        if self._ctx is not None and self._ctx.skip_waits:
+        if self._ctx is None:
+            time.sleep(seconds)
             return
-        time.sleep(seconds)
+        if self._ctx.skip_waits:
+            return
+        # Interruptible: an abort landing mid-travel must not block the
+        # worker thread (and therefore the manual panel's unlock) for the
+        # rest of a motor-ball valve's real ~15s travel time. See
+        # RunContext.pause_for_actuation for why this never raises.
+        self._ctx.pause_for_actuation(seconds)
 
     def _send(self, elevate: bool) -> bool:
         """Write the relay only -- no travel-time wait. Returns the backend's

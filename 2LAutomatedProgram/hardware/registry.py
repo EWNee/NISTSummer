@@ -234,6 +234,49 @@ class Hardware:
     def get(self, label, default=None):
         return self._components.get(label, default)
 
+    def close_many(self, labels, *, log_fn=None):
+        """Close several components CONCURRENTLY instead of one after another.
+
+        Every "abort/finish -- close everything this sequence touched"
+        cleanup in the app (FillTestRunner, FillTestJobRunner,
+        PulseCharacterizationJobRunner, MixingVolumeRunner) used to do this as
+        a plain sequential loop, `.default()` then the next. That is fine for
+        solenoids (GCV, LCV: no travel-time wait) but SPTV/GIV/the supply
+        valves/etc. are motor-ball valves that each block for a REAL
+        motor_valve_close_sec (config/timings.yaml, currently 15s) while they
+        physically swing shut -- see hardware/components.py::AC._actuation_wait.
+        Closing three or four of them one at a time stacks that wait 3-4x
+        deep for no reason: nothing about valve A finishing its travel is a
+        precondition for valve B starting its own, they're independent motors
+        on independent relays. That stacked wait was the actual cause of "I
+        hit Abort and it took 30+ seconds to get manual control back" --
+        the manual panel doesn't unlock until the aborting step's cleanup
+        returns, and the cleanup was waiting out N travel times back to back
+        instead of the one travel time this takes when done in parallel.
+
+        Unknown/None labels are skipped silently (same as the old loops
+        indexing hw.get(label)); a failure on one valve is logged and does
+        not stop the others from closing -- same guarantee those loops made,
+        just concurrently instead of one at a time."""
+        _log = log_fn or (lambda m: None)
+        targets = [(label, self._components.get(label)) for label in labels
+                  if label is not None]
+        targets = [(label, c) for label, c in targets if c is not None]
+
+        def _close(label, component):
+            try:
+                component.default()
+            except Exception as e:
+                _log(f"{label} close FAILED: {e}")
+
+        threads = [threading.Thread(target=_close, args=(label, c), daemon=True,
+                                    name=f"close-{label}")
+                  for label, c in targets]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
     def bind_context(self, ctx):
         """Give every AC the run context: manual components need it for their
         operator prompts, and every AC needs it so motor-ball valve travel-time

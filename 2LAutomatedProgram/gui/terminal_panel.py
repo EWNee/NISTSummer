@@ -123,13 +123,14 @@ class TerminalPanel(QGroupBox):
 
     def _all_off(self):
         def worker():
-            for c in self._hw.actuators():
-                if getattr(c, "relay_num", None) is None:
-                    continue
-                try:
-                    c.default()
-                except Exception as e:
-                    self._result.emit(f"{c.label} OFF FAILED: {e}")
+            labels = [c.label for c in self._hw.actuators()
+                     if getattr(c, "relay_num", None) is not None]
+            # CONCURRENT (see Hardware.close_many): this is the emergency "off
+            # everything" command, so it above all must not stack every
+            # motor-ball valve's real travel-time wait one after another --
+            # that would turn "all off" into several minutes with the relays
+            # still mid-sequence the whole time.
+            self._hw.close_many(labels, log_fn=lambda m: self._result.emit(f"{m} (all off)"))
             self._result.emit("All relays de-energized.")
 
         threading.Thread(target=worker, daemon=True).start()

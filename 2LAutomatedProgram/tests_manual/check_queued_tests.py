@@ -9,8 +9,12 @@ change means:
     live rows by name -- and real appendix steps with real ETAs)
   * they RUN to completion through a real ProcedureEngine and produce the same
     measurements the old runners did
-  * hardware ends closed on every path, including abort, even though the
-    "close valves" step is skipped when a job stops early
+  * hardware ends closed on every NORMAL stop path (complete, error, ceiling
+    breach), even though the "close valves" step is skipped when a job stops
+    early -- but NOT on an operator abort, which deliberately touches nothing
+    (see core/fill_test_runner.py's ABORT MEANS STOP) so the operator gets
+    manual control back instantly instead of after automation closes
+    several real motor-ball valves first
   * queuing two of them runs them one after the other instead of refusing
   * run artifacts (chart parameters) are written
 
@@ -175,14 +179,18 @@ def main():
           f"samples to the panel, reaches "
           f"{jr.result.final_pressure_torr:.1f} Torr and closes every valve")
 
-    # -- ABORT: the close-valves step never runs, so the steps must clean up --
+    # -- ABORT: nothing gets touched -- the operator gets hardware back NOW --
+    # ABORT MEANS STOP (core/fill_test_runner.py's module docstring): closing
+    # SPTV/the supply valve/GIV would cost real motor-ball travel time, so an
+    # abort deliberately does NOT clean up -- every valve is left exactly as
+    # it was commanded, and the exception propagates immediately.
     hw3, _ = build_rig(line_ratio=0.25)
     jr3 = FillTestJobRunner(fcfg, build_controller("bang_bang"), plant=None)
     fjob3 = build_fill_test_job(fcfg, build_controller("bang_bang"), jr3)
     engine3 = _engine(hw3)
     engine3.start()
     # Abort as soon as the dosing step begins -- mid-sequence, with SPTV, the
-    # supply valve and GIV all deliberately open.
+    # supply valve and GIV all deliberately open (by prepare()).
     def _abort_on_dose(job_name, step_name):
         if "dose" in step_name:
             engine3.abort_current_subprocess()
@@ -190,9 +198,90 @@ def main():
     engine3.enqueue_job(fjob3)
     assert _drain(engine3, timeout=90), "aborted fill-test job did not settle"
     engine3.shutdown()
-    _assert_all_closed(hw3, "aborted fill-test job")
-    print("OK  aborting mid-dose still leaves every valve closed, even though "
-          "the job stops before its close-valves step")
+    for label in ("SPTV", "V6", "GIV"):
+        assert hw3[label].is_elevated, \
+            (f"abort must not touch {label} -- prepare() left it open and "
+             "nothing should close it on an abort")
+    assert not hw3["GCV"].is_elevated, \
+        "the dose step aborted before ever opening GCV, so it must still be closed"
+    print("OK  aborting mid-dose leaves every valve exactly as it was -- no "
+          "cleanup, no wait, manual control back immediately")
+
+    # -- ABORT with more jobs queued: they stay queued, but must NOT auto-run -
+    # This is the whole safety property "Abort Sub-process" exists for: the
+    # operator gets manual control back for good, not until they explicitly
+    # say to continue -- but whatever else was already queued is real,
+    # deliberately-lined-up work, so abort must not silently discard it
+    # either. Before the fix, abort_current_subprocess() only stopped the
+    # CURRENT job -- the worker loop's own scheduling would pick up the next
+    # queued job on its very next pass, and the manual panel would re-lock
+    # almost immediately.
+    # A plant, not plant=None: the synthetic rig's raw SPT starts at atmospheric
+    # (760 Torr, above the 450 Torr ceiling) until something evacuates it, which
+    # nothing in this test does -- job B (the one that must survive to actually
+    # dose, once resumed) needs the same well-behaved simulated dynamics the
+    # other passing fill-test-job checks above already use.
+    hw5, _ = build_rig(line_ratio=0.25)
+    plant5a = SimulatedFillPlant(fill_gain_torr_per_sec=8.0, lag_tau_sec=1.5,
+                                 noise_std_torr=0.0, seed=3)
+    jr5a = FillTestJobRunner(fcfg, build_controller("bang_bang"), plant=plant5a)
+    fjob5a = build_fill_test_job(fcfg, build_controller("bang_bang"), jr5a,
+                                 name="abort-me-first")
+    plant5b = SimulatedFillPlant(fill_gain_torr_per_sec=8.0, lag_tau_sec=1.5,
+                                 noise_std_torr=0.0, seed=4)
+    jr5b = FillTestJobRunner(fcfg, build_controller("bang_bang"), plant=plant5b)
+    fjob5b = build_fill_test_job(fcfg, build_controller("bang_bang"), jr5b,
+                                 name="stays-queued")
+    engine5 = _engine(hw5)
+    engine5.start()
+
+    def _abort_on_dose5(job_name, step_name):
+        if job_name == "abort-me-first" and "dose" in step_name:
+            engine5.abort_current_subprocess()
+    engine5.on_step_started.append(_abort_on_dose5)
+    engine5.enqueue_job(fjob5a)
+    engine5.enqueue_job(fjob5b)
+
+    # Wait for the abort to land: the engine goes idle AND the queue reports
+    # halted. Do NOT wait via _drain -- draining means the queue emptied out
+    # on its own, which is exactly the behaviour under test and must NOT
+    # happen here.
+    deadline = time.time() + 90
+    while time.time() < deadline:
+        if not engine5.is_running and engine5.queue_halted:
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("abort never halted the queue")
+    # Give the worker loop a few more ticks to prove it isn't about to sneak
+    # the next job in -- not just caught mid-transition.
+    time.sleep(0.3)
+    assert not engine5.is_running, "the queue kept running after an abort"
+    assert jr5b.result is None, \
+        "the second job must not run while the queue is halted"
+    assert [j.name for j in engine5.queued_jobs()] == ["stays-queued"], \
+        "abort must wipe ONLY the job that aborted -- everything else queued " \
+        "behind it must stay queued, not be discarded"
+    # Same ABORT MEANS STOP invariant as the solo-abort check above: job A's
+    # prepare() opened SPTV/V6/GIV, and the abort must not have touched them.
+    for label in ("SPTV", "V6", "GIV"):
+        assert hw5[label].is_elevated, \
+            f"abort must not touch {label} -- it must stay exactly as prepare() left it"
+    assert not hw5["GCV"].is_elevated, \
+        "the aborted job never opened GCV, so it must still be closed"
+    print("OK  aborting mid-job halts the queue without discarding what's "
+          "still queued behind it, and without touching any hardware")
+
+    # Resume: the job that was waiting must now run -- and THIS is a normal
+    # completion, so it closes up after itself as usual.
+    engine5.resume_queue()
+    assert _drain(engine5, timeout=90), "queue did not resume after resume_queue()"
+    engine5.shutdown()
+    assert jr5b.result is not None, "resume_queue() should let the waiting job run"
+    assert not engine5.queue_halted, "resume_queue() should clear the halt"
+    _assert_all_closed(hw5, "resumed queue")
+    print("OK  resume_queue() lets a queue halted by an abort continue on "
+          "the operator's own say-so, and the resumed job closes up normally")
 
     # -- two queued jobs run one after the other, not refused -----------------
     # This is the whole point of the change: the old panels refused to start

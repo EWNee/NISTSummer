@@ -59,7 +59,7 @@ from PySide6.QtWidgets import (
 from gui.engine_bridge import EngineBridge
 from gui.fill_test_chart import FillTestChart
 from gui.fill_test_panel import FillTestPanel
-from gui.gcv_duty_panel import GcvDutyPanel
+from gui.gcv_manual_control_panel import GcvManualControlPanel
 from gui.ignition_energy_panel import IgnitionEnergyPanel
 from gui.ignition_voltage_panel import IgnitionVoltagePanel
 from gui.job_queue_panel import JobQueuePanel
@@ -118,7 +118,7 @@ class MainWindow(QMainWindow):
         self.sensor_deck = SensorDeck(self.hub, dpt=stack.dpt,
                                       dpt_recorder=stack.dpt_recorder)
         self.job_queue = JobQueuePanel(self.engine, stack.timings)
-        self.gcv_duty = GcvDutyPanel(self.hw, log_fn=self._log)
+        self.gcv_duty = GcvManualControlPanel(self.hw, self.engine, log_fn=self._log)
         self.gcv_duty.running_changed.connect(self._on_gcv_duty_running_changed)
 
         # One shared TimingOverridesPanel: lives in the Sweep tab, also read by
@@ -335,15 +335,18 @@ class MainWindow(QMainWindow):
         self.bridge.automation_running_changed.connect(self.fill_test.on_engine_running_changed)
         self.bridge.automation_running_changed.connect(
             self.mixing_volume.on_engine_running_changed)
+        self.bridge.automation_running_changed.connect(self.gcv_duty.on_engine_running_changed)
         self.bridge.step_started.connect(self.job_queue.on_step_started)
-        # Both test tabs are readouts for their own queued job: step_started
-        # lets each one show live progress without the operator having to
-        # watch the Job Queue panel instead.
+        # All three are readouts for their own queued job: step_started lets
+        # each one show live progress without the operator having to watch
+        # the Job Queue panel instead.
         self.bridge.step_started.connect(self.fill_test.on_engine_step_started)
         self.bridge.step_started.connect(
             self.mixing_volume.on_engine_step_started)
+        self.bridge.step_started.connect(self.gcv_duty.on_engine_step_started)
         self.bridge.step_finished.connect(self.job_queue.on_step_finished)
         self.bridge.queue_changed.connect(self.job_queue.refresh_queue)
+        self.bridge.queue_halted_changed.connect(self.job_queue.on_queue_halted_changed)
 
     def _on_running_changed(self, running):
         self._refresh_hw_lock_ui()
@@ -361,7 +364,7 @@ class MainWindow(QMainWindow):
     def _refresh_hw_lock_ui(self):
         """Single source of truth for who currently holds the hardware:
         queued automation (self.engine), the Fill Testing tab and the GCV
-        Manual Duty Cycle panel all actuate the same relays from their own
+        Manual Control panel all actuate the same relays from their own
         thread (see hardware.registry.Hardware.actuation_lock), and any one
         of them running must lock the same UI -- recomputing from all three
         flags every time any of them changes means they can never race each
@@ -369,10 +372,11 @@ class MainWindow(QMainWindow):
         automation_busy = (self.engine.is_running or self.fill_test.is_running
                            or self.mixing_volume.is_running)
         busy = automation_busy or self.gcv_duty.is_running
-        reason = ("automation running" if self.engine.is_running else
+        reason = ("GCV manual pulse test running" if self.gcv_duty.pulse_test_running else
+                  "automation running" if self.engine.is_running else
                   "fill test running" if self.fill_test.is_running else
                   "mixing volume test running" if self.mixing_volume.is_running else
-                  "GCV manual duty running")
+                  "GCV manual control running")
         for panel in (self.manual_panel, self.manual_panel_fill, self.manual_panel_ignition,
                      self.ignition_voltage_panel):
             panel.lock(reason=reason) if busy else panel.unlock()
