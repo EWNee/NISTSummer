@@ -1,10 +1,13 @@
 """Fill-to-pressure control schemes for the Fill Testing tab.
 
 CONTEXT. Appendix F/G's "wait until SPT matches desired pressure" step is a
-single function, core.sensing.dose_to_pressure -- today a naive open/poll/close
-fill that WILL overshoot on real hardware (its own docstring says so). This
-module is where the replacement control schemes are developed and compared
-BEFORE one of them becomes that function's new body.
+single function, core.sensing.dose_to_pressure -- once a naive open/poll/close
+fill that WOULD overshoot on real hardware. This module is where the control
+schemes that replaced it are developed and compared. Which one of them a REAL
+fill uses is the operator's saved choice, not a code edit: they tune here via
+the Fill Testing tab and press "Use this scheme for all fills", which persists
+the scheme name and its parameter values (core/fill_scheme_prefs.py ->
+config/fill_scheme.yaml) for dose_to_pressure to load on every dose.
 
 THE ACTUATOR IS ON/OFF, NOT PROPORTIONAL. GCV is a solenoid valve (relay-driven
 elevate()/default()), not a continuous-position valve. So "control" here means
@@ -15,7 +18,16 @@ has the same job: given the current error, pick a duty that reaches the target
 without overshooting it, because once past target there is no way to remove gas
 through GCV alone.
 
-SIX SCHEMES, from naive to increasingly overshoot-aware:
+...WITH ONE EXCEPTION, ADDED AFTER PWM WAS MEASURED NOT TO WORK ON THIS VALVE.
+On real hardware the fill rate came out essentially constant regardless of the
+commanded duty cycle -- the valve does not meter flow, it is simply open or
+shut -- which makes every duty-based scheme below degenerate into bang-bang.
+The PULSE schemes at the bottom of this module drop duty entirely: their output
+is an OPEN TIME in seconds, and each cycle is open / shut / settle / measure.
+They implement compute_pulse() instead of compute() and are marked by
+`output_mode == "pulse"`; see PulseFillController.
+
+EIGHT SCHEMES, from naive to increasingly overshoot-aware:
   * BangBangController        -- today's behaviour, kept as the baseline every
                                  other scheme is judged against.
   * OverdampedPIDController   -- a standard PID whose OUTPUT is the duty cycle,
@@ -39,6 +51,11 @@ SIX SCHEMES, from naive to increasingly overshoot-aware:
                                  rather than commit to a period that would
                                  overshoot target -- see its own docstring for
                                  why Smith predictor alone still overshoots.
+  * PulsePIDController        -- PULSE mode: the same PID, but its output is
+                                 seconds of valve-open rather than duty.
+  * AdaptivePulseController   -- PULSE mode: open time computed from a fill rate
+                                 the scheme MEASURES from its own pulses, so
+                                 there are no gains to tune at all.
 
 Every controller exposes its tunable knobs as PARAMS (see ControllerParam) so
 the GUI can generate a form for them without per-controller UI code, and every
@@ -72,6 +89,11 @@ class FillController:
     name = "base"
     description = ""
     PARAMS: tuple[ControllerParam, ...] = ()
+    # "duty"  -- compute() returns a duty cycle the runner realizes as PWM.
+    # "pulse" -- compute_pulse() returns (open_sec, settle_sec) and the runner
+    #            opens GCV once, contiguously, for that long. See
+    #            PulseFillController for why a second mode exists at all.
+    output_mode = "duty"
 
     def __init__(self, **overrides):
         self.values = {p.key: overrides.get(p.key, p.default) for p in self.PARAMS}
@@ -529,10 +551,285 @@ class PredictiveSmithController(SmithPredictorController):
 
 
 # ---------------------------------------------------------------------------
+# PULSE-DOSE SCHEMES -- output is an OPEN TIME, not a duty cycle.
+#
+# WHY THESE EXIST. Every controller above assumes duty is meaningful: that
+# holding GCV open 30% of a period admits roughly 30% as much gas as holding it
+# open the whole period. On the real valve that assumption FAILED -- measured
+# fill rate came out essentially constant regardless of commanded duty, i.e.
+# the valve behaves as "open" for any nonzero duty within a period rather than
+# metering flow. With duty meaningless, every duty-based scheme above collapses
+# to bang-bang, and the only remaining control handle is HOW LONG the valve
+# stays open.
+#
+# So these schemes drop duty entirely. Each cycle is: open GCV wide for
+# `open_sec` seconds, shut it, wait `settle_sec` for the pressure to actually
+# arrive and the reading to catch up, THEN measure the error and decide the
+# next open time. The controller output is that open time in seconds. The
+# settle wait is not dead weight -- it's what makes the next measurement an
+# honest one on a plant with lag and sensor dead time, which is precisely what
+# the duty schemes had to model their way around (see SmithPredictorController)
+# instead of simply waiting.
+# ---------------------------------------------------------------------------
+class PulseFillController(FillController):
+    """Base for schemes whose output is an OPEN TIME rather than a duty.
+
+    The runner realizes one cycle as: GCV wide open for `open_sec`, then closed
+    for `settle_sec`, then one reading. Subclasses implement `compute_open_sec`;
+    everything else (settle wait, min/max open clamping, the deadband that stops
+    dosing near target) is handled here so the subclasses stay one formula each.
+    """
+
+    output_mode = "pulse"
+
+    # Knobs every pulse scheme shares; subclasses prepend their own.
+    COMMON_PARAMS: tuple[ControllerParam, ...] = (
+        ControllerParam("settle_sec", "Settle wait", default=3.0, minimum=0.1,
+                        maximum=120.0, decimals=2, step=0.5, suffix=" s",
+                        tooltip="Valve-closed wait after each pulse before the "
+                                "error is measured again. Must be long enough "
+                                "for the gas to arrive AND for SPT to report it "
+                                "-- too short and the scheme doses again on a "
+                                "reading that hasn't caught up yet, which is "
+                                "the classic way to overshoot."),
+        ControllerParam("min_open_sec", "Min pulse", default=0.05, minimum=0.0,
+                        maximum=10.0, decimals=3, step=0.01, suffix=" s",
+                        tooltip="Pulses shorter than this are suppressed to 0 "
+                                "instead of issued -- below the valve's own "
+                                "actuation time a pulse admits an unpredictable "
+                                "amount of gas, so not dosing is the more "
+                                "predictable choice."),
+        ControllerParam("max_open_sec", "Max pulse", default=2.0, minimum=0.01,
+                        maximum=300.0, decimals=3, step=0.1, suffix=" s",
+                        tooltip="Hard cap on a single open pulse -- the main "
+                                "overshoot guard, since this is the most gas "
+                                "one decision can admit before the loop gets to "
+                                "look at the pressure again."),
+        ControllerParam("deadband_torr", "Stop within", default=0.3, minimum=0.0,
+                        maximum=100.0, decimals=3, step=0.05, suffix=" Torr",
+                        tooltip="Errors smaller than this command no pulse at "
+                                "all. GCV cannot remove gas, so ties go to "
+                                "under-filling."),
+    )
+
+    def reset(self):
+        self._last_open_sec = 0.0
+
+    def compute_open_sec(self, *, error: float, dt: float, elapsed: float) -> float:
+        """Return the RAW desired open time in seconds for this cycle (before
+        min/max clamping). `error` is target - pressure, always > deadband when
+        this is called."""
+        raise NotImplementedError
+
+    def compute_pulse(self, *, pressure: float, target: float, elapsed: float) -> tuple[float, float]:
+        """Return (open_sec, settle_sec) for the upcoming cycle -- the pulse
+        equivalent of `compute`. The runner calls THIS for pulse schemes."""
+        v = self.values
+        settle = max(0.1, v["settle_sec"])
+        error = target - pressure
+        if error <= v["deadband_torr"]:
+            self._observe(pressure)
+            self._last_open_sec = 0.0
+            return 0.0, settle
+
+        # dt is the cycle the previous decision actually consumed -- the pulse
+        # it commanded plus this scheme's settle wait -- so integral/derivative
+        # terms stay in real seconds even though cycles vary in length.
+        dt = self._last_open_sec + settle
+        self._observe(pressure)
+        open_sec = self.compute_open_sec(error=error, dt=dt, elapsed=elapsed)
+        open_sec = _clamp(open_sec, 0.0, v["max_open_sec"])
+        if open_sec < v["min_open_sec"]:
+            open_sec = 0.0
+        self._last_open_sec = open_sec
+        return open_sec, settle
+
+    def _observe(self, pressure):
+        """Hook: called once per cycle with the freshly settled reading, before
+        the next open time is computed. No-op unless a subclass learns from it."""
+
+    def compute(self, *, pressure, target, dt, elapsed):
+        """Duty-API compatibility shim, for callers that only know `compute`
+        (comparison harnesses, anything treating controllers uniformly). Reports
+        the pulse as its equivalent duty over the whole open+settle cycle. The
+        runner does NOT use this for pulse schemes -- it uses compute_pulse, so
+        the valve gets one contiguous open, not a chopped-up approximation."""
+        open_sec, settle = self.compute_pulse(pressure=pressure, target=target,
+                                              elapsed=elapsed)
+        cycle = open_sec + settle
+        return _clamp(open_sec / cycle, 0.0, 1.0) if cycle > 0 else 0.0
+
+
+# ---------------------------------------------------------------------------
+class PulsePIDController(PulseFillController):
+    """PID whose OUTPUT IS AN OPEN TIME IN SECONDS, not a duty cycle.
+
+    Same PID structure as OverdampedPIDController, same anti-windup and
+    never-reopen-past-target guards -- only the units of the output change, from
+    duty (dimensionless) to seconds of valve-open. Kp is therefore in s/Torr:
+    "how many seconds open per Torr of remaining error." Start tuning by
+    estimating the fill rate R (Torr per second of open valve) and setting
+    Kp ~= 0.3/R -- that closes about 30% of the gap per pulse, which converges
+    geometrically without needing the model to be right. Ki cleans up the
+    residual if pulses consistently under-deliver; Kd is best left at 0, since
+    with a proper settle wait each reading is already a settled one and the
+    derivative is mostly measuring how the last pulse landed, not a trend.
+
+    See AdaptivePulseController for the version that estimates R itself instead
+    of asking you to bake it into Kp.
+    """
+
+    name = "pulse_pid"
+    description = ("Pulse-dose PID -- output is valve OPEN TIME in seconds, not "
+                   "duty. Open, close, settle, re-measure, repeat. For a valve "
+                   "whose fill rate ignores duty cycle.")
+    PARAMS = (
+        ControllerParam("kp", "Kp", default=0.04, minimum=0.0, maximum=100.0,
+                        decimals=5, step=0.005, suffix=" s/Torr",
+                        tooltip="Seconds of open valve per Torr of error. "
+                                "~0.3/fill_rate is a sane starting point."),
+        ControllerParam("ki", "Ki", default=0.0, minimum=0.0, maximum=50.0,
+                        decimals=6, step=0.0005, suffix=" s/(Torr·s)"),
+        ControllerParam("kd", "Kd", default=0.0, minimum=0.0, maximum=100.0,
+                        decimals=5, step=0.001, suffix=" s·s/Torr",
+                        tooltip="Leave at 0 unless you have a reason -- each "
+                                "reading here is already settled, so there is "
+                                "little trend for derivative action to act on."),
+        ControllerParam("integral_limit", "Integral clamp", default=200.0,
+                        minimum=0.0, maximum=1e6, decimals=1, step=10.0,
+                        suffix=" Torr·s"),
+    ) + PulseFillController.COMMON_PARAMS
+
+    def reset(self):
+        super().reset()
+        self._integral = 0.0
+        self._prev_error = None
+
+    def compute_open_sec(self, *, error, dt, elapsed):
+        v = self.values
+        self._integral = _clamp(self._integral + error * dt,
+                                -v["integral_limit"], v["integral_limit"])
+        derivative = 0.0 if (self._prev_error is None or dt <= 0) \
+            else (error - self._prev_error) / dt
+        self._prev_error = error
+        return v["kp"] * error + v["ki"] * self._integral + v["kd"] * derivative
+
+
+# ---------------------------------------------------------------------------
+class AdaptivePulseController(PulseFillController):
+    """Pulse dosing with the open time computed from a MEASURED fill rate
+    instead of a hand-tuned gain.
+
+    THE OBSERVATION THIS IS BUILT ON. If the valve admits gas at a roughly
+    constant rate R (Torr per second open) whenever it is open at all -- which
+    is exactly what "fill rate is constant regardless of duty cycle" means --
+    then the open time needed to close an error is not a tuning problem, it is
+    arithmetic:
+
+        open_sec = approach_fraction * error / R
+
+    and R is measurable from the scheme's own dosing: each cycle admits a known
+    open time and produces a settled pressure change, so
+    R_observed = delta_P / open_sec_of_the_pulse_that_caused_it. That estimate
+    is folded into the running one with an exponential moving average
+    (`rate_learn_rate`), so the scheme starts from the operator's estimate and
+    converges onto the real valve, including drift as supply pressure falls
+    through a long fill.
+
+    APPROACH FRACTION IS THE OVERSHOOT GUARD. Commanding the full computed time
+    would land exactly on target only if R were exact; anything less than 1.0
+    deliberately lands short and re-measures, so the error decays geometrically
+    (0.5 halves the gap each pulse) and the model only ever has to be right
+    about the FRACTION it commits to, never the whole remaining fill. Since GCV
+    cannot remove gas, approaching from below at a known rate of convergence is
+    strictly better than aiming to arrive in one shot.
+
+    WHAT R ACTUALLY CONVERGES TO. The measured delta_P spans the whole cycle --
+    the pulse AND the settle wait after it -- so what gets learned is Torr
+    DELIVERED per second of open time, gas still in transit when the valve shut
+    included, not the valve's instantaneous flow rate. Against a laggy plant
+    that lands somewhat above the true instantaneous rate, and that is the
+    number this scheme wants: it is sizing "how long to open to deliver X
+    Torr," which is a question about delivered gas, tail and all. It also means
+    the learned rate is only meaningful when settle_sec is long enough to
+    capture that tail -- with too short a settle, R reads low, pulses come out
+    long, and the leftover gas lands during the NEXT cycle where it looks like
+    an overshoot with no cause.
+
+    Set rate_learn_rate to 0 to freeze R at the operator estimate (pure
+    feed-forward, no adaptation) -- useful as a diagnostic when a run behaves
+    oddly and you want the scheme's arithmetic to be fully predictable.
+    """
+
+    name = "adaptive_pulse"
+    description = ("Adaptive pulse dose -- open time = fraction of (error / "
+                   "measured fill rate). Learns the valve's Torr/s from its own "
+                   "pulses; no PID gains to tune.")
+    PARAMS = (
+        ControllerParam("fill_rate_torr_per_sec", "Fill rate estimate", default=8.0,
+                        minimum=0.01, maximum=1000.0, decimals=3, step=0.5,
+                        suffix=" Torr/s", tooltip="Starting guess for how fast "
+                                "pressure rises with GCV open. Only the STARTING "
+                                "point unless learning is off -- the scheme "
+                                "corrects it from what its own pulses actually "
+                                "deliver."),
+        ControllerParam("approach_fraction", "Approach fraction", default=0.5,
+                        minimum=0.05, maximum=1.0, decimals=2, step=0.05,
+                        tooltip="Fraction of the remaining error each pulse aims "
+                                "to close. 0.5 halves the gap per pulse; 1.0 "
+                                "aims to arrive in one and needs the rate "
+                                "estimate to be right."),
+        ControllerParam("rate_learn_rate", "Rate learning", default=0.3,
+                        minimum=0.0, maximum=1.0, decimals=2, step=0.05,
+                        tooltip="EMA weight for folding each pulse's observed "
+                                "Torr/s into the estimate. 0 freezes the "
+                                "estimate at the value above."),
+    ) + PulseFillController.COMMON_PARAMS
+
+    def reset(self):
+        super().reset()
+        self._rate = None
+        self._prev_pressure = None
+
+    def _observe(self, pressure):
+        """Learn R from the pulse that produced this reading: it opened the
+        valve for _last_open_sec and pressure moved by delta since. Only pulses
+        long enough to be measured cleanly count -- a sub-min_open_sec twitch or
+        a no-op cycle carries no rate information, and a settle-only cycle would
+        report R = 0 and poison the estimate."""
+        v = self.values
+        if self._rate is None:
+            self._rate = v["fill_rate_torr_per_sec"]
+        prev, self._prev_pressure = self._prev_pressure, pressure
+        if (v["rate_learn_rate"] <= 0 or prev is None or pressure is None
+                or self._last_open_sec < max(v["min_open_sec"], 1e-3)):
+            return
+        observed = (pressure - prev) / self._last_open_sec
+        if observed <= 0:
+            return          # no measurable rise: a leak or a bad reading, not a rate
+        self._rate += (observed - self._rate) * v["rate_learn_rate"]
+
+    def compute_open_sec(self, *, error, dt, elapsed):
+        v = self.values
+        rate = self._rate if self._rate else v["fill_rate_torr_per_sec"]
+        if rate <= 0:
+            return 0.0
+        return v["approach_fraction"] * error / rate
+
+    @property
+    def estimated_rate_torr_per_sec(self) -> float:
+        """The current learned fill rate -- exposed for logging/diagnostics so a
+        run's trace can be read against what the scheme thought the valve was
+        doing."""
+        return self._rate if self._rate else self.values["fill_rate_torr_per_sec"]
+
+
+# ---------------------------------------------------------------------------
 CONTROLLERS: dict[str, type[FillController]] = {
     c.name: c for c in
     (BangBangController, OverdampedPIDController, StagedApproachController,
-     HysteresisBandController, SmithPredictorController, PredictiveSmithController)
+     HysteresisBandController, SmithPredictorController, PredictiveSmithController,
+     PulsePIDController, AdaptivePulseController)
 }
 
 

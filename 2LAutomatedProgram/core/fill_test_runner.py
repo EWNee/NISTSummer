@@ -38,6 +38,19 @@ wall-clock time, which is what makes this runner fully deterministic and
 unit-testable without sleeping in real time (skip_waits=True below);
 wall-clock pacing is a separate, optional concern -- see `time_scale`.
 
+PULSE REALIZATION (schemes with output_mode == "pulse"). PWM assumes duty
+metering flow; measurement on the real valve showed fill rate is essentially
+independent of duty, so core.fill_control also carries schemes whose output is
+an OPEN TIME. For those the runner takes a different path entirely (`_pulse_
+dose`): one contiguous wide-open hold for the commanded `open_sec`, then a
+valve-closed `settle_sec` wait, then one reading -- and the CYCLE LENGTH is
+open_sec + settle_sec, decided by the controller each cycle, not cfg.period_sec.
+So `period_sec` and `pwm_switch_sec` do not apply to those schemes (the latter
+is reused only as the mid-hold safety re-read cadence), and `elapsed` advances
+by variable amounts. Everything downstream is already time-stamped rather than
+period-indexed, so timeout, settle/plateau detection and the chart all work
+unchanged; FillSample carries `open_sec`/`cycle_sec` for the trace.
+
 SIMULATED PLANT. On real hardware, the pressure feedback is always
 hw["SPT"].read(). Optionally, a core.fill_plant_sim.SimulatedFillPlant can be
 substituted for that read -- ONLY the reading changes; GCV/GIV/SPTV/supply are
@@ -45,6 +58,18 @@ still actuated for real (or against the SimulatedRelayBackend, if the whole
 app was launched with --simulate), exactly as everywhere else in this codebase.
 This is what makes control-scheme tuning meaningful when --simulate has no real
 gas dynamics to react to (see core/fill_plant_sim.py for why).
+
+TWO ENTRY POINTS, ONE CONTROL LOOP. run() is the Fill Testing tab's scratchpad
+test: it takes the hardware lock, checks default state, and drives Appendix G's
+whole valve sequence around the dosing loop. dose_only() is what
+core.sensing.dose_to_pressure calls during a REAL procedure, where the appendix
+has already opened SPTV/GIV/the supply valve and the ProcedureEngine already
+holds the actuation lock -- so it does none of that and only drives the dosing
+loop against the valve and sensor it is handed. Both share _dose_loop() and
+therefore share every safety invariant that matters (the raw-reading pressure
+ceiling, valve closed on every exit path including exceptions, abort
+responsiveness), and the PWM/pulse actuation math exists exactly once. See
+dose_only()'s docstring for why it must NOT touch the lock.
 """
 
 from __future__ import annotations
@@ -79,6 +104,11 @@ class FillTestError(RuntimeError):
 # Torr limit for the gap between a reading and the runner reacting to it.
 ABSOLUTE_PRESSURE_CEILING_TORR = 450.0
 
+# Floor on a pulse scheme's settle wait. A cycle of length 0 would spin the
+# loop against a reading that cannot have changed; the controller's own
+# settle_sec param is clamped to this before the cycle is timed.
+MIN_SETTLE_SEC = 0.1
+
 
 class FillTestCeilingBreach(FillTestError):
     """The one fault a FillTestRunner can never be configured around. Distinct
@@ -106,6 +136,11 @@ class FillSample:
     pressure: float
     target: float
     duty: float
+    # Pulse schemes only (see PULSE REALIZATION): the open time this cycle
+    # commanded and the cycle it consumed. None for duty schemes, whose cycle is
+    # always cfg.period_sec and whose `duty` is the whole story.
+    open_sec: float = None
+    cycle_sec: float = None
 
 
 @dataclass
@@ -129,9 +164,13 @@ class FillTestResult:
 class FillTestRunner:
     def __init__(self, hw, config: FillTestConfig, controller, *, plant=None,
                  time_scale: float = 1.0, skip_waits: bool = False,
-                 log_fn=None, narrate_fn=None, sample_fn=None, gcv_state_fn=None):
+                 log_fn=None, narrate_fn=None, sample_fn=None, gcv_state_fn=None,
+                 abort_check_fn=None):
         """
-        :param hw: the shared Hardware registry (same instance the engine uses)
+        :param hw: the shared Hardware registry (same instance the engine uses).
+                   May be None when only dose_only() will be called -- that path
+                   is handed its valve and sensor directly and never looks
+                   anything up by label.
         :param controller: a core.fill_control.FillController instance
         :param plant: optional core.fill_plant_sim.SimulatedFillPlant -- if given,
                       REPLACES the SPT reading only (see module docstring)
@@ -153,6 +192,17 @@ class FillTestRunner:
                           like `sample_fn`; a duty of e.g. 0.3 shows up as
                           repeated short on/off pulses rather than one flat
                           "on" span. Same threading note as sample_fn.
+        :param abort_check_fn: optional callable that RAISES if the run should
+                          stop. This is how a procedure's own abort reaches the
+                          dosing loop: core.sensing.dose_to_pressure passes
+                          ctx.check_abort, so hitting Abort in the GUI raises
+                          AbortedProcedure from inside the loop -- which
+                          propagates out through the same finally block that
+                          closes the valve, and reaches the engine as the abort
+                          signal it already understands, instead of being
+                          swallowed and reported as a merely-unsuccessful dose.
+                          It is polled between sleep slices, so abort latency is
+                          one sleep slice (50ms), not a whole control period.
         """
         self.hw = hw
         self.config = config
@@ -164,6 +214,7 @@ class FillTestRunner:
         self._narrate = narrate_fn or (lambda m: None)
         self._sample_fn = sample_fn or (lambda s: None)
         self._gcv_state_fn = gcv_state_fn or (lambda t, on: None)
+        self._abort_check_fn = abort_check_fn
         self._abort = threading.Event()
 
     def request_abort(self):
@@ -218,84 +269,8 @@ class FillTestRunner:
             self._check_abort()
             giv.open()
 
-            self.controller.reset()
-            pressure = self._initial_reading(spt)
-            elapsed = 0.0
-            settled_count = 0
-            none_streak = 0
-            # Plateau detection: GCV can only ADD gas, never remove it, so an
-            # overshoot past tolerance_torr can never settle by the tight
-            # in-band check above -- it would just sit there until timeout_sec
-            # (up to 5 minutes) with nothing left to do. Once the valve has
-            # been fully closed for settle_periods in a row AND the reading
-            # has stopped moving over that same span, there is nothing more
-            # this run can accomplish; stop it instead of waiting out the
-            # timeout. See core.fill_control's PredictiveSmithController for
-            # the companion fix that tries to avoid this overshoot happening
-            # in the first place.
-            zero_duty_streak = 0
-            plateau_window: deque = deque(maxlen=cfg.settle_periods + 1)
-
-            while True:
-                self._check_abort()
-                if pressure is None:
-                    none_streak += 1
-                    if none_streak >= 5:
-                        raise FillTestError("SPT gave no reading 5 periods in a "
-                                           "row -- stopping for safety.")
-                else:
-                    none_streak = 0
-
-                duty = self.controller.compute(
-                    pressure=pressure if pressure is not None else 0.0,
-                    target=cfg.target_pressure_torr, dt=cfg.period_sec, elapsed=elapsed)
-                duty = max(0.0, min(1.0, duty))
-                sample = FillSample(t=elapsed, pressure=pressure,
-                                    target=cfg.target_pressure_torr, duty=duty)
-                samples.append(sample)
-                self._sample_fn(sample)
-
-                self._pulse(gcv, duty, cfg.period_sec, cfg.pwm_switch_sec, spt, elapsed)
-
-                pressure = (self.plant.step(duty, cfg.period_sec) if self.plant is not None
-                           else self._read(spt))
-                self._check_ceiling(pressure, gcv)
-                elapsed += cfg.period_sec
-
-                if pressure is not None:
-                    error = cfg.target_pressure_torr - pressure
-                    if not reached_target and error <= cfg.tolerance_torr:
-                        reached_target = True
-                        time_to_target = elapsed
-                    settled_count = settled_count + 1 if abs(error) <= cfg.tolerance_torr else 0
-                else:
-                    settled_count = 0
-
-                zero_duty_streak = zero_duty_streak + 1 if duty <= 0.0 else 0
-                plateau_window.append(pressure)
-
-                if settled_count >= cfg.settle_periods:
-                    stopped_reason = "settled"
-                    break
-                if (pressure is not None
-                        and zero_duty_streak >= cfg.settle_periods
-                        and pressure >= cfg.target_pressure_torr - cfg.tolerance_torr
-                        and len(plateau_window) > cfg.settle_periods
-                        and plateau_window[0] is not None
-                        and abs(pressure - plateau_window[0]) <= cfg.tolerance_torr):
-                    # Valve's been shut for a full settle window and the
-                    # reading has stopped moving: this is as settled as it's
-                    # going to get, whether or not it's inside tolerance.
-                    stopped_reason = "plateaued"
-                    break
-                if elapsed >= cfg.timeout_sec:
-                    stopped_reason = "timeout"
-                    break
-
-            final = FillSample(t=elapsed, pressure=pressure,
-                               target=cfg.target_pressure_torr, duty=0.0)
-            samples.append(final)
-            self._sample_fn(final)
+            stopped_reason, reached_target, time_to_target = self._dose_loop(
+                gcv, spt, samples)
 
         except FillTestAborted:
             stopped_reason = "aborted"
@@ -315,6 +290,202 @@ class FillTestRunner:
 
         return self._build_result(samples, stopped_reason, reached_target,
                                   time_to_target, error_message)
+
+    # -- the dose, without the test scaffolding --------------------------------
+    def dose_only(self, valve, sensor) -> FillTestResult:
+        """Drive ONLY the closed-loop dose, against the valve and sensor given.
+        This is what core.sensing.dose_to_pressure calls, so that every real
+        fill in every appendix runs the operator's chosen scheme through this
+        same, already-audited loop instead of a second copy of it.
+
+        WHAT THIS DELIBERATELY DOES NOT DO, and why:
+
+        * IT DOES NOT TOUCH hw.actuation_lock. Hardware.actuation_lock is a
+          plain, NON-reentrant threading.Lock, and ProcedureEngine._run_job
+          acquires it for the WHOLE job before any step runs -- so by the time
+          an appendix reaches its dose, the calling thread already holds it.
+          Acquiring it here would self-deadlock on the very thread that is
+          driving the procedure (blocking=True), or refuse to dose at all
+          (blocking=False), for a lock the caller already holds on our behalf.
+          Mutual exclusion is therefore the caller's job here, and the caller
+          already does it.
+        * It does not run check_default_state. The appendix has, correctly and
+          deliberately, just opened SPTV / GIV / the supply valve (or LIPV) to
+          get gas to the dosing valve; "default state" is exactly what that is
+          not, so the check would fail every single dose.
+        * It does not open or close anything except `valve`. The surrounding
+          valves belong to the appendix, which closes them in its own order
+          after the dose returns.
+
+        WHAT IT KEEPS, because these are not negotiable: the absolute pressure
+        ceiling checked against the RAW sensor reading at pwm_switch_sec
+        cadence (never a model estimate, never anything a controller or its
+        params can influence), `valve` closed on every exit path including
+        exceptions, and abort responsiveness through abort_check_fn.
+
+        Returns a FillTestResult exactly like run() does; the caller decides
+        which stopped_reason values are acceptable for a procedure."""
+        samples: list[FillSample] = []
+        stopped_reason = "error"
+        reached_target = False
+        time_to_target = None
+        error_message = ""
+
+        try:
+            if self.config.target_pressure_torr <= 0:
+                raise FillTestError("Target pressure must be > 0.")
+            stopped_reason, reached_target, time_to_target = self._dose_loop(
+                valve, sensor, samples)
+        except FillTestAborted:
+            stopped_reason = "aborted"
+        except FillTestCeilingBreach as e:
+            stopped_reason = "ceiling_breach"
+            error_message = str(e)
+            self._log(f"DOSE HARD FAULT: {e}")
+        except FillTestError as e:
+            stopped_reason = "error"
+            error_message = str(e)
+            self._log(f"Dose stopped: {e}")
+        finally:
+            # Every exit path, including an abort or an exception on its way
+            # out to the engine: this valve does not stay open.
+            try:
+                valve.default()
+            except Exception as e:
+                self._log(f"{getattr(valve, 'label', 'dose valve')} close "
+                          f"FAILED after dose: {e}")
+
+        return self._build_result(samples, stopped_reason, reached_target,
+                                  time_to_target, error_message)
+
+    # -- the control loop, shared by both entry points ------------------------
+    def _dose_loop(self, gcv, spt, samples):
+        """The closed loop itself: reset the controller, then per cycle compute
+        an output, actuate `gcv` for it (PWM or one contiguous pulse), read
+        `spt`, and decide whether to stop. Appends to `samples` and returns
+        (stopped_reason, reached_target, time_to_target_sec).
+
+        Raises rather than returns for the abnormal stops (FillTestAborted,
+        FillTestCeilingBreach, FillTestError) so that both callers handle them
+        in one place each -- next to their own valve cleanup."""
+        cfg = self.config
+        reached_target = False
+        time_to_target = None
+
+        self.controller.reset()
+        is_pulse = getattr(self.controller, "output_mode", "duty") == "pulse"
+        if is_pulse:
+            self._narrate("Pulse-dose scheme: cycle length is the "
+                          "controller's own open+settle time; period_sec / "
+                          "pwm_switch_sec do not apply.")
+        pressure = self._initial_reading(spt)
+        elapsed = 0.0
+        settled_count = 0
+        none_streak = 0
+        # Plateau detection: GCV can only ADD gas, never remove it, so an
+        # overshoot past tolerance_torr can never settle by the tight
+        # in-band check above -- it would just sit there until timeout_sec
+        # (up to 5 minutes) with nothing left to do. Once the valve has
+        # been fully closed for settle_periods in a row AND the reading
+        # has stopped moving over that same span, there is nothing more
+        # this run can accomplish; stop it instead of waiting out the
+        # timeout. See core.fill_control's PredictiveSmithController for
+        # the companion fix that tries to avoid this overshoot happening
+        # in the first place.
+        zero_duty_streak = 0
+        plateau_window: deque = deque(maxlen=cfg.settle_periods + 1)
+        stopped_reason = "error"
+
+        while True:
+            self._check_abort()
+            if pressure is None:
+                none_streak += 1
+                if none_streak >= 5:
+                    raise FillTestError("SPT gave no reading 5 periods in a "
+                                       "row -- stopping for safety.")
+            else:
+                none_streak = 0
+
+            reading = pressure if pressure is not None else 0.0
+
+            if is_pulse:
+                open_sec, settle_sec = self.controller.compute_pulse(
+                    pressure=reading, target=cfg.target_pressure_torr,
+                    elapsed=elapsed)
+                open_sec = max(0.0, open_sec)
+                settle_sec = max(MIN_SETTLE_SEC, settle_sec)
+                cycle_sec = open_sec + settle_sec
+                duty = min(1.0, open_sec / cycle_sec)
+                sample = FillSample(t=elapsed, pressure=pressure,
+                                    target=cfg.target_pressure_torr, duty=duty,
+                                    open_sec=open_sec, cycle_sec=cycle_sec)
+                samples.append(sample)
+                self._sample_fn(sample)
+
+                self._pulse_dose(gcv, open_sec, settle_sec, spt, elapsed)
+
+                if self.plant is not None:
+                    # Wide open for the pulse, shut for the settle -- the
+                    # plant's own lag then decides how much of that gas has
+                    # actually landed by the time we read.
+                    if open_sec > 0:
+                        self.plant.step(1.0, open_sec)
+                    pressure = self.plant.step(0.0, settle_sec)
+                else:
+                    pressure = self._read(spt)
+                elapsed += cycle_sec
+            else:
+                duty = self.controller.compute(
+                    pressure=reading,
+                    target=cfg.target_pressure_torr, dt=cfg.period_sec, elapsed=elapsed)
+                duty = max(0.0, min(1.0, duty))
+                sample = FillSample(t=elapsed, pressure=pressure,
+                                    target=cfg.target_pressure_torr, duty=duty)
+                samples.append(sample)
+                self._sample_fn(sample)
+
+                self._pulse(gcv, duty, cfg.period_sec, cfg.pwm_switch_sec, spt, elapsed)
+
+                pressure = (self.plant.step(duty, cfg.period_sec) if self.plant is not None
+                           else self._read(spt))
+                elapsed += cfg.period_sec
+            self._check_ceiling(pressure, gcv)
+
+            if pressure is not None:
+                error = cfg.target_pressure_torr - pressure
+                if not reached_target and error <= cfg.tolerance_torr:
+                    reached_target = True
+                    time_to_target = elapsed
+                settled_count = settled_count + 1 if abs(error) <= cfg.tolerance_torr else 0
+            else:
+                settled_count = 0
+
+            zero_duty_streak = zero_duty_streak + 1 if duty <= 0.0 else 0
+            plateau_window.append(pressure)
+
+            if settled_count >= cfg.settle_periods:
+                stopped_reason = "settled"
+                break
+            if (pressure is not None
+                    and zero_duty_streak >= cfg.settle_periods
+                    and pressure >= cfg.target_pressure_torr - cfg.tolerance_torr
+                    and len(plateau_window) > cfg.settle_periods
+                    and plateau_window[0] is not None
+                    and abs(pressure - plateau_window[0]) <= cfg.tolerance_torr):
+                # Valve's been shut for a full settle window and the
+                # reading has stopped moving: this is as settled as it's
+                # going to get, whether or not it's inside tolerance.
+                stopped_reason = "plateaued"
+                break
+            if elapsed >= cfg.timeout_sec:
+                stopped_reason = "timeout"
+                break
+
+        final = FillSample(t=elapsed, pressure=pressure,
+                           target=cfg.target_pressure_torr, duty=0.0)
+        samples.append(final)
+        self._sample_fn(final)
+        return stopped_reason, reached_target, time_to_target
 
     # -- pressure I/O ------------------------------------------------------------
     def _initial_reading(self, spt):
@@ -375,6 +546,44 @@ class FillTestRunner:
             remaining -= this_switch
             t_cursor += this_switch
 
+    def _pulse_dose(self, gcv, open_sec, settle_sec, spt, cycle_start):
+        """Realize one PULSE-scheme cycle: GCV wide open for `open_sec` in ONE
+        contiguous hold, then closed for `settle_sec`.
+
+        The contiguity is the entire point -- see core.fill_control's
+        PulseFillController. Chopping this into PWM the way `_pulse` does would
+        reintroduce exactly the duty-cycle assumption these schemes exist
+        because the valve violates. `pwm_switch_sec` is reused here only as the
+        cadence for mid-hold SAFETY re-reads (it has nothing to do with
+        switching the valve), so a several-second open pulse is still checked
+        against the ceiling at ~0.1s resolution instead of only at cycle end.
+
+        Both the open and the settle edge are reported to `_gcv_state_fn`, so a
+        pulse scheme's trace shows one wide ON block per cycle rather than the
+        relay chatter a fractional duty produces."""
+        if open_sec > 0:
+            gcv.elevate()
+            self._gcv_state_fn(cycle_start, True)
+            self._hold(open_sec, spt, gcv)
+        gcv.default()
+        self._gcv_state_fn(cycle_start + open_sec, False)
+        self._hold(settle_sec, spt, gcv)
+
+    def _hold(self, seconds, spt, gcv):
+        """Sleep `seconds` (time-scaled) without leaving the ceiling unchecked
+        for longer than one `pwm_switch_sec` slice on real hardware."""
+        check_sec = self.config.pwm_switch_sec
+        if check_sec <= 0 or self.plant is not None or self.skip_waits:
+            self._interruptible_sleep(seconds / self.time_scale)
+            self._mid_pulse_ceiling_check(spt, gcv)
+            return
+        remaining = seconds
+        while remaining > 1e-9:
+            slice_sec = min(check_sec, remaining)
+            self._interruptible_sleep(slice_sec / self.time_scale)
+            self._mid_pulse_ceiling_check(spt, gcv)
+            remaining -= slice_sec
+
     def _mid_pulse_ceiling_check(self, spt, gcv):
         if self.plant is not None:
             return
@@ -394,8 +603,15 @@ class FillTestRunner:
 
     # -- timing / abort --------------------------------------------------------
     def _check_abort(self):
+        """Two independent stop signals, checked in one place: this runner's own
+        request_abort() (the Fill Testing tab's Stop button), and the caller's
+        abort_check_fn (a procedure's ctx.check_abort, which raises its own
+        AbortedProcedure). The latter is allowed to raise straight through --
+        see the abort_check_fn note in __init__."""
         if self._abort.is_set():
             raise FillTestAborted()
+        if self._abort_check_fn is not None:
+            self._abort_check_fn()
 
     def _interruptible_sleep(self, seconds):
         if self.skip_waits or seconds <= 0:
@@ -408,6 +624,9 @@ class FillTestRunner:
                 return
             if self._abort.wait(min(remaining, 0.05)):
                 raise FillTestAborted()
+            # The external signal has no event to wait on, so it is polled once
+            # per slice -- same 50ms latency as this runner's own abort.
+            self._check_abort()
 
     # -- shutdown --------------------------------------------------------------
     def _safe_close_all(self, hw, supply_label):

@@ -39,7 +39,7 @@ warnings so it stays visible until reconciled.
 
 ## GUI layout
 
-Six tabs (`gui/main_window.py`), following the shape of a session:
+Eight tabs (`gui/main_window.py`), following the shape of a session:
 
 - **Control Center** — the live-experiment cockpit. Manual Control, Job Queue,
   Timing, Message Window, Terminal, and the Pressure Monitoring deck, in three
@@ -53,11 +53,15 @@ Six tabs (`gui/main_window.py`), following the shape of a session:
   Map (collapsed) for rig wiring.
 - **Fill Testing** — tune and compare GCV fill-control schemes against a live
   SPT trace; a second Manual Control Panel, test configuration, and the chart.
-  See below.
+  Also where you promote a tuned scheme into the **active fill scheme** every
+  real fill (Appendix F/G) then uses. See below.
 - **Ignition Energy** — the condition → ignition-energy map: browse and edit
   records, ask what energy a given condition needs, and log measured MIEs; see
   below.
 - **Lab Notes** — a persistent freeform notebook; see below.
+- **Mixing Volume** — measure how big the mixing line's dead volume is
+  relative to the chamber, and store the overfill factor that follows from
+  it; see below.
 
 ### Pressure Monitoring deck
 
@@ -642,17 +646,102 @@ The metering step in Appendix F/G is a single function,
 until SPT reading matches desired pressure", and the appendices now pass the
 right solenoid (`GCV` for gas, `LCV` for liquid) instead of GIV/LIPV.
 
-**`dose_to_pressure` itself is still the placeholder** — it does a naive open /
-poll / close fill and will overshoot on real hardware. The **Fill Testing tab**
-(below) is where its replacement gets developed and compared; once a scheme is
-chosen there, it becomes that function's new body and the appendices calling it
-don't change.
+**`dose_to_pressure` runs whichever scheme the operator selected**, not a
+hardcoded one. It loads the *active fill scheme* (`config/fill_scheme.yaml`,
+`core/fill_scheme_prefs.py`) — a scheme name plus that scheme's own parameter
+values, saved from the Fill Testing tab — and drives it through
+`FillTestRunner.dose_only()`, the same control loop, PWM realization and
+contiguous-pulse realization that tab tunes against. So a scheme that behaved a
+certain way while tuning behaves that way in Appendix F/G, and choosing one is
+an operator action with a file behind it rather than a code edit. The
+appendices calling `dose_to_pressure` never changed and never will.
+
+`tolerance` and `timeout` stay the *procedure's* requirements on the dose
+(`timings.yaml`: `dose_tolerance_torr`, `dose_timeout_sec`) and override
+anything the scheme file says — they belong to the appendix, not to the control
+strategy.
+
+**What `dose_only()` deliberately does not do** (see its docstring): it never
+touches `Hardware.actuation_lock` — `ProcedureEngine._run_job` already holds
+that non-reentrant lock for the whole job *on this very thread*, so acquiring it
+would self-deadlock — it never runs `check_default_state` (the appendix has just
+correctly opened SPTV/GIV/the supply valve, which is by definition not the
+default state), and it never opens or closes anything except the dosing valve.
+What it keeps is everything that matters: the `ABSOLUTE_PRESSURE_CEILING_TORR`
+hard ceiling checked against the **raw** sensor reading at `pwm_switch_sec`
+cadence (never a model estimate, never anything a scheme's params can
+influence), the valve closed on every exit path including exceptions, and abort
+responsiveness — `ctx.check_abort` is polled between sleep slices, so Abort
+raises `AbortedProcedure` out of the dosing loop within ~50 ms, through the same
+`finally` that shuts the valve.
+
+**If nothing valid is saved**, the dose falls back to bang-bang with its own
+defaults — deliberately the exact behaviour `dose_to_pressure` had before any of
+this existed, so "no scheme saved yet" is a known quantity rather than a
+surprise — and says so loudly on the operator's screen, not just in the log. A
+file that is missing, unparseable, or names a scheme that no longer exists falls
+back wholesale; a single parameter that is out of range is clamped to that
+`ControllerParam`'s own bounds and one that no longer exists is dropped, both
+noted. Nothing in that module raises on load: it is read mid-procedure with gas
+in the manifold, and crashing a running dose to complain about a config file
+would be strictly worse than dosing with the baseline and saying so.
 
 ## Fill Testing tab
 
 Tunes and compares control schemes for **GCV only** — the metering solenoid
-`dose_to_pressure` will eventually drive — against a live SPT trace. Three
-columns: a second Manual Control Panel, the test configuration, and the chart.
+`dose_to_pressure` drives — against a live SPT trace. Three columns: a second
+Manual Control Panel, the test configuration, and the chart.
+
+**Tuning here vs. filling for real.** A run on this tab is a *scratchpad*: it
+uses the form's current values for that one run, reads nothing from the saved
+selection and writes nothing to it. Promoting a tuned scheme into the one every
+real fill uses is a separate, deliberate step — the **Active fill scheme** box:
+
+> configure a scheme + its parameters above → **Use this scheme for all fills**
+> → every appendix that doses to a pressure (F Add Liquid Reactants, G Add Gas
+> Reactants) now fills that way, across restarts
+
+That button captures three things: the scheme name, every one of its spinbox
+values, and the three runner-level timings it was tuned against
+(`period_sec`, `pwm_switch_sec`, `settle_periods`). They are written to
+**`config/fill_scheme.yaml`** — a small self-describing file next to the other
+configs, in the same shape as `config/spt_gauge.yaml`:
+
+```yaml
+scheme: adaptive_pulse
+saved_at: '2026-08-14T09:30:59'
+params:
+  fill_rate_torr_per_sec: 8.0
+  approach_fraction: 0.35
+  rate_learn_rate: 0.3
+  settle_sec: 3.0
+  min_open_sec: 0.05
+  max_open_sec: 2.0
+  deadband_torr: 0.3
+timing:
+  period_sec: 2.0
+  pwm_switch_sec: 0.1
+  settle_periods: 3
+```
+
+Hand-editing works too — the scheme must be one of `core/fill_control.py`'s
+`CONTROLLERS` and each param one that scheme declares; anything else is
+repaired or falls back at load time (see *PID fill control* above). It lives in
+its own file rather than in `timings.yaml` because it is a different kind of
+fact: a bench-level choice of control *strategy* whose very keys depend on which
+scheme is selected, versus one section per appendix with every key known ahead
+of time — which is the property the Timing Config dialog and
+`core/timings_file.py` both rely on. Dose tolerance and timeout stay in
+`timings.yaml`, per appendix, because they are the procedure's requirement on
+the dose, not a property of the scheme.
+
+The box also **reads back what is on disk** — the active scheme, its saved
+values, when it was saved, and any repair or fallback the loader had to perform
+— rather than echoing the form above. Those two differ the entire time someone
+is tuning, which is exactly when confusing them would be worst, and this label
+is the operator's only way to know what an Appendix F/G fill is about to do.
+**Clear** deletes the file and returns real fills to the loudly-announced
+bang-bang fallback.
 
 **What gets actuated.** The sequence matches Appendix G exactly except for the
 dosing step itself: open SPTV and the chosen supply valve, wait for the
@@ -664,19 +753,53 @@ whenever you're actually done. The chamber is left holding gas near the target
 when a test finishes — only the valves return to default (see
 `core/fill_test_runner.py`).
 
-**Four control schemes** (`core/fill_control.py`), all just PWM duty-cycle
-generators since GCV is a plain on/off solenoid, not a proportional valve:
+**Eight control schemes** (`core/fill_control.py`). The first six are PWM
+duty-cycle generators (GCV is a plain on/off solenoid, not a proportional
+valve); the last two are **pulse-dose** schemes whose output is an open *time* —
+see the section below for why that distinction exists.
 
-| Scheme | Idea |
-|---|---|
-| Bang-bang | Today's baseline — full open until in-band, then shut. Kept so every other scheme has something to beat. |
-| Overdamped PID | Kp/Ki/Kd on error, output **is** the duty cycle — capped (`duty_max`) and integral-clamped so it can't slam the valve open, and forced to 0 once past target (no gain combination can reopen it). |
-| Staged (coarse-to-fine) | Full-ish duty far from target, a small duty that tapers to 0 near it. No gains to tune. |
-| Shrinking hysteresis band | Bang-bang whose on/off band narrows as the error shrinks. |
+| Scheme | Output | Idea |
+|---|---|---|
+| Bang-bang | duty | Today's baseline — full open until in-band, then shut. Kept so every other scheme has something to beat. |
+| Overdamped PID | duty | Kp/Ki/Kd on error, output **is** the duty cycle — capped (`duty_max`) and integral-clamped so it can't slam the valve open, and forced to 0 once past target (no gain combination can reopen it). |
+| Staged (coarse-to-fine) | duty | Full-ish duty far from target, a small duty that tapers to 0 near it. No gains to tune. |
+| Shrinking hysteresis band | duty | Bang-bang whose on/off band narrows as the error shrinks. |
+| Smith predictor | duty | PID driven by a dead-time-compensated model estimate instead of the raw (delayed) SPT reading, so it isn't reacting a full period late. |
+| Predictive Smith | duty | Smith predictor **plus** a feed-forward gas-flow cap: predicts the rise this period's own open time will cause — including the momentum still landing after the valve shuts — and shrinks duty rather than commit to a period that would overshoot. |
+| Pulse-dose PID | **open time** | The same PID, but Kp is in s/Torr and the output is seconds of valve-open. Open, shut, settle, re-measure, repeat. |
+| Adaptive pulse | **open time** | `open_sec = approach_fraction × error / R`, where `R` (Torr per second open) is **measured from the scheme's own pulses** rather than tuned. No gains at all. |
 
 Every knob on every scheme is declared once as a `ControllerParam` (range,
 decimals, step, tooltip) and the GUI form is generated from that — adding a
-fifth scheme needs no new UI code.
+ninth scheme needs no new UI code.
+
+**Pulse-dose schemes: when duty cycle isn't a control handle.** Everything
+above the line assumes duty *meters flow* — that 30% open admits roughly 30% as
+much gas. Measured on the real valve, that turned out false: the fill rate came
+out essentially constant regardless of commanded duty, i.e. the valve is simply
+open or shut and PWM buys nothing. With duty meaningless, every duty scheme
+degenerates to bang-bang, and the only remaining handle is **how long** the
+valve stays open. So the pulse schemes drop duty entirely; one cycle is:
+
+> open GCV wide for `open_sec` → shut → wait `settle_sec` → *now* read the error → decide the next `open_sec`
+
+The controller output is that open time. The settle wait is the point, not
+overhead: it's what makes the next reading an honest, arrived-and-reported one,
+which is the same problem the Smith predictor had to *model* its way around
+instead of simply waiting for. These schemes set `output_mode = "pulse"` and
+implement `compute_pulse()`; the runner gives them a separate actuation path
+(`_pulse_dose`) that holds the valve open in **one contiguous pulse** — chopping
+it into PWM would reintroduce the exact assumption they exist because the valve
+violates. Their cycle length is `open_sec + settle_sec`, decided per cycle by
+the controller, so **Control period and PWM switching don't apply to them** (the
+GUI greys out Control period when one is selected; PWM switching survives only
+as the mid-hold safety re-read cadence). Everything downstream is time-stamped
+rather than period-indexed, so timeout, settle/plateau detection and the chart
+work unchanged. `tests_manual/check_fill_control.py` proves the motivating case
+directly with a `DutyBlindPlant` — a plant that fills at the same rate for any
+nonzero duty — on which even Predictive Smith overshoots while both pulse
+schemes land on target, and it checks that Adaptive pulse recovers from a 4×-wrong
+starting rate estimate.
 
 **The on/off ceiling.** Bang-bang and the hysteresis band can only output duty
 0 or 1, so their overshoot floor is bounded below by
@@ -684,7 +807,9 @@ fifth scheme needs no new UI code.
 matter how tight the band, because the decision is made once per period, not
 continuously. Only the fractional-duty schemes (PID, staged) can beat that
 floor; the other lever is a **shorter control period**, which is a top-level
-Fill Test setting, not per-controller. `tests_manual/check_fill_control.py`
+Fill Test setting, not per-controller. The pulse schemes sidestep the floor
+from the other direction: their "period" *is* the pulse, so the gas one
+decision admits is `fill_rate × open_sec` with `open_sec` under direct control. `tests_manual/check_fill_control.py`
 verifies both mechanisms directly (lag increases overshoot; a 10× shorter
 period shrinks the on/off floor by roughly 10×).
 
@@ -715,6 +840,258 @@ never even reaches the lock. Manual Control (both instances), the Relay Map,
 and the Terminal's typed commands all lock while *either* is running, from one
 shared `MainWindow._refresh_hw_lock_ui()` so the two triggers can't disagree
 about the lock state.
+
+## Mixing Volume tab
+
+Measures **how big the mixing line's dead volume is relative to the chamber**,
+and persists the result as the rig's overfill factor.
+
+**The physics.** Gas dosed into the chamber is in the chamber alone — MPIV is
+shut during Appendix G. The moment Appendix E (Run Mixing Line) opens GIV/MPIV
+and starts MP, that same gas expands into the mixing line's tubing, pump head
+and fittings, so the pressure falls with nothing leaked and nothing burned.
+Isothermally, with the line starting empty:
+
+> `P_before × V_chamber = P_after × (V_chamber + V_line)`
+> ⇒ `V_line / V_chamber = P_before / P_after − 1`
+
+so the measured pressure ratio **is** the multiplier a fill needs: to land on
+`P` after mixing, fill to `P × P_before/P_after`.
+
+**Why the evacuation step is not optional — and happens every cycle.** That
+formula assumes the dead volume starts empty. A line still holding gas at some
+unknown pressure gives a *smaller* apparent dead volume — the fuller the line,
+the smaller — and there is no outward sign anything is wrong: you get a
+plausible number that is simply false. So **every cycle** begins with Appendix
+D (Evacuate Chamber with Mixing Pump Lines), records the vacuum it actually
+**achieved**, and fails the whole run if that vacuum is above the *Required
+starting vacuum* (defaults to `global.vacuum_threshold_torr`). A failed
+measurement is a far better outcome than a confident wrong one.
+
+There is deliberately **no switch** for evacuating only once. Skipping the
+pumpdown on cycles 2..N doesn't measure the dead volume less precisely, it
+measures a different thing entirely (how much gas last cycle left behind), and
+an option that quietly returns the wrong quantity is a trap. One pumpdown per
+cycle is the cost of every cycle being a real repeat.
+
+**Each cycle, in order:**
+
+1. **Evacuate** the chamber and mixing line (Appendix D), and gate on the
+   vacuum reached.
+2. **Purge the manifold** (Appendix H) — **first cycle only**. Not redundant
+   with step 1: Appendix D
+   pumps through HFGV and deliberately leaves **GCV closed** so the pumpdown
+   isn't throttled by the metering valve — which means the one leg the dose
+   actually travels through is the one leg it never empties. Appendix H opens
+   GCV and HFGV together, with GIV closed throughout, so it clears both legs
+   without touching the chamber vacuum step 1 just established. Without it,
+   residual gas in the metering leg is pushed into the chamber the instant
+   Appendix G opens GIV — wrong gas composition, and an uncommanded pressure
+   step the dosing loop never asked for and cannot take back.
+3. **Fill** to the target (Appendix G → `core.sensing.dose_to_pressure`), which
+   means the fill uses **the operator's active fill scheme** from the Fill
+   Testing tab, whatever that currently is. The run also *names* the scheme it
+   filled with, in the log, the CSV and the stored record.
+4. **Mix** for the operator-set duration (Appendix E, with
+   `run_mixing_line.mix_duration_sec` overridden for this test only), then let
+   Appendix E wait for the pressure to stop drifting — the settled reading is
+   `P_after`; an unsettled one is still relaxing thermally and would read low.
+
+...all of it repeated for the operator-set cycle count.
+
+Appendix G *already* ends with its own manifold evacuation, which is why step 2
+runs on **cycle 1 only**: from cycle 2 onward the metering leg was emptied by
+the previous cycle's own fill, so purging again would buy nothing but a
+pumpdown's worth of time. Cycle 1 is the exception because nothing in the run
+has touched that leg yet — it holds whatever the previous session left there,
+the one case Appendix G's trailing purge cannot cover. This scoping changes no
+measurement: the manifold sits upstream of GIV and plays no part in the
+Boyle's-law arithmetic. (Appendix D is a different matter and still runs every
+cycle — skipping *it* would change what the later cycles measure.)
+
+### Both tabs run as queued jobs
+
+The Fill Test and the Mixing Volume measurement are **Jobs on the same queue as
+an experiment** — they are not started directly by their tabs. Pressing Start
+*queues* the work; `ProcedureEngine` runs it when the hardware is free.
+
+Before this, each tab owned a thread and took `hw.actuation_lock` itself, so it
+had to refuse outright whenever automation held the hardware — and the engine
+had to refuse whenever a tab held it. Two schedulers, two lock holders, and an
+operator arbitrating by hand. Now there is one of each, and a fill test can be
+lined up behind a running recipe instead of retried by hand.
+
+| | Where it lives | Shows up in the queue as |
+|---|---|---|
+| Mixing volume | `procedures/mixing_volume_job.py` | Its real appendix steps — `D → H → G → E` per cycle, each with its own ETA |
+| Fill test | `procedures/fill_test_job.py` | Three inline phases: open valves → dose → close, plus a default-state verify |
+
+The mixing-volume job expands into appendices because it *is* a sequence of
+appendices; the fill test does not, because it deliberately reproduces Appendix
+G's valve moves around a **swappable** dosing loop, which is the whole point of
+that tab. Its dosing step reuses `FillTestRunner.dose_only()` — the same
+lock-free entry point `dose_to_pressure` uses, since the engine already holds
+the non-reentrant actuation lock for the whole job.
+
+Three things this changed that are worth knowing:
+
+- **Step results now survive dispatch.** Appendices already returned their
+  measurements (D its achieved vacuum, G its settled fill pressure, E its
+  settled post-mix pressure) and the engine threw them away. They are now kept
+  on `ctx.step_results`, keyed by step id, cleared per job — which is what lets
+  the recorder steps read the number the appendix actually measured instead of
+  re-reading SPT and getting a later, differently-settled one.
+- **Step names must be unique within a job**, because the Job Queue panel keys
+  its live rows by name. Every step is named with its cycle (and target, in a
+  sweep).
+- **Steps that hold valves open across a boundary set the default-state skip
+  flag.** The engine checks default state before *and* after every step; the
+  fill sequence legitimately holds SPTV/supply/GIV open, so without the flag
+  the engine would pause and ask about a violation the job itself created. The
+  invariant is not dropped — a trailing no-op verify step carries no flag, so
+  its pre-step check is what confirms everything returned to default. And
+  because a stopped job never reaches its close-valves step, the opening and
+  dosing steps close up on their own failure paths.
+
+### Monitoring and saved runs
+
+Both tabs stay live readouts while the engine does the work: samples and cycles
+still stream to their charts, and each tab echoes the sub-process it is
+currently running, so you don't have to watch the Job Queue panel instead.
+
+Every finished run saves **the chart and the parameters behind it**, side by
+side with the same basename, under `logs/fill_tests/` and
+`logs/mixing_volume_runs/`:
+
+- a `.png` of the trace (fill test) or the per-cycle ratio plot (mixing volume)
+- a `.json` with everything needed to interpret it — scheme name and every
+  controller parameter, the timing config, the simulated-plant settings if any,
+  and the result summary
+
+A trace is uninterpretable six weeks later without the settings that produced
+it: the same chart shape means different things at `Kp=0.04` and `Kp=0.4`. The
+parameters are captured **when the job is queued**, not when it finishes, since
+the widgets can be edited while it sits in the queue. Artifact writing never
+raises — a run that physically happened is not reported as failed because a
+disk write did not.
+
+This is deliberately not the append-only CSV's job: `logs/mixing_volume_tests.csv`
+is the cross-session *table* of measurements; these are the full detail of one
+run, including a picture.
+
+### Sweeping several fill pressures
+
+**Fill target(s)** accepts a comma-separated list (`100, 150, 200`). The run
+then walks the list in order, doing the repeat count at *each* pressure —
+grouped, not interleaved — so every pressure gets its own directly comparable
+spread. The panel previews exactly what will run, including the total pumpdown
+count, before you start.
+
+A sweep is **not more measurements of the number — it is a test of the number.**
+`V_line/V_chamber` is a ratio of volumes and therefore cannot depend on the
+pressure it was measured at. So the per-pressure means are reported separately
+(log, lab note) *before* being averaged into the stored factor: if the ratio
+trends with pressure, the Boyle's-law model is missing something real —
+adsorption on the tubing walls, gauge non-linearity, or a leak whose rate
+depends on pressure — and pooling the cycles into one mean would hide precisely
+the finding worth having. The mean is still what gets stored, since one number
+is what the overfill seam consumes, but `min`/`max`/`stdev` and the per-pressure
+breakdown are what say whether to trust it. A swept run stores `target_torr` as
+null rather than pretending one of the pressures was *the* target; the list
+lands in the record's note.
+
+Each cycle's own target is carried on its CSV row and shown in the results
+table, and `cycle_at_target` numbers the cycles within their pressure group
+while `cycle` stays unique across the session.
+
+None of the valve sequences are re-typed here: the four phases *are* the
+existing appendix sub-processes, composed by `core/mixing_volume_runner.py`.
+
+**Repeat count, and how N cycles become one number.** Because every cycle
+re-runs the pumpdown, all N cycles are **independent measurements of the same
+quantity**. The stored factor is their **mean**; alongside it the record keeps
+the **spread** (`min_volume_ratio`, `max_volume_ratio`, `stdev_volume_ratio`),
+which is the part that actually tells you whether to believe the mean — cycles
+agreeing to the third decimal are a calibration, cycles scattered by 20% are a
+leak or a fill that isn't reaching target, and the mean alone cannot tell those
+apart. Cycles whose before/after pair fails the validity rules (missing, zero
+or negative reading, or a pressure that *rose* across mixing) are **excluded**
+from the mean rather than counted as zero — a dead reading is missing data, not
+evidence of a small dead volume — and `cycles_used` / `cycles_total` records
+how many were dropped. There is no outlier rejection: with a handful of cycles,
+discarding one on statistical grounds would more likely hide a real problem
+than remove noise, and the spread surfaces that problem to the operator
+instead. Each row of the results table shows the vacuum that cycle's own
+pumpdown reached.
+
+**Where the numbers go.**
+
+- **CSV**, appended across sessions (so runs from different days sit next to
+  each other): `logs/mixing_volume_tests.csv`, with columns `timestamp`,
+  `session`, `cycle`, `cycles_total`, `target_torr`, `mix_duration_sec`,
+  `fill_scheme`, `start_vacuum_torr`, `p_before_torr`, `p_after_torr`,
+  `delta_torr`, `pressure_ratio`, `volume_ratio`. Cycles completed before an
+  abort or a fault are written too — they are still real measurements. Since
+  the file is append-only across sessions, **an existing file keeps the header
+  it was created with**: a bench log written before `line_evacuated` was
+  retired (it became constant-true once every cycle evacuated, and a column
+  that cannot vary is not data) is still appended to correctly, with that
+  column simply left blank, rather than having every new value shifted one
+  place along under the old header.
+- **On-screen table** of this session's cycles.
+- **Lab notes**: a summary block is appended to `lab_notes.md` through the Lab
+  Notes panel (not behind its back — that panel rewrites the whole file on
+  save).
+- **The factor itself**: `data/mixing_volume.json` — the mean, the spread, and
+  the provenance (when, at what target, over how many cycles, with which fill
+  scheme), written only from cycles that produced a usable ratio.
+
+In `--simulate` **nothing** is written to any of those: every sensor wait
+short-circuits to one static injected reading there, so `P_before` and
+`P_after` are equal by construction and the "measurement" is an artefact of the
+simulation. The tab still runs and still fills its table, so it stays
+exercisable with no hardware attached.
+
+**The seam a fill scheme will use.** The stored factor is read back through
+`core/mixing_volume.py`:
+
+```python
+from core import mixing_volume
+
+mixing_volume.overfill_target_torr(100.0)   # -> Torr to fill to for 100 Torr after mixing
+mixing_volume.overfill_target_factor()      # -> the multiplier alone
+mixing_volume.mixing_dead_volume_ratio()    # -> V_line / V_chamber
+mixing_volume.load_factor()                 # -> the full record: ratio, when, how many cycles, at what target
+```
+
+**Nothing calls these yet, deliberately.** Measuring the rig and changing what
+every recipe actually puts in the chamber are two different decisions, and the
+second one is the operator's. The accessors are built so that making it later
+is safe: on a rig that has never been measured — or whose stored file is
+missing, empty or corrupt — `overfill_target_torr()` returns the pressure you
+asked for, unchanged, and the factor is exactly `1.0`. Adding the call can
+never make an unmeasured rig behave differently than it does today.
+
+**Safety.** Same model as the Fill Testing tab, for the same reason (a long
+hardware sequence on its own thread against shared relays):
+`Hardware.actuation_lock` is taken non-blocking and the run *refuses* rather
+than queues; a default-state pre-flight check runs first; the
+`ABSOLUTE_PRESSURE_CEILING_TORR` from `core/fill_test_runner.py` is checked
+against the **raw** SPT reading at every reading this runner takes, and a
+target without headroom below it is refused before anything actuates (the
+dosing loop enforces the same ceiling from the inside, and that fault is
+reported identically); and a `finally` block closes every valve and stops both
+pumps **independently**, so one failed close cannot leave the rest open.
+
+`tests_manual/check_mixing_volume.py` runs the whole sequence against a
+synthetic two-volume gas model wired in as the SPT reading and driven by the
+real valve states the real appendices actuate — so a known 0.25× line has to
+come back out as exactly 0.2500. It also covers all N cycles repeating the
+same ratio, the mean-and-spread aggregation (including a single-cycle run
+reporting *no* spread, and an unusable cycle being dropped from the mean rather
+than averaged in as zero), abort mid-run, valves closed on every exit path, the
+ceiling, the starting-vacuum gate, appending to a log written with the retired
+column set, and the CSV/factor round trip.
 
 ## Dark-mode / theme contrast (`gui/theme.py`)
 
@@ -753,6 +1130,7 @@ python -m tests_manual.check_combustion                  # stoichiometry math
 python -m tests_manual.check_ignition                    # energy lookup + setpoint
 python -m tests_manual.check_fill_control                # fill controllers, plant, hardware-lock safety
 python -m tests_manual.check_theme                        # dark-mode contrast, no hardcoded colors
+python -m tests_manual.check_mixing_volume               # mixing-line dead volume: arithmetic, cycles, safety, CSV
 python -m tests_manual.run_appendix_simulated <name> --simulate
 python -m tests_manual.run_master_phase_simulated        # full engine run, headless
 ```

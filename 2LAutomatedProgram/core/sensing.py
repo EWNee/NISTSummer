@@ -5,10 +5,11 @@ short-circuit in simulate mode (where sensor values are static/injected and a
 real threshold might never be crossed). Real runs poll the sensor every
 `global.sensor_poll_sec` (overridable per call).
 
-dose_to_pressure() is the seam for the FUTURE PID/PWM fill controller. Today it
-does a naive open-valve / poll-until-target / close-valve fill. When the PID
-work happens, only this function's body changes -- Appendix F and G call it
-unchanged.
+dose_to_pressure() is the metering step every appendix that fills goes through.
+It is no longer a naive open/poll/close fill: it runs the ACTIVE FILL SCHEME the
+operator selected on the Fill Testing tab (core/fill_scheme_prefs.py) through
+the same closed loop that tab uses (core/fill_test_runner.py). Appendix F and G
+call it unchanged, as always -- what changed is what it does inside.
 """
 
 from __future__ import annotations
@@ -16,7 +17,13 @@ from __future__ import annotations
 import logging
 import time
 
+from core import fill_scheme_prefs
 from core.context import AbortedProcedure  # noqa: F401  (re-exported for callers)
+from core.fill_test_runner import (
+    FillTestCeilingBreach,
+    FillTestConfig,
+    FillTestRunner,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -121,40 +128,111 @@ def measure_leak_rate(ctx, sensor, duration_sec):
 
 
 # ---------------------------------------------------------------------------
-# Dosing hook -- FUTURE PID/PWM CONTROLLER GOES HERE
+# Dosing -- runs the operator's ACTIVE FILL SCHEME
 # ---------------------------------------------------------------------------
-_dose_warned = False
+# Fallback dose timeout when the caller passes none. Matches the Fill Testing
+# tab's own default and add_gas_reactants/add_liquid_reactants'
+# dose_timeout_sec, so an appendix that forgets the key still gets a bounded
+# dose rather than an open-ended one.
+DEFAULT_DOSE_TIMEOUT_SEC = 300.0
 
 
 def dose_to_pressure(ctx, valve, sensor, target_pressure, *,
-                     tolerance=0.5, timeout=None):
+                     tolerance=0.5, timeout=None, scheme_path=None):
     """Fill the chamber to `target_pressure` (Torr) by admitting through `valve`,
     watching `sensor`. Returns the final pressure reading.
 
-    CURRENT (placeholder) behavior: open the valve, poll until the reading
-    reaches target within `tolerance`, close the valve. This is a naive
-    bang-bang fill and WILL overshoot on a real system.
+    HOW IT FILLS. Whatever the operator saved as the active fill scheme --
+    scheme name plus that scheme's own parameter values, from
+    config/fill_scheme.yaml (core/fill_scheme_prefs.py) -- is instantiated and
+    driven by core.fill_test_runner.FillTestRunner.dose_only(). That is the same
+    control loop, the same PWM realization and the same contiguous-pulse
+    realization the Fill Testing tab tunes against, not a second implementation
+    of them: a scheme that behaved a certain way on that tab behaves that way
+    here. `tolerance` and `timeout` stay the PROCEDURE's requirements on the
+    dose (timings.yaml: dose_tolerance_torr / dose_timeout_sec) and override
+    anything the scheme file says, because they belong to the appendix, not to
+    the control strategy.
 
-    FUTURE: replace this body with an overdamped PID / PWM loop that modulates
-    `valve` off `sensor` readings each poll to converge on target without
-    overshoot. Callers (Appendix F/G) do not change -- only this function.
+    WHAT IT DOES NOT TOUCH. Only `valve`. The appendix opened SPTV / GIV / the
+    supply valve (or LIPV) before calling and closes them after; this closes
+    `valve` on every exit path, including exceptions and abort, and nothing
+    else. It also does not take hw.actuation_lock -- the ProcedureEngine
+    already holds it for the whole job on this very thread, and it is not
+    reentrant. See FillTestRunner.dose_only() for both invariants in full.
+
+    SAFETY. The absolute pressure ceiling (fill_test_runner's
+    ABSOLUTE_PRESSURE_CEILING_TORR, checked against the RAW sensor reading, not
+    against any scheme's model estimate) applies here exactly as it does to a
+    fill test, and a breach raises FillTestCeilingBreach rather than being
+    reported as a merely-unsuccessful dose.
+
+    RAISES: TimeoutError if the dose did not reach target within `timeout`;
+    FillTestCeilingBreach on a ceiling breach; RuntimeError if the loop could
+    not run at all (e.g. the sensor stopped reading); AbortedProcedure if the
+    operator aborts mid-dose. Returns normally for a settled dose and for a
+    plateaued one (valve shut, pressure stopped moving) -- the latter is an
+    overshoot the appendix's own settle/leak steps will see and report, and
+    since the dosing valve cannot remove gas there is nothing further to do
+    about it here except say so loudly.
+
+    :param scheme_path: override for config/fill_scheme.yaml. Only the checks
+                        pass this (so a test never reads or writes the bench's
+                        real selection); procedures leave it None.
     """
-    global _dose_warned
-    if not _dose_warned:
-        ctx.log("[dose_to_pressure] naive threshold fill in use -- PID not yet implemented.")
-        _dose_warned = True
-
     if ctx.simulate:
         ctx.log(f"[SIM] dose_to_pressure({valve.label} -> {target_pressure} Torr) short-circuited.")
         return _read(sensor)
 
-    ctx.narrate(f"Dosing via {valve.label} to {target_pressure} Torr (naive fill)...")
-    valve.open()
-    try:
-        reading = wait_until_above(
-            ctx, sensor, target_pressure - tolerance, timeout=timeout
-        )
-    finally:
-        valve.close()
-    ctx.narrate(f"Dose complete: {sensor.label}={reading} Torr.")
-    return reading
+    active = fill_scheme_prefs.load(scheme_path, log_fn=ctx.log)
+    if active.is_fallback:
+        # Loud, on the operator's screen, not just in the log file: the fill
+        # about to happen is NOT the one they tuned.
+        ctx.error(f"No usable active fill scheme -- dosing with the "
+                  f"'{active.scheme}' fallback. Save a scheme from the Fill "
+                  f"Testing tab to control this.")
+    ctx.narrate(f"Dosing via {valve.label} to {target_pressure:g} Torr using "
+                f"{active.headline()}.")
+    ctx.log(f"[dose] scheme params: {active.params_text()} | {active.timing_text()} "
+            f"| tolerance={tolerance:g} Torr")
+
+    cfg = FillTestConfig(
+        supply_valve=getattr(valve, "label", ""),   # unused by dose_only; kept for the record
+        target_pressure_torr=target_pressure,
+        period_sec=active.period_sec,
+        pwm_switch_sec=active.pwm_switch_sec,
+        tolerance_torr=tolerance,
+        settle_periods=active.settle_periods,
+        manifold_fill_wait_sec=0.0,                 # the appendix already waited
+        timeout_sec=timeout if timeout is not None else DEFAULT_DOSE_TIMEOUT_SEC,
+    )
+    runner = FillTestRunner(
+        None, cfg, active.build(),
+        skip_waits=ctx.skip_waits,
+        log_fn=ctx.log, narrate_fn=ctx.narrate,
+        abort_check_fn=ctx.check_abort,
+    )
+    result = runner.dose_only(valve, sensor)
+
+    if result.stopped_reason == "ceiling_breach":
+        raise FillTestCeilingBreach(result.error_message)
+    if result.stopped_reason == "error":
+        raise RuntimeError(f"Dose via {valve.label} failed: {result.error_message}")
+    if result.stopped_reason == "aborted":
+        # Only reachable if something aborted the runner directly; ctx aborts
+        # raise AbortedProcedure out of the loop instead of landing here.
+        raise AbortedProcedure(f"Dose via {valve.label} aborted.")
+    if result.stopped_reason == "timeout":
+        raise TimeoutError(
+            f"Dose via {valve.label} did not reach {target_pressure:g} Torr "
+            f"within {cfg.timeout_sec:g}s (last={result.final_pressure_torr}).")
+    if result.stopped_reason == "plateaued":
+        ctx.error(f"Dose via {valve.label} settled OUTSIDE tolerance at "
+                  f"{result.final_pressure_torr} Torr (target {target_pressure:g} "
+                  f"+/- {tolerance:g}, peak {result.peak_pressure_torr}). The "
+                  f"valve is shut and cannot remove gas -- retune the active "
+                  f"fill scheme on the Fill Testing tab.")
+
+    ctx.narrate(f"Dose complete: {sensor.label}={result.final_pressure_torr} Torr "
+                f"(peak {result.peak_pressure_torr}, {len(result.samples)} cycles).")
+    return result.final_pressure_torr

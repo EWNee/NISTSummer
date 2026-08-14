@@ -21,6 +21,10 @@
   - Ignition Energy:    the condition -> ignition-energy map the sweep reads
                         from, plus a lookup query and manual MIE entry.
   - Lab Notes:          persistent freeform notebook.
+  - Mixing Volume:      measure the mixing line's dead volume relative to the
+                        chamber (fill, mix, compare) and persist the overfill
+                        factor a future fill scheme will use; see
+                        gui/mixing_volume_panel.py.
 
 WHAT HAPPENED TO THE RECIPE CONFIGURATOR: it's gone. Every experiment now comes
 from the Equivalence Sweep (a single condition is just a 1x1 grid), so a second,
@@ -63,6 +67,8 @@ from gui.lab_notes_panel import LabNotesPanel
 from gui.main_window_support import build_engine_stack
 from gui.manual_control_panel import ManualControlPanel
 from gui.message_window import MessageWindow
+from gui.mixing_volume_chart import MixingVolumeChart
+from gui.mixing_volume_panel import MixingVolumePanel
 from gui.procedures_panel import ProceduresPanel
 from gui.relay_map_panel import RelayMapPanel
 from gui.sensor_deck import SensorDeck
@@ -79,6 +85,7 @@ _TAB_FILL_TESTING = 3
 _TAB_MANUAL_IGNITION = 4
 _TAB_IGNITION_ENERGY = 5
 _TAB_LAB_NOTES = 6
+_TAB_MIXING_VOLUME = 7
 
 _ROOT = Path(__file__).resolve().parent.parent
 _LAB_NOTES_PATH = _ROOT / "lab_notes.md"
@@ -166,9 +173,28 @@ class MainWindow(QMainWindow):
             lambda s: self.fill_test_chart.add_sample(s.t, s.pressure, s.duty))
         self.fill_test.gcv_state_changed.connect(self.fill_test_chart.add_gcv_event)
         self.fill_test.run_finished.connect(lambda _r: self.fill_test_chart.flush_now())
+        # The panel needs the chart to SAVE it alongside the run's
+        # parameters -- a trace is uninterpretable without the settings
+        # that produced it. The chart stays owned here; the panel only
+        # borrows its figure at save time.
+        self.fill_test.attach_chart(self.fill_test_chart)
         self.fill_test.running_changed.connect(self._on_fill_test_running_changed)
 
         self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
+
+        # Its result summary goes into the same lab notebook a human would
+        # write it in, THROUGH the panel (see LabNotesPanel.append_entry -- the
+        # panel rewrites the whole file on save, so appending to the file
+        # directly would be overwritten).
+        self.mixing_volume = MixingVolumePanel(self.hw, self.engine,
+                                               simulate=self.simulate,
+                                               log_fn=self._log)
+        self.mixing_volume_chart = MixingVolumeChart()
+        # Same arrangement as the Fill Testing tab: the chart is owned here and
+        # the panel borrows its figure to save the run alongside its settings.
+        self.mixing_volume.attach_chart(self.mixing_volume_chart)
+        self.mixing_volume.note_ready.connect(self.lab_notes.append_entry)
+        self.mixing_volume.running_changed.connect(self._on_mixing_volume_running_changed)
 
         self._build_tabs()
         self._wire_bridge()
@@ -195,6 +221,11 @@ class MainWindow(QMainWindow):
         # its own vertical space instead.
         self.tabs.addTab(self.ignition_energy, "Ignition Energy")
         self.tabs.addTab(self.lab_notes, "Lab Notes")
+        mixing_tab = QWidget()
+        mixing_row = QHBoxLayout(mixing_tab)
+        mixing_row.addWidget(self._scroll(self.mixing_volume), stretch=3)
+        mixing_row.addWidget(self.mixing_volume_chart, stretch=2)
+        self.tabs.addTab(mixing_tab, "Mixing Volume")
 
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
@@ -302,7 +333,15 @@ class MainWindow(QMainWindow):
         self.bridge.prompt_user.connect(self.message_window.show_prompt)
         self.bridge.automation_running_changed.connect(self._on_running_changed)
         self.bridge.automation_running_changed.connect(self.fill_test.on_engine_running_changed)
+        self.bridge.automation_running_changed.connect(
+            self.mixing_volume.on_engine_running_changed)
         self.bridge.step_started.connect(self.job_queue.on_step_started)
+        # Both test tabs are readouts for their own queued job: step_started
+        # lets each one show live progress without the operator having to
+        # watch the Job Queue panel instead.
+        self.bridge.step_started.connect(self.fill_test.on_engine_step_started)
+        self.bridge.step_started.connect(
+            self.mixing_volume.on_engine_step_started)
         self.bridge.step_finished.connect(self.job_queue.on_step_finished)
         self.bridge.queue_changed.connect(self.job_queue.refresh_queue)
 
@@ -311,6 +350,9 @@ class MainWindow(QMainWindow):
         self.job_queue.on_running_changed(running)
 
     def _on_fill_test_running_changed(self, _running):
+        self._refresh_hw_lock_ui()
+
+    def _on_mixing_volume_running_changed(self, _running):
         self._refresh_hw_lock_ui()
 
     def _on_gcv_duty_running_changed(self, _running):
@@ -324,10 +366,12 @@ class MainWindow(QMainWindow):
         of them running must lock the same UI -- recomputing from all three
         flags every time any of them changes means they can never race each
         other into disagreeing about the lock state."""
-        automation_busy = self.engine.is_running or self.fill_test.is_running
+        automation_busy = (self.engine.is_running or self.fill_test.is_running
+                           or self.mixing_volume.is_running)
         busy = automation_busy or self.gcv_duty.is_running
         reason = ("automation running" if self.engine.is_running else
                   "fill test running" if self.fill_test.is_running else
+                  "mixing volume test running" if self.mixing_volume.is_running else
                   "GCV manual duty running")
         for panel in (self.manual_panel, self.manual_panel_fill, self.manual_panel_ignition,
                      self.ignition_voltage_panel):
@@ -347,6 +391,7 @@ class MainWindow(QMainWindow):
         self.sweep_builder.refresh_valves()
         self.procedures.refresh()
         self.fill_test.refresh_gas_valves()
+        self.mixing_volume.refresh_gas_valves()
 
     def _log(self, message):
         self.terminal.log(message)

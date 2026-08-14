@@ -67,6 +67,19 @@ class RunContext:
         self._prompt_fn = prompt_fn
         self._error_fn = error_fn
         self._abort = threading.Event()
+        # What the steps of the CURRENT job returned, keyed by StepSpec.id, plus
+        # the most recent one. Appendices already return their measurements
+        # (Appendix D its achieved vacuum, G its settled fill pressure, E its
+        # settled post-mix pressure); before this existed the engine dispatched
+        # them and threw the return value away, so a job could sequence
+        # appendices but could not READ them. That is what a measurement job
+        # needs: core/mixing_volume_job.py's recorder steps pull P_before and
+        # P_after out of here rather than re-reading SPT, which would be a
+        # different (later, re-settled) number than the one the appendix
+        # actually measured. Cleared at the start of every job -- see
+        # ProcedureEngine._run_job_locked.
+        self.step_results = {}
+        self.last_step_result = None
 
     # -- output --------------------------------------------------------------
     def log(self, message):

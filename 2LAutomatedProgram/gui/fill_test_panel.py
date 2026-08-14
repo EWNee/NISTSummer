@@ -11,6 +11,14 @@ tuning iteration would make rapid A/B comparison between controllers
 impractical, and it's one click away on the Procedures tab whenever the
 operator is actually done. See core/fill_test_runner.py for the exact sequence.
 
+TUNING HERE VS. FILLING FOR REAL. A run on this tab is a scratchpad: it uses
+the form's current values for that one run and persists nothing. The "Active
+fill scheme" box is the deliberate, separate step that promotes what's
+configured above into THE scheme every real fill uses -- core/fill_scheme_prefs
+.py writes it to config/fill_scheme.yaml, and core.sensing.dose_to_pressure
+(Appendix F/G, and anything else that doses) reads it from there on every dose.
+Nothing about a test run touches that file, in either direction.
+
 This panel is config + lifecycle only; the live chart is a separate widget
 (gui/fill_test_chart.py) that MainWindow wires to this panel's signals, mirroring
 how Control Center keeps Job Queue/Timing/Messages separate from the Sensor
@@ -26,9 +34,8 @@ reaches the lock.
 
 from __future__ import annotations
 
-import threading
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -44,9 +51,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core import fill_scheme_prefs
 from core.fill_control import CONTROLLERS, build_controller
 from core.fill_plant_sim import SimulatedFillPlant
-from core.fill_test_runner import FillTestConfig, FillTestRunner
+from core import run_artifacts
+from core.fill_test_runner import FillTestConfig
+from procedures.fill_test_job import FillTestJobRunner, build_fill_test_job
 from gui import theme
 
 _STOP_REASON_TEXT = {
@@ -73,7 +83,17 @@ class FillTestPanel(QWidget):
         self._engine = engine
         self._simulate = simulate
         self._log = log_fn or (lambda m: None)
-        self._runner = None
+        # The queued job's carrier while OUR job is pending/running, else
+        # None. The panel owns no thread: ProcedureEngine runs the work.
+        self._job_runner = None
+        self._job_name = None
+        # See the mixing-volume panel: running_changed fires for every job, so
+        # only a step start under OUR job name means the work is ours.
+        self._job_active = False
+        self._config = None
+        self._last_controller_name = ""
+        self._last_controller_params = {}
+        self._last_plant_params = None
         self._param_fields = {}
 
         root = QVBoxLayout(self)
@@ -90,6 +110,7 @@ class FillTestPanel(QWidget):
         root.addWidget(self._build_target_box())
         root.addWidget(self._build_controller_box())
         root.addWidget(self._build_timing_box())
+        root.addWidget(self._build_active_scheme_box())
         if self._simulate:
             root.addWidget(self._build_plant_box())
         root.addWidget(self._build_run_box())
@@ -98,6 +119,8 @@ class FillTestPanel(QWidget):
 
         self.sample_ready.connect(self._on_sample)
         self.run_finished.connect(self._on_finished)
+        # Set by MainWindow.attach_chart -- borrowed at save time only.
+        self._chart = None
 
     # -- gas + target ---------------------------------------------------------
     def _build_target_box(self):
@@ -181,6 +204,34 @@ class FillTestPanel(QWidget):
                 spin.setToolTip(p.tooltip)
             self.controller_form.addRow(f"{p.label}:", spin)
             self._param_fields[p.key] = spin
+        self._sync_timing_fields(cls)
+
+    def _sync_timing_fields(self, cls):
+        """Pulse-dose schemes time their own cycles (open + settle, both their
+        own params), so Control period is dead for them -- grey it out rather
+        than leave an editable field that changes nothing. PWM switching stays
+        live because the runner still uses it as the mid-pulse safety re-read
+        cadence, but its label stops claiming it switches anything.
+
+        Called from _rebuild_controller_form, which runs once during
+        _build_controller_box -- BEFORE the timing box exists -- hence the
+        hasattr guard."""
+        if not hasattr(self, "period_field"):
+            return
+        is_pulse = getattr(cls, "output_mode", "duty") == "pulse"
+        self.period_field.setEnabled(not is_pulse)
+        if is_pulse:
+            self.period_field.setToolTip(
+                "Not used by a pulse-dose scheme: its cycle length is its own "
+                "pulse time plus its own settle wait, both set above.")
+            self.pwm_switch_field.setToolTip(
+                "For a pulse-dose scheme GCV is held open in ONE contiguous "
+                "pulse, not switched -- this only sets how often SPT is "
+                "re-checked against the absolute pressure ceiling during that "
+                "hold.")
+        else:
+            self.period_field.setToolTip(self._PERIOD_TOOLTIP)
+            self.pwm_switch_field.setToolTip(self._PWM_TOOLTIP)
 
     def _collect_controller(self):
         name = self.controller_combo.currentData()
@@ -188,28 +239,34 @@ class FillTestPanel(QWidget):
         return build_controller(name, **values)
 
     # -- timing -----------------------------------------------------------------
+    # Held as constants because _sync_timing_fields swaps them out for
+    # pulse-scheme wording and has to be able to put them back.
+    _PERIOD_TOOLTIP = (
+        "How often the controller recomputes duty. For a pure on/off "
+        "scheme (Bang-Bang, Hysteresis) this is also the widest a single "
+        "pulse can be, so a shorter period tightens their overshoot "
+        "floor. Fractional-duty schemes (PID, Staged) instead get their "
+        "duty chopped up within the period -- see PWM switching below. "
+        "Pulse-dose schemes ignore this entirely and time their own cycles.")
+    _PWM_TOOLTIP = (
+        "How often GCV actually toggles on/off within a control period "
+        "(clamped to the period). A fractional duty (PID, Staged) is "
+        "realized as many short pulses at this cadence instead of one "
+        "long one, so the manifold's pneumatic response -- not GCV's own "
+        "~20ms switching time -- is what limits how proportional the "
+        "resulting flow looks. Bang-bang/Hysteresis are unaffected: they "
+        "only ever command duty 0 or 1.")
+
     def _build_timing_box(self):
         box = QGroupBox("Timing")
         form = QFormLayout(box)
 
         self.period_field = self._spin(0.05, 300.0, 2.0, 2, " s")
-        self.period_field.setToolTip(
-            "How often the controller recomputes duty. For a pure on/off "
-            "scheme (Bang-Bang, Hysteresis) this is also the widest a single "
-            "pulse can be, so a shorter period tightens their overshoot "
-            "floor. Fractional-duty schemes (PID, Staged) instead get their "
-            "duty chopped up within the period -- see PWM switching below.")
+        self.period_field.setToolTip(self._PERIOD_TOOLTIP)
         form.addRow("Control period:", self.period_field)
 
         self.pwm_switch_field = self._spin(0.02, 300.0, 0.1, 2, " s")
-        self.pwm_switch_field.setToolTip(
-            "How often GCV actually toggles on/off within a control period "
-            "(clamped to the period). A fractional duty (PID, Staged) is "
-            "realized as many short pulses at this cadence instead of one "
-            "long one, so the manifold's pneumatic response -- not GCV's own "
-            "~20ms switching time -- is what limits how proportional the "
-            "resulting flow looks. Bang-bang/Hysteresis are unaffected: they "
-            "only ever command duty 0 or 1.")
+        self.pwm_switch_field.setToolTip(self._PWM_TOOLTIP)
         form.addRow("PWM switching period:", self.pwm_switch_field)
 
         self.tolerance_field = self._spin(0.01, 500.0, 0.5, 3, " Torr")
@@ -282,6 +339,114 @@ class FillTestPanel(QWidget):
         outer.addLayout(form)
         return box
 
+    # -- active scheme (what REAL fills use) ---------------------------------
+    def _build_active_scheme_box(self):
+        """Promote the scheme currently configured above into THE scheme every
+        real fill uses.
+
+        This is the only bridge between this tab and the rest of the app. A test
+        run here is still a scratchpad -- it reads nothing from the saved
+        selection and writes nothing to it -- so tuning stays free-form until
+        the operator deliberately presses the button. What gets captured is the
+        scheme name, every one of its spinbox values, and the three
+        runner-level timings it was tuned against; core/fill_scheme_prefs.py
+        writes them to config/fill_scheme.yaml and core.sensing.dose_to_pressure
+        reads them on every dose thereafter.
+
+        The read-back label is not decoration: it is the operator's only way to
+        know what an Appendix F/G fill is about to do, and it deliberately shows
+        what is ON DISK (re-read after every save), not what the form above
+        happens to contain -- those two differ the entire time someone is
+        tuning, which is exactly when confusing them would be worst."""
+        box = QGroupBox("Active fill scheme (used by ALL real fills)")
+        outer = QVBoxLayout(box)
+
+        note = QLabel(
+            "Every appendix that doses to a pressure (F Add Liquid Reactants, "
+            "G Add Gas Reactants) fills using the scheme saved here — not "
+            "whatever is selected above. Tune above, then save it here to make "
+            "it real. Stored in <code>config/fill_scheme.yaml</code>.")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color: {theme.hint()};")
+        outer.addWidget(note)
+
+        self.active_label = QLabel()
+        self.active_label.setWordWrap(True)
+        self.active_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        outer.addWidget(self.active_label)
+
+        row = QHBoxLayout()
+        self.save_active_btn = QPushButton("Use this scheme for all fills")
+        self.save_active_btn.setToolTip(
+            "Save the scheme selected above, with its current parameter values "
+            "and timing, as the one every real fill uses. Survives restart.")
+        self.save_active_btn.clicked.connect(self._save_active_scheme)
+        row.addWidget(self.save_active_btn, stretch=1)
+
+        self.clear_active_btn = QPushButton("Clear")
+        self.clear_active_btn.setToolTip(
+            "Delete config/fill_scheme.yaml. Real fills then fall back to the "
+            "bang-bang baseline (and say so loudly in the log) until a scheme "
+            "is saved again.")
+        self.clear_active_btn.clicked.connect(self._clear_active_scheme)
+        row.addWidget(self.clear_active_btn)
+        outer.addLayout(row)
+
+        self.refresh_active_scheme()
+        return box
+
+    def refresh_active_scheme(self):
+        """Re-read config/fill_scheme.yaml and show what real fills will do.
+        Any repair or fallback the loader had to perform is shown here too --
+        the operator finds out on this tab, not halfway through a procedure."""
+        active = fill_scheme_prefs.load()
+        lines = [f"<b>{active.headline()}</b>"]
+        if not active.is_fallback:
+            lines.append(active.params_text())
+            lines.append(active.timing_text())
+        else:
+            lines.append("Real fills use the bang-bang baseline until a scheme "
+                         "is saved — expect overshoot.")
+        for n in active.notes:
+            lines.append(f"⚠ {n}")
+        self.active_label.setText("<br>".join(lines))
+        self.active_label.setStyleSheet(
+            f"color: {theme.warning()};" if (active.is_fallback or active.notes)
+            else f"color: {theme.success()};")
+
+    def _save_active_scheme(self):
+        name = self.controller_combo.currentData()
+        values = {k: spin.value() for k, spin in self._param_fields.items()}
+        try:
+            path = fill_scheme_prefs.save(
+                name, values,
+                period_sec=self.period_field.value(),
+                pwm_switch_sec=self.pwm_switch_field.value(),
+                settle_periods=self.settle_periods_field.value())
+        except (ValueError, OSError) as e:
+            QMessageBox.warning(self, "Could not save active scheme", str(e))
+            return
+        self.refresh_active_scheme()
+        active = fill_scheme_prefs.load()
+        self._log(f"Active fill scheme saved: {active.describe()} -> {path}")
+        QMessageBox.information(
+            self, "Active fill scheme saved",
+            f"Every real fill (Appendix F/G) will now use:\n\n"
+            f"{active.headline()}\n{active.params_text()}\n{active.timing_text()}\n\n"
+            f"Saved to {path}.")
+
+    def _clear_active_scheme(self):
+        if QMessageBox.question(
+                self, "Clear active fill scheme",
+                "Delete config/fill_scheme.yaml?\n\nReal fills will fall back to "
+                "the bang-bang baseline (which overshoots) until a scheme is "
+                "saved again.") != QMessageBox.Yes:
+            return
+        fill_scheme_prefs.clear()
+        self.refresh_active_scheme()
+        self._log("Active fill scheme cleared -- real fills fall back to "
+                  f"'{fill_scheme_prefs.FALLBACK_SCHEME}'.")
+
     # -- run box ----------------------------------------------------------
     def _build_run_box(self):
         box = QGroupBox("Run")
@@ -352,68 +517,94 @@ class FillTestPanel(QWidget):
         )
 
     def _start(self):
-        if self._runner is not None:
-            return
-        if self._engine.is_running:
-            QMessageBox.warning(
-                self, "Automation running",
-                "An automation job is currently running. Wait for it to finish "
-                "(or abort it from Control Center) before starting a fill test.")
-            return
+        """Queue the fill test. It does NOT start here.
+
+        This tab used to own a thread and take hw.actuation_lock itself, which
+        is why it had to refuse whenever automation was running -- and why the
+        engine had to refuse whenever this tab held the hardware. It is now a
+        Job on the same queue as everything else: it runs when the hardware is
+        free, and it can be lined up behind a recipe instead of retried by
+        hand. See procedures/fill_test_job.py."""
         try:
             cfg = self._collect_config()
         except ValueError as e:
             QMessageBox.warning(self, "Invalid settings", str(e))
             return
+        self._config = cfg
 
         controller = self._collect_controller()
         plant = self._collect_plant()
-        time_scale = self.time_scale_field.value() if plant is not None else 1.0
+        # Captured now, for the saved run record: the widgets can be edited
+        # while the job sits in the queue, so reading them at save time would
+        # record settings the run never used.
+        self._last_controller_name = controller.name
+        self._last_controller_params = dict(controller.values)
+        self._last_plant_params = (
+            None if plant is None else
+            {"fill_gain_torr_per_sec": plant.fill_gain_torr_per_sec,
+             "leak_torr_per_sec": plant.leak_torr_per_sec,
+             "lag_tau_sec": plant.lag_tau_sec,
+             "dead_time_sec": plant.dead_time_sec,
+             "noise_std_torr": plant.noise_std_torr})
 
-        self._runner = FillTestRunner(
-            self._hw, cfg, controller, plant=plant, time_scale=time_scale,
-            log_fn=self._log, narrate_fn=self._log,
+        self._job_runner = FillTestJobRunner(
+            cfg, controller, plant=plant, log_fn=self._log,
             sample_fn=self.sample_ready.emit,
             gcv_state_fn=self.gcv_state_changed.emit)
+        job = build_fill_test_job(cfg, controller, self._job_runner)
+        self._job_name = job.name
+        self._job_active = False
 
-        self._log(f"Starting fill test: {cfg.supply_valve} -> "
+        self._log(f"Queued fill test: {cfg.supply_valve} -> "
                   f"{cfg.target_pressure_torr:g} Torr via {controller.name}"
                   + (" [simulated plant]" if plant is not None else ""))
+        self._engine.enqueue_job(job)
         self.run_started.emit(cfg.target_pressure_torr, cfg.tolerance_torr)
-        self.summary_label.setText("Running...")
-        self.status_label.setText("Running...")
+        self.summary_label.setText("Queued...")
+        self.status_label.setText(
+            "Queued — see the Job Queue panel. It starts when the hardware "
+            "is free; abort it from there or with Stop.")
         self.status_label.setStyleSheet("")
-        self.start_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
-        self.running_changed.emit(True)
-
-        self._thread = threading.Thread(target=self._run_worker, daemon=True,
-                                        name="fill-test")
-        self._thread.start()
 
     @property
     def is_running(self) -> bool:
-        return self._runner is not None
-
-    def _run_worker(self):
-        result = self._runner.run()
-        self.run_finished.emit(result)
+        """Whether OUR job is the one the engine is running. This panel no
+        longer owns a thread."""
+        return bool(self._job_name) and self._engine.is_running
 
     def _stop(self):
-        if self._runner is not None:
-            self._runner.request_abort()
-            self.status_label.setText("Stopping...")
-            self.stop_btn.setEnabled(False)
+        """Abort through the engine, which owns the running step."""
+        self._engine.abort_current_subprocess()
+        self.status_label.setText("Abort requested...")
+        self.stop_btn.setEnabled(False)
+
+    def on_engine_step_started(self, job_name, step_name):
+        """Live progress for the queued fill test, so this tab stays the place
+        you watch the run from even though the engine drives it."""
+        if job_name != self._job_name:
+            return
+        self._job_active = True
+        self.status_label.setText(f"Running — {step_name}")
+        self.status_label.setStyleSheet("")
 
     def on_engine_running_changed(self, running):
-        """Wired by MainWindow to the engine bridge: a fill test and queued
-        automation must never run at once (see the module docstring)."""
-        if running:
-            self.start_btn.setEnabled(False)
-            self.start_btn.setToolTip("Automation is running -- wait for it to finish.")
-        elif self._runner is None:
-            self.start_btn.setEnabled(True)
-            self.start_btn.setToolTip("")
+        """Wired by MainWindow to the engine bridge. Queuing is always allowed
+        now, so this only tracks whether OUR job is the running one -- for the
+        Stop button, and to publish the result when it finishes."""
+        ours = bool(running and self._job_active)
+        self.stop_btn.setEnabled(ours)
+        self.running_changed.emit(ours)
+        if not running and self._job_runner is not None and self._job_active:
+            job_runner, self._job_runner = self._job_runner, None
+            self._job_name = None
+            self._job_active = False
+            if job_runner.result is not None:
+                self.run_finished.emit(job_runner.result)
+            else:
+                # Aborted or failed before the dosing step produced one.
+                self.status_label.setText(
+                    "Stopped before dosing completed — see the log.")
+                self.summary_label.setText("No result.")
 
     # -- signal handlers ------------------------------------------------------
     def _on_sample(self, sample):
@@ -421,11 +612,73 @@ class FillTestPanel(QWidget):
             f"t={sample.t:6.1f}s   pressure={sample.pressure if sample.pressure is not None else float('nan'):7.2f} Torr"
             f"   duty={sample.duty:4.2f}   target={sample.target:g} Torr")
 
+    def attach_chart(self, chart):
+        """MainWindow owns the chart widget; this panel borrows its figure when
+        a run finishes so the trace can be saved next to the settings that
+        produced it."""
+        self._chart = chart
+
+    def _save_artifacts(self, result):
+        """Persist the trace AND the parameters behind it.
+
+        A fill-test chart cannot be read six weeks later without knowing the
+        scheme, its gains, the control period and whether it ran against real
+        gas or the simulated plant -- so all of that is written beside the
+        PNG. Never raises: the run really happened, and a failed disk write
+        must not be reported as a failed test."""
+        cfg = self._config
+        if cfg is None:
+            return
+        params = {
+            "test": "fill_test",
+            "supply_valve": cfg.supply_valve,
+            "target_pressure_torr": cfg.target_pressure_torr,
+            "scheme": self._last_controller_name,
+            "scheme_params": dict(self._last_controller_params or {}),
+            "timing": {
+                "period_sec": cfg.period_sec,
+                "pwm_switch_sec": cfg.pwm_switch_sec,
+                "tolerance_torr": cfg.tolerance_torr,
+                "settle_periods": cfg.settle_periods,
+                "manifold_fill_wait_sec": cfg.manifold_fill_wait_sec,
+                "timeout_sec": cfg.timeout_sec,
+            },
+            "simulated_plant": self._last_plant_params,
+            "result": {
+                "stopped_reason": result.stopped_reason,
+                "reached_target": result.reached_target,
+                "final_pressure_torr": result.final_pressure_torr,
+                "peak_pressure_torr": result.peak_pressure_torr,
+                "overshoot_torr": result.overshoot_torr,
+                "overshoot_pct": result.overshoot_pct,
+                "time_to_target_sec": result.time_to_target_sec,
+                "settle_time_sec": result.settle_time_sec,
+                "samples": len(result.samples),
+                "error_message": result.error_message,
+            },
+        }
+        figure = getattr(self._chart, "figure", None)
+        out = run_artifacts.save_fill_test_run(
+            params, figure=figure, label=self._last_controller_name)
+        if out.get("error"):
+            self._log(f"Could not save fill-test artifacts: {out['error']}")
+        elif out.get("png"):
+            self._log(f"Saved trace + parameters: {out['png'].name} / "
+                      f"{out['json'].name} in {out['png'].parent}")
+        elif out.get("json"):
+            self._log(f"Saved parameters: {out['json']}")
+
     def _on_finished(self, result):
-        self._runner = None
-        self.start_btn.setEnabled(not self._engine.is_running)
+        # Start stays enabled: queuing another test while one runs is allowed
+        # now, which is the point of going through the queue.
+        self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.running_changed.emit(False)
+        if self._chart is not None:
+            # Flush pending points first: the chart batches at 10Hz, so an
+            # unflushed figure would be saved missing its last samples.
+            self._chart.flush_now()
+        self._save_artifacts(result)
 
         headline = _STOP_REASON_TEXT.get(result.stopped_reason, result.stopped_reason)
         self.status_label.setText(headline)

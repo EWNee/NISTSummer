@@ -4,10 +4,29 @@ logs/
 lab_notes.md
 .hardware.lock
 # Captured DPT pressure traces (data/dpt/*.csv) -- raw run output.
-data/
+data/*
+
+# ...EXCEPT the measured mixing-line volume factor, which is not run output at
+# all: it is a CALIBRATION of the apparatus (see core/mixing_volume.py), and a
+# fill scheme is meant to read it to overfill in anticipation of the pressure
+# drop mixing causes. Same reasoning as relay_map.yaml below -- it describes the
+# shared rig, not one machine. Hidden, a fresh clone would silently fall back to
+# "no dead volume" and every fill would land low, with nothing in history saying
+# when the rig was last actually measured. It lives under data/ only because
+# that is where the code writes it.
+!data/mixing_volume.json
 
 # config/relay_map.yaml is deliberately NOT ignored. It records how the bench is
 # actually wired, which is a fact about the shared rig, not about one machine --
 # if it were hidden, a fresh clone would silently drive the wrong relays. Leaving
 # it visible in `git status` forces a conscious choice about committing it.
+#
+# config/fill_scheme.yaml is NOT ignored for the same reason. It is the control
+# scheme and tuned parameter values every real fill runs (core/fill_scheme_prefs
+# .py), i.e. a property of the valve and plumbing that were tuned against, and
+# it is provenance for any data taken with it: knowing which scheme was active
+# for a given run is part of knowing what the run means. The trade-off accepted
+# here is that two people editing it produce a merge conflict -- which is the
+# visible, fixable failure. The alternative failure (a teammate's fills quietly
+# using different tuning than yours, with no record) is the invisible one.
 

@@ -91,6 +91,25 @@ class LabNotesPanel(QGroupBox):
         prefix = "\n" if self.editor.toPlainText() else ""
         self.editor.insertPlainText(f"{prefix}\n{stamp}\n")
 
+    def append_entry(self, text: str):
+        """Append a block another tab produced (e.g. a Mixing Volume result) to
+        the end of the notes, and save it immediately.
+
+        It goes through the EDITOR rather than straight to lab_notes.md on
+        purpose: this panel holds the file's contents in memory and rewrites
+        the whole file on save, so anything appended behind its back would be
+        silently overwritten by the next autosave. Immediate flush (rather than
+        waiting out the debounce) because a measurement summary is exactly the
+        kind of data that shouldn't depend on the app closing cleanly."""
+        if not text:
+            return
+        cursor = self.editor.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.editor.setTextCursor(cursor)
+        prefix = "\n\n" if self.editor.toPlainText().strip() else ""
+        self.editor.insertPlainText(f"{prefix}{text}\n")
+        self.flush()
+
     # -- save --------------------------------------------------------------
     def _on_text_changed(self):
         self._dirty = True

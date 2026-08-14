@@ -191,6 +191,12 @@ class ProcedureEngine:
     def _run_job_locked(self, job):
         self._set_running(True, job)
         self.ctx.clear_abort()
+        # Step results are per-job: a measurement job's recorder steps read what
+        # THIS job's appendices returned, and carrying a previous job's numbers
+        # into the next one is exactly the sort of stale-data bug that would be
+        # invisible in the output.
+        self.ctx.step_results = {}
+        self.ctx.last_step_result = None
 
         # Per-job timing overrides (from the Recipe Builder) are applied only
         # for this job's duration, then restored -- safe because the worker
@@ -253,13 +259,24 @@ class ProcedureEngine:
         return True
 
     def _dispatch(self, step):
+        """Run one step and KEEP what it returned.
+
+        Appendices return their measurements (Appendix D its achieved vacuum, G
+        its settled fill pressure, E its settled post-mix pressure). Recording
+        them on the context is what lets a later step in the same job read a
+        number an earlier step measured, instead of re-reading the sensor and
+        getting a different, later value. See core.context.RunContext.
+        step_results."""
         if step.kind == "appendix":
             entry = APPENDIX_MAP[step.ref]
-            entry.run(self.hw, self.ctx, **step.params)
+            result = entry.run(self.hw, self.ctx, **step.params)
         elif step.run is not None:
-            step.run(self.hw, self.ctx, **step.params)
+            result = step.run(self.hw, self.ctx, **step.params)
         else:
             raise ValueError(f"Step {step.name!r} has no runnable action.")
+        self.ctx.step_results[step.id] = result
+        self.ctx.last_step_result = result
+        return result
 
     def _default_state_gate(self, skip_check, *, when, step) -> bool:
         """Run a default-state check. Returns True to continue, False to abort.
