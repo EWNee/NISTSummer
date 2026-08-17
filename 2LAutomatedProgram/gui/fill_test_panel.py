@@ -73,6 +73,10 @@ _STOP_REASON_TEXT = {
 class FillTestPanel(QWidget):
     sample_ready = Signal(object)          # FillSample, once per control period
     gcv_state_changed = Signal(float, bool)  # t, is_on -- every actual relay transition
+    pressure_sample_ready = Signal(float, object)  # t, pressure -- every SPT re-read
+                                            # (real hardware only; see FillTestRunner's
+                                            # pressure_sample_fn), so the chart's SPT
+                                            # trace updates between control periods too
     run_started = Signal(float, float)     # target_torr, tolerance_torr
     run_finished = Signal(object)          # FillTestResult
     running_changed = Signal(bool)         # for MainWindow to lock manual control etc.
@@ -565,7 +569,8 @@ class FillTestPanel(QWidget):
         self._job_runner = FillTestJobRunner(
             cfg, controller, plant=plant, log_fn=self._log,
             sample_fn=self.sample_ready.emit,
-            gcv_state_fn=self.gcv_state_changed.emit)
+            gcv_state_fn=self.gcv_state_changed.emit,
+            pressure_sample_fn=self.pressure_sample_ready.emit)
         job = build_fill_test_job(cfg, controller, self._job_runner)
         self._job_name = job.name
         self._job_active = False

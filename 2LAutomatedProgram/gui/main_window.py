@@ -172,6 +172,11 @@ class MainWindow(QMainWindow):
         self.fill_test.sample_ready.connect(
             lambda s: self.fill_test_chart.add_sample(s.t, s.pressure, s.duty))
         self.fill_test.gcv_state_changed.connect(self.fill_test_chart.add_gcv_event)
+        # Fires between control-period samples on real hardware (see
+        # FillTestRunner's pressure_sample_fn), so the SPT trace updates at
+        # the sensor's own re-read cadence instead of only when the
+        # controller recomputes duty.
+        self.fill_test.pressure_sample_ready.connect(self.fill_test_chart.add_pressure_reading)
         self.fill_test.run_finished.connect(lambda _r: self.fill_test_chart.flush_now())
         # The panel needs the chart to SAVE it alongside the run's
         # parameters -- a trace is uninterpretable without the settings

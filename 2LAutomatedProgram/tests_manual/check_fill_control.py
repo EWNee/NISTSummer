@@ -395,7 +395,7 @@ def main():
 
     # -- ...but NEVER mid-pulse -- only AT pulse boundaries -------------------
     # The check above uses a plant, which was already a no-op for the
-    # parent's mid-hold re-reads (see _mid_pulse_ceiling_check) -- it doesn't
+    # parent's mid-hold re-reads (see _mid_read_check) -- it doesn't
     # exercise this at all. Needs REAL elapsed time (no plant, no skip_waits),
     # since that's the only path FillTestRunner._hold's periodic mid-hold
     # checks were ever live on -- hence _OpenDurationValve/_OpenDurationSensor

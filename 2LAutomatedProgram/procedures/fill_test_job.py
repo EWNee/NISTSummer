@@ -29,9 +29,9 @@ reading), valve-closed-on-every-exit-path, and abort responsiveness, with the
 PWM/pulse actuation math still existing exactly once.
 
 WHAT THE TAB KEEPS. Live samples still stream to the chart: the runner's
-sample_fn/gcv_state_fn callbacks are wired the same way, they just fire from
-the engine's worker thread instead of a thread this panel owned. The Qt side
-already marshals them.
+sample_fn/gcv_state_fn/pressure_sample_fn callbacks are wired the same way,
+they just fire from the engine's worker thread instead of a thread this panel
+owned. The Qt side already marshals them.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ class FillTestJobRunner:
     """
 
     def __init__(self, config, controller, *, plant=None, log_fn=None,
-                 sample_fn=None, gcv_state_fn=None):
+                 sample_fn=None, gcv_state_fn=None, pressure_sample_fn=None):
         self.config = config
         self.controller = controller
         self.plant = plant
@@ -58,6 +58,7 @@ class FillTestJobRunner:
         self._log = log_fn or (lambda m: None)
         self._sample_fn = sample_fn or (lambda s: None)
         self._gcv_state_fn = gcv_state_fn or (lambda t, on: None)
+        self._pressure_sample_fn = pressure_sample_fn or (lambda t, p: None)
         self._runner = None
         self._opened = False
 
@@ -90,6 +91,7 @@ class FillTestJobRunner:
             hw, cfg, self.controller, plant=self.plant,
             log_fn=self._log, narrate_fn=ctx.narrate,
             sample_fn=self._sample_fn, gcv_state_fn=self._gcv_state_fn,
+            pressure_sample_fn=self._pressure_sample_fn,
             # The engine owns aborting. abort_check_fn's contract is "RAISES if
             # the run should stop", which is exactly ctx.check_abort -- so an
             # abort from the Job Queue panel propagates as the same

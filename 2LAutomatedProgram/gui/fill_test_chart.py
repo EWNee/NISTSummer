@@ -17,6 +17,16 @@ Incremental updates, not full redraws: samples are appended to the line data
 and a throttling QTimer (10 Hz) does the actual `draw_idle()`, so a short
 control period (many samples/sec) can't make the chart the bottleneck the way
 a from-scratch redraw would.
+
+THE SPT TRACE UPDATES FASTER THAN THE CONTROL PERIOD. `add_sample` (one point
+per period/cycle -- whenever the controller recomputes duty) and
+`add_pressure_reading` (fired from FillTestRunner's pressure_sample_fn, at
+`pwm_switch_sec` cadence on real hardware -- see its docstring) both feed the
+SAME pressure line, so the trace shows every actual SPT re-read, not just the
+readings that happened to coincide with a solenoid command. Duty and GCV state
+are still only meaningful at their own cadences (a duty is one number per
+period; a relay transition is a discrete event) so `_duty`/`_gcv_t` stay on
+their own timestamp arrays -- only the pressure trace gets the denser one.
 """
 
 from __future__ import annotations
@@ -54,8 +64,12 @@ class FillTestChart(QWidget):
             3, 1, sharex=True, height_ratios=[3, 1, 1])
 
         self._t: list[float] = []
-        self._p: list[float] = []
         self._duty: list[float] = []
+        # Pressure has its own timestamp array, denser than _t: every
+        # add_sample() point lands here too, but so does every reading from
+        # add_pressure_reading() in between -- see the module docstring.
+        self._pt: list[float] = []
+        self._pp: list[float] = []
         self._gcv_t: list[float] = []
         self._gcv_state: list[float] = []
         self._prev_t: list[float] = []
@@ -95,11 +109,12 @@ class FillTestChart(QWidget):
     # -- public ---------------------------------------------------------------
     def start_run(self, *, target_torr: float, tolerance_torr: float):
         """Fade the just-finished trace to grey and clear the live one."""
-        if self._t:
-            self._prev_t, self._prev_p = list(self._t), list(self._p)
+        if self._pt:
+            self._prev_t, self._prev_p = list(self._pt), list(self._pp)
             self.line_prev.set_data(self._prev_t, self._prev_p)
 
-        self._t, self._p, self._duty = [], [], []
+        self._t, self._duty = [], []
+        self._pt, self._pp = [], []
         self._gcv_t, self._gcv_state = [], []
         self.line_p.set_data([], [])
         self.line_duty.set_data([], [])
@@ -115,8 +130,23 @@ class FillTestChart(QWidget):
 
     def add_sample(self, t: float, pressure, duty: float):
         self._t.append(t)
-        self._p.append(pressure if pressure is not None else float("nan"))
         self._duty.append(duty)
+        self._pt.append(t)
+        self._pp.append(pressure if pressure is not None else float("nan"))
+        self._dirty = True
+
+    def add_pressure_reading(self, t: float, pressure):
+        """A pressure-only point BETWEEN control-period samples -- wired to
+        FillTestRunner's pressure_sample_fn, which fires every time SPT is
+        actually re-read on real hardware (see its docstring), much more
+        often than once per solenoid command. `pressure is None` (a dead
+        sensor mid-hold) is dropped rather than plotted as a gap-causing NaN,
+        since add_sample already reports a real None reading once per
+        period."""
+        if pressure is None:
+            return
+        self._pt.append(t)
+        self._pp.append(pressure)
         self._dirty = True
 
     def add_gcv_event(self, t: float, is_on: bool):
@@ -130,7 +160,8 @@ class FillTestChart(QWidget):
         self._dirty = True
 
     def clear(self):
-        self._t, self._p, self._duty = [], [], []
+        self._t, self._duty = [], []
+        self._pt, self._pp = [], []
         self._gcv_t, self._gcv_state = [], []
         self._prev_t, self._prev_p = [], []
         self.line_p.set_data([], [])
@@ -144,7 +175,7 @@ class FillTestChart(QWidget):
         if not self._dirty:
             return
         self._dirty = False
-        self.line_p.set_data(self._t, self._p)
+        self.line_p.set_data(self._pt, self._pp)
         self.line_duty.set_data(self._t, self._duty)
         self.line_gcv.set_data(self._gcv_t, self._gcv_state)
         for ax in (self.ax_p, self.ax_duty):

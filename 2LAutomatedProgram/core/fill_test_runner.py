@@ -181,7 +181,7 @@ class FillTestRunner:
     def __init__(self, hw, config: FillTestConfig, controller, *, plant=None,
                  time_scale: float = 1.0, skip_waits: bool = False,
                  log_fn=None, narrate_fn=None, sample_fn=None, gcv_state_fn=None,
-                 abort_check_fn=None):
+                 pressure_sample_fn=None, abort_check_fn=None):
         """
         :param hw: the shared Hardware registry (same instance the engine uses).
                    May be None when only dose_only() will be called -- that path
@@ -208,6 +208,21 @@ class FillTestRunner:
                           like `sample_fn`; a duty of e.g. 0.3 shows up as
                           repeated short on/off pulses rather than one flat
                           "on" span. Same threading note as sample_fn.
+        :param pressure_sample_fn: callable(t, pressure) -- fired every time
+                          SPT is actually re-read on real hardware, which is
+                          much more often than once per control period: see
+                          `_hold`/`_mid_read_check`, reused for both the
+                          mid-period safety re-reads within a PWM period and
+                          the mid-hold re-reads during a pulse scheme's open/
+                          settle waits (already happening for the ceiling
+                          check; this just also reports the reading). This is
+                          what lets a live chart update the pressure trace at
+                          `pwm_switch_sec` cadence instead of only when the
+                          controller recomputes duty. No-op on a simulated
+                          plant, which only advances via plant.step() once per
+                          period/cycle -- an extra mid-period read there would
+                          just be a stale value, not new information. Same
+                          threading note as sample_fn.
         :param abort_check_fn: optional callable that RAISES if the run should
                           stop. This is how a procedure's own abort reaches the
                           dosing loop: core.sensing.dose_to_pressure passes
@@ -230,6 +245,7 @@ class FillTestRunner:
         self._narrate = narrate_fn or (lambda m: None)
         self._sample_fn = sample_fn or (lambda s: None)
         self._gcv_state_fn = gcv_state_fn or (lambda t, on: None)
+        self._pressure_sample_fn = pressure_sample_fn or (lambda t, p: None)
         self._abort_check_fn = abort_check_fn
         self._abort = threading.Event()
 
@@ -521,34 +537,25 @@ class FillTestRunner:
     def _pulse(self, gcv, duty, period_sec, switch_sec, spt, period_start):
         """Realize one period's duty as repeated short on/off cycles at
         `switch_sec` cadence, rather than a single open/close pulse -- see the
-        module docstring's PWM REALIZATION note. duty 0 and 1 are handled as a
-        single hold each way, since there's nothing to chop up at either
-        extreme.
+        module docstring's PWM REALIZATION note. duty 0 and 1 have nothing to
+        chop up (the relay just holds), but the period is still slept through
+        `_hold` rather than one long sleep, so they get the same mid-period
+        re-reads the fractional case does -- see `_hold`.
 
         Every actual relay transition is reported to `_gcv_state_fn` with its
         timestamp (seconds since dosing began, `period_start` + offset within
         this period) -- that's the real on/off chatter a duty of e.g. 0.3
         produces, not just "on for the whole period".
-
-        On real hardware (self.plant is None) this also re-reads SPT and
-        checks it against ABSOLUTE_PRESSURE_CEILING_TORR at `switch_sec`
-        cadence (~0.1s default) rather than waiting for the once-per-period
-        check in run()'s main loop -- period_sec can be several seconds, and
-        the ceiling is the one thing here that shouldn't wait that long to be
-        noticed. Simulated-plant runs skip this: the plant only advances via
-        plant.step() once per period, so an extra mid-period read would just
-        return a stale value, and run()'s post-pulse check already covers it.
         """
         if duty <= 0.0:
             gcv.default()
             self._gcv_state_fn(period_start, False)
-            self._interruptible_sleep(period_sec / self.time_scale)
+            self._hold(period_sec, spt, gcv, period_start)
             return
         if duty >= 1.0:
             gcv.elevate()
             self._gcv_state_fn(period_start, True)
-            self._interruptible_sleep(period_sec / self.time_scale)
-            self._mid_pulse_ceiling_check(spt, gcv)
+            self._hold(period_sec, spt, gcv, period_start)
             return
 
         switch_sec = min(switch_sec, period_sec) if switch_sec > 0 else period_sec
@@ -564,7 +571,7 @@ class FillTestRunner:
             gcv.default()
             self._gcv_state_fn(t_cursor + on_t, False)
             self._interruptible_sleep(off_t / self.time_scale)
-            self._mid_pulse_ceiling_check(spt, gcv)
+            self._mid_read_check(spt, gcv, t_cursor + this_switch)
             remaining -= this_switch
             t_cursor += this_switch
 
@@ -586,30 +593,47 @@ class FillTestRunner:
         if open_sec > 0:
             gcv.elevate()
             self._gcv_state_fn(cycle_start, True)
-            self._hold(open_sec, spt, gcv)
+            self._hold(open_sec, spt, gcv, cycle_start)
         gcv.default()
         self._gcv_state_fn(cycle_start + open_sec, False)
-        self._hold(settle_sec, spt, gcv)
+        self._hold(settle_sec, spt, gcv, cycle_start + open_sec)
 
-    def _hold(self, seconds, spt, gcv):
+    def _hold(self, seconds, spt, gcv, t_start):
         """Sleep `seconds` (time-scaled) without leaving the ceiling unchecked
-        for longer than one `pwm_switch_sec` slice on real hardware."""
+        -- or the pressure trace un-updated -- for longer than one
+        `pwm_switch_sec` slice on real hardware. `t_start` is this hold's own
+        start time (seconds since dosing began); each slice's re-read is
+        reported at its own timestamp, not just once at the end, which is what
+        lets a live chart follow the pressure between solenoid commands
+        instead of only when one is issued."""
         check_sec = self.config.pwm_switch_sec
         if check_sec <= 0 or self.plant is not None or self.skip_waits:
             self._interruptible_sleep(seconds / self.time_scale)
-            self._mid_pulse_ceiling_check(spt, gcv)
+            self._mid_read_check(spt, gcv, t_start + seconds)
             return
         remaining = seconds
+        t = t_start
         while remaining > 1e-9:
             slice_sec = min(check_sec, remaining)
             self._interruptible_sleep(slice_sec / self.time_scale)
-            self._mid_pulse_ceiling_check(spt, gcv)
+            t += slice_sec
+            self._mid_read_check(spt, gcv, t)
             remaining -= slice_sec
 
-    def _mid_pulse_ceiling_check(self, spt, gcv):
+    def _mid_read_check(self, spt, gcv, t):
+        """Re-read SPT at `t` (seconds since dosing began), report it to
+        `_pressure_sample_fn` for the live chart, and check it against the
+        absolute ceiling -- all off ONE read, so a faster-updating pressure
+        trace doesn't cost the sensor an extra poll on top of the existing
+        safety re-read. No-op on a simulated plant: it only advances via
+        plant.step() once per period/cycle, so a read here would just return
+        a stale value, not new information (see the module docstring's
+        SIMULATED PLANT note)."""
         if self.plant is not None:
             return
-        self._check_ceiling(self._read(spt), gcv)
+        pressure = self._read(spt)
+        self._pressure_sample_fn(t, pressure)
+        self._check_ceiling(pressure, gcv)
 
     # -- safety ceiling ------------------------------------------------------
     def _check_ceiling(self, pressure, gcv):
@@ -762,10 +786,12 @@ class PulseCharacterizationRunner(FillTestRunner):
         plant-or-real-sensor branch."""
         return self._initial_reading(spt)
 
-    def _hold(self, seconds, spt, gcv):
+    def _hold(self, seconds, spt, gcv, t_start):
         """Overrides FillTestRunner._hold: sleep the full duration WITHOUT
-        the parent's periodic mid-hold ceiling re-reads. Pressure is checked
-        only AT PULSE BOUNDARIES here -- once after each pulse completes, in
+        the parent's periodic mid-hold ceiling/pressure re-reads (`t_start`
+        is accepted only to keep the override's signature compatible with the
+        parent's -- it's unused here). Pressure is checked only AT PULSE
+        BOUNDARIES here -- once after each pulse completes, in
         characterize_one_pulse's own _check_ceiling(after, gcv) call below,
         and again by the caller's between-trial evacuation check
         (procedures/pulse_characterization_job.py) -- never partway through a
