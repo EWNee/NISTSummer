@@ -1,0 +1,8665 @@
+{
+  "app": "opnpnid",
+  "version": 3,
+  "componentScale": 3,
+  "scene": {
+    "points": [
+      {
+        "id": "pt_1e",
+        "x": 920,
+        "y": -760
+      },
+      {
+        "id": "pt_1g",
+        "x": 920,
+        "y": -590
+      },
+      {
+        "id": "pt_1h",
+        "x": 920,
+        "y": -650
+      },
+      {
+        "id": "pt_basemif",
+        "x": 920,
+        "y": -418
+      },
+      {
+        "id": "pt_basemig",
+        "x": 920,
+        "y": -502
+      },
+      {
+        "id": "pt_basemik",
+        "x": 920,
+        "y": -342
+      },
+      {
+        "id": "pt_basemil",
+        "x": 920,
+        "y": -258
+      },
+      {
+        "id": "pt_basemmp",
+        "x": 920,
+        "y": -142
+      },
+      {
+        "id": "pt_basemmq",
+        "x": 920,
+        "y": -58
+      },
+      {
+        "id": "pt_basemms",
+        "x": 1040,
+        "y": -760
+      },
+      {
+        "id": "pt_basemmu",
+        "x": 1040,
+        "y": -590
+      },
+      {
+        "id": "pt_basemmv",
+        "x": 1040,
+        "y": -650
+      },
+      {
+        "id": "pt_basemmx",
+        "x": 1040,
+        "y": -418
+      },
+      {
+        "id": "pt_basemmy",
+        "x": 1040,
+        "y": -502
+      },
+      {
+        "id": "pt_basemn0",
+        "x": 1040,
+        "y": -342
+      },
+      {
+        "id": "pt_basemn1",
+        "x": 1040,
+        "y": -258
+      },
+      {
+        "id": "pt_basemn3",
+        "x": 1040,
+        "y": -142
+      },
+      {
+        "id": "pt_basemn4",
+        "x": 1040,
+        "y": -58
+      },
+      {
+        "id": "pt_basemna",
+        "x": 1160,
+        "y": -760
+      },
+      {
+        "id": "pt_basemnc",
+        "x": 1160,
+        "y": -590
+      },
+      {
+        "id": "pt_basemnd",
+        "x": 1160,
+        "y": -650
+      },
+      {
+        "id": "pt_basemnf",
+        "x": 1160,
+        "y": -418
+      },
+      {
+        "id": "pt_basemng",
+        "x": 1160,
+        "y": -502
+      },
+      {
+        "id": "pt_basemni",
+        "x": 1160,
+        "y": -342
+      },
+      {
+        "id": "pt_basemnj",
+        "x": 1160,
+        "y": -258
+      },
+      {
+        "id": "pt_basemnl",
+        "x": 1160,
+        "y": -142
+      },
+      {
+        "id": "pt_basemnm",
+        "x": 1160,
+        "y": -58
+      },
+      {
+        "id": "pt_basemno",
+        "x": 1280,
+        "y": -760
+      },
+      {
+        "id": "pt_basemnq",
+        "x": 1280,
+        "y": -590
+      },
+      {
+        "id": "pt_basemnr",
+        "x": 1280,
+        "y": -650
+      },
+      {
+        "id": "pt_basemnt",
+        "x": 1280,
+        "y": -418
+      },
+      {
+        "id": "pt_basemnu",
+        "x": 1280,
+        "y": -502
+      },
+      {
+        "id": "pt_basemnw",
+        "x": 1280,
+        "y": -342
+      },
+      {
+        "id": "pt_basemnx",
+        "x": 1280,
+        "y": -258
+      },
+      {
+        "id": "pt_basemnz",
+        "x": 1280,
+        "y": -142
+      },
+      {
+        "id": "pt_basemo0",
+        "x": 1280,
+        "y": -58
+      },
+      {
+        "id": "pt_basemoa",
+        "x": 1400,
+        "y": -760
+      },
+      {
+        "id": "pt_basemoc",
+        "x": 1400,
+        "y": -590
+      },
+      {
+        "id": "pt_basemod",
+        "x": 1400,
+        "y": -650
+      },
+      {
+        "id": "pt_basemof",
+        "x": 1400,
+        "y": -418
+      },
+      {
+        "id": "pt_basemog",
+        "x": 1400,
+        "y": -502
+      },
+      {
+        "id": "pt_basemoi",
+        "x": 1400,
+        "y": -342
+      },
+      {
+        "id": "pt_basemoj",
+        "x": 1400,
+        "y": -258
+      },
+      {
+        "id": "pt_basemol",
+        "x": 1400,
+        "y": -142
+      },
+      {
+        "id": "pt_basemom",
+        "x": 1400,
+        "y": -58
+      },
+      {
+        "id": "pt_basemoo",
+        "x": 1520,
+        "y": -760
+      },
+      {
+        "id": "pt_basemoq",
+        "x": 1520,
+        "y": -590
+      },
+      {
+        "id": "pt_basemor",
+        "x": 1520,
+        "y": -650
+      },
+      {
+        "id": "pt_basemot",
+        "x": 1520,
+        "y": -418
+      },
+      {
+        "id": "pt_basemou",
+        "x": 1520,
+        "y": -502
+      },
+      {
+        "id": "pt_basemow",
+        "x": 1520,
+        "y": -342
+      },
+      {
+        "id": "pt_basemox",
+        "x": 1520,
+        "y": -258
+      },
+      {
+        "id": "pt_basemoz",
+        "x": 1520,
+        "y": -142
+      },
+      {
+        "id": "pt_basemp0",
+        "x": 1520,
+        "y": -58
+      },
+      {
+        "id": "pt_basemp2",
+        "x": 1640,
+        "y": -760
+      },
+      {
+        "id": "pt_basemp4",
+        "x": 1640,
+        "y": -590
+      },
+      {
+        "id": "pt_basemp5",
+        "x": 1640,
+        "y": -650
+      },
+      {
+        "id": "pt_basemp7",
+        "x": 1640,
+        "y": -418
+      },
+      {
+        "id": "pt_basemp8",
+        "x": 1640,
+        "y": -502
+      },
+      {
+        "id": "pt_basempa",
+        "x": 1640,
+        "y": -342
+      },
+      {
+        "id": "pt_basempb",
+        "x": 1640,
+        "y": -258
+      },
+      {
+        "id": "pt_basempd",
+        "x": 1640,
+        "y": -142
+      },
+      {
+        "id": "pt_basempe",
+        "x": 1640,
+        "y": -58
+      },
+      {
+        "id": "pt_basempg",
+        "x": 1760,
+        "y": -760
+      },
+      {
+        "id": "pt_basempi",
+        "x": 1760,
+        "y": -590
+      },
+      {
+        "id": "pt_basempj",
+        "x": 1760,
+        "y": -650
+      },
+      {
+        "id": "pt_basempl",
+        "x": 1760,
+        "y": -418
+      },
+      {
+        "id": "pt_basempm",
+        "x": 1760,
+        "y": -502
+      },
+      {
+        "id": "pt_basempo",
+        "x": 1760,
+        "y": -342
+      },
+      {
+        "id": "pt_basempp",
+        "x": 1760,
+        "y": -258
+      },
+      {
+        "id": "pt_basempr",
+        "x": 1760,
+        "y": -142
+      },
+      {
+        "id": "pt_basemps",
+        "x": 1760,
+        "y": -58
+      },
+      {
+        "id": "pt_basemq9",
+        "x": 920,
+        "y": 0
+      },
+      {
+        "id": "pt_basemqb",
+        "x": 1040,
+        "y": 0
+      },
+      {
+        "id": "pt_basemqd",
+        "x": 1160,
+        "y": 0
+      },
+      {
+        "id": "pt_basemqf",
+        "x": 1280,
+        "y": 0
+      },
+      {
+        "id": "pt_basemqh",
+        "x": 1400,
+        "y": 0
+      },
+      {
+        "id": "pt_basemqj",
+        "x": 1520,
+        "y": 0
+      },
+      {
+        "id": "pt_basemql",
+        "x": 1640,
+        "y": 0
+      },
+      {
+        "id": "pt_basemqn",
+        "x": 1760,
+        "y": 0
+      },
+      {
+        "id": "pt_basemqz",
+        "x": 1918,
+        "y": 0
+      },
+      {
+        "id": "pt_basemr0",
+        "x": 2002,
+        "y": 0
+      },
+      {
+        "id": "pt_basemr1",
+        "x": 2080,
+        "y": 0
+      },
+      {
+        "id": "pt_basemr3",
+        "x": 340,
+        "y": 0
+      },
+      {
+        "id": "pt_basemr4",
+        "x": -340,
+        "y": 0
+      },
+      {
+        "id": "pt_basemrc",
+        "x": -482,
+        "y": 0
+      },
+      {
+        "id": "pt_basemrd",
+        "x": -398,
+        "y": 0
+      },
+      {
+        "id": "pt_basemre",
+        "x": -740,
+        "y": 0
+      },
+      {
+        "id": "pt_basemrj",
+        "x": -740,
+        "y": -318
+      },
+      {
+        "id": "pt_basemrk",
+        "x": -740,
+        "y": -162
+      },
+      {
+        "id": "pt_basemrl",
+        "x": -740,
+        "y": -620
+      },
+      {
+        "id": "pt_basemrn",
+        "x": -230.2537036013249,
+        "y": -250.08027999323798
+      },
+      {
+        "id": "pt_basemrs",
+        "x": -230.3007234872904,
+        "y": 249.90390209713703
+      },
+      {
+        "id": "pt_basemrz",
+        "x": 230.3848170112826,
+        "y": 250.3848170112826
+      },
+      {
+        "id": "pt_basems5",
+        "x": 229.52056424572322,
+        "y": -250.86606423558828
+      },
+      {
+        "id": "pt_basems8",
+        "x": -329.698484809835,
+        "y": -349.698484809835
+      },
+      {
+        "id": "pt_basems9",
+        "x": -270.301515190165,
+        "y": -290.301515190165
+      },
+      {
+        "id": "pt_basemsb",
+        "x": 270.301515190165,
+        "y": -290.301515190165
+      },
+      {
+        "id": "pt_basemsc",
+        "x": 329.698484809835,
+        "y": -349.698484809835
+      },
+      {
+        "id": "pt_basemse",
+        "x": 270.301515190165,
+        "y": 290.301515190165
+      },
+      {
+        "id": "pt_basemsf",
+        "x": 329.698484809835,
+        "y": 349.698484809835
+      },
+      {
+        "id": "pt_basemsk",
+        "x": -329.698484809835,
+        "y": 349.698484809835
+      },
+      {
+        "id": "pt_basemsl",
+        "x": -270.301515190165,
+        "y": 290.301515190165
+      },
+      {
+        "id": "pt_basemsn",
+        "x": -429.698484809835,
+        "y": -449.698484809835
+      },
+      {
+        "id": "pt_basemso",
+        "x": -370.301515190165,
+        "y": -390.301515190165
+      },
+      {
+        "id": "pt_basemsw",
+        "x": -361.8162338159264,
+        "y": 381.81623381592647
+      },
+      {
+        "id": "pt_basemsx",
+        "x": -320,
+        "y": 340
+      },
+      {
+        "id": "pt_basemt0",
+        "x": 398,
+        "y": 0
+      },
+      {
+        "id": "pt_basemt1",
+        "x": 482,
+        "y": 0
+      },
+      {
+        "id": "pt_basemt7",
+        "x": 540,
+        "y": -80
+      },
+      {
+        "id": "pt_basemt9",
+        "x": 740,
+        "y": -80
+      },
+      {
+        "id": "pt_basemtb",
+        "x": 740,
+        "y": 100
+      },
+      {
+        "id": "pt_basemte",
+        "x": 604,
+        "y": 100
+      },
+      {
+        "id": "pt_basemtf",
+        "x": 676,
+        "y": 100
+      },
+      {
+        "id": "pt_basemtk",
+        "x": 389.698484809835,
+        "y": 350.301515190165
+      },
+      {
+        "id": "pt_basemtl",
+        "x": 330.301515190165,
+        "y": 409.698484809835
+      },
+      {
+        "id": "pt_basemtm",
+        "x": 330.301515190165,
+        "y": 350.301515190165
+      },
+      {
+        "id": "pt_basemto",
+        "x": 540,
+        "y": -42
+      },
+      {
+        "id": "pt_basemtp",
+        "x": 540,
+        "y": 42
+      },
+      {
+        "id": "pt_basemtq",
+        "x": 498,
+        "y": 2.5717582782094417e-15
+      },
+      {
+        "id": "pt_basemts",
+        "x": 540,
+        "y": -80
+      },
+      {
+        "id": "pt_basemtu",
+        "x": 380,
+        "y": 360
+      },
+      {
+        "id": "pt_basemtv",
+        "x": 400,
+        "y": 100
+      },
+      {
+        "id": "pt_basemu0",
+        "x": 540,
+        "y": 80
+      },
+      {
+        "id": "pt_basemu2",
+        "x": 540,
+        "y": 120
+      },
+      {
+        "id": "pt_basemu3",
+        "x": 540,
+        "y": 220
+      },
+      {
+        "id": "pt_basemu6",
+        "x": 320,
+        "y": 420
+      },
+      {
+        "id": "pt_basemu8",
+        "x": 400,
+        "y": 340
+      },
+      {
+        "id": "pt_basemub",
+        "x": 320,
+        "y": 460
+      },
+      {
+        "id": "pt_basemud",
+        "x": 620,
+        "y": 460
+      },
+      {
+        "id": "pt_basemuf",
+        "x": 620,
+        "y": 340
+      },
+      {
+        "id": "pt_basemuh",
+        "x": 620,
+        "y": 460
+      },
+      {
+        "id": "pt_basemun",
+        "x": 540,
+        "y": 440
+      },
+      {
+        "id": "pt_basemup",
+        "x": 540,
+        "y": 480
+      },
+      {
+        "id": "pt_basemuq",
+        "x": 540,
+        "y": 580
+      },
+      {
+        "id": "pt_basemuu",
+        "x": 678,
+        "y": 340
+      },
+      {
+        "id": "pt_basemuv",
+        "x": 762,
+        "y": 340
+      },
+      {
+        "id": "pt_basemux",
+        "x": 678,
+        "y": 460
+      },
+      {
+        "id": "pt_basemuy",
+        "x": 762,
+        "y": 460
+      },
+      {
+        "id": "pt_basemuz",
+        "x": 820,
+        "y": 340
+      },
+      {
+        "id": "pt_basemv0",
+        "x": 820,
+        "y": 460
+      },
+      {
+        "id": "pt_basemv5",
+        "x": 920,
+        "y": 460
+      },
+      {
+        "id": "pt_basemv8",
+        "x": 2080,
+        "y": 580
+      },
+      {
+        "id": "pt_basemvb",
+        "x": -460,
+        "y": -480
+      },
+      {
+        "id": "pt_basemvd",
+        "x": -500,
+        "y": -480
+      },
+      {
+        "id": "pt_basemvg",
+        "x": -500,
+        "y": -480
+      },
+      {
+        "id": "pt_basemvo",
+        "x": 560,
+        "y": 540
+      },
+      {
+        "id": "pt_basemvu",
+        "x": 1840,
+        "y": 580
+      },
+      {
+        "id": "pt_basemvv",
+        "x": 1840,
+        "y": 640
+      },
+      {
+        "id": "pt_basemvy",
+        "x": 1924,
+        "y": 680
+      },
+      {
+        "id": "pt_basemvz",
+        "x": 1996,
+        "y": 680
+      },
+      {
+        "id": "pt_basemw1",
+        "x": 1678,
+        "y": 680
+      },
+      {
+        "id": "pt_basemw2",
+        "x": 1762,
+        "y": 680
+      },
+      {
+        "id": "pt_basemw3",
+        "x": 1840,
+        "y": 640
+      },
+      {
+        "id": "pt_basemw4",
+        "x": 1840,
+        "y": 680
+      },
+      {
+        "id": "pt_basemw8",
+        "x": 1640,
+        "y": 680
+      },
+      {
+        "id": "pt_basemwb",
+        "x": 1622,
+        "y": 680
+      },
+      {
+        "id": "pt_basemwc",
+        "x": 1538,
+        "y": 680
+      },
+      {
+        "id": "pt_basemwe",
+        "x": 2080,
+        "y": 680
+      },
+      {
+        "id": "pt_basemwg",
+        "x": 2080,
+        "y": 740
+      },
+      {
+        "id": "pt_basemwi",
+        "x": -840,
+        "y": 740
+      },
+      {
+        "id": "pt_basemwk",
+        "x": -840,
+        "y": -620
+      },
+      {
+        "id": "pt_basemwm",
+        "x": 920,
+        "y": -540
+      },
+      {
+        "id": "pt_basemwn",
+        "x": 520,
+        "y": -540
+      }
+    ],
+    "lines": [
+      {
+        "id": "ln_1i",
+        "startId": "pt_1e",
+        "endId": "pt_1h",
+        "axisLock": null
+      },
+      {
+        "id": "ln_1k",
+        "startId": "pt_1g",
+        "endId": "pt_basemig",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemii",
+        "startId": "pt_basemif",
+        "endId": "pt_basemik",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemin",
+        "startId": "pt_basemil",
+        "endId": "pt_basemmp",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemn5",
+        "startId": "pt_basemms",
+        "endId": "pt_basemmv",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemn6",
+        "startId": "pt_basemmu",
+        "endId": "pt_basemmy",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemn7",
+        "startId": "pt_basemmx",
+        "endId": "pt_basemn0",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemn8",
+        "startId": "pt_basemn1",
+        "endId": "pt_basemn3",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemo1",
+        "startId": "pt_basemna",
+        "endId": "pt_basemnd",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemo2",
+        "startId": "pt_basemnc",
+        "endId": "pt_basemng",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemo3",
+        "startId": "pt_basemnf",
+        "endId": "pt_basemni",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemo4",
+        "startId": "pt_basemnj",
+        "endId": "pt_basemnl",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemo5",
+        "startId": "pt_basemno",
+        "endId": "pt_basemnr",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemo6",
+        "startId": "pt_basemnq",
+        "endId": "pt_basemnu",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemo7",
+        "startId": "pt_basemnt",
+        "endId": "pt_basemnw",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemo8",
+        "startId": "pt_basemnx",
+        "endId": "pt_basemnz",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basempt",
+        "startId": "pt_basemoa",
+        "endId": "pt_basemod",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basempu",
+        "startId": "pt_basemoc",
+        "endId": "pt_basemog",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basempv",
+        "startId": "pt_basemof",
+        "endId": "pt_basemoi",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basempw",
+        "startId": "pt_basemoj",
+        "endId": "pt_basemol",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basempx",
+        "startId": "pt_basemoo",
+        "endId": "pt_basemor",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basempy",
+        "startId": "pt_basemoq",
+        "endId": "pt_basemou",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basempz",
+        "startId": "pt_basemot",
+        "endId": "pt_basemow",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemq0",
+        "startId": "pt_basemox",
+        "endId": "pt_basemoz",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemq1",
+        "startId": "pt_basemp2",
+        "endId": "pt_basemp5",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemq2",
+        "startId": "pt_basemp4",
+        "endId": "pt_basemp8",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemq3",
+        "startId": "pt_basemp7",
+        "endId": "pt_basempa",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemq4",
+        "startId": "pt_basempb",
+        "endId": "pt_basempd",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemq5",
+        "startId": "pt_basempg",
+        "endId": "pt_basempj",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemq6",
+        "startId": "pt_basempi",
+        "endId": "pt_basempm",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemq7",
+        "startId": "pt_basempl",
+        "endId": "pt_basempo",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemq8",
+        "startId": "pt_basempp",
+        "endId": "pt_basempr",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemqa",
+        "startId": "pt_basemq9",
+        "endId": "pt_basemmq",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemqc",
+        "startId": "pt_basemn4",
+        "endId": "pt_basemqb",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemqe",
+        "startId": "pt_basemnm",
+        "endId": "pt_basemqd",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemqg",
+        "startId": "pt_basemo0",
+        "endId": "pt_basemqf",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemqi",
+        "startId": "pt_basemom",
+        "endId": "pt_basemqh",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemqk",
+        "startId": "pt_basemp0",
+        "endId": "pt_basemqj",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemqm",
+        "startId": "pt_basempe",
+        "endId": "pt_basemql",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemqo",
+        "startId": "pt_basemps",
+        "endId": "pt_basemqn",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemqp",
+        "startId": "pt_basemqn",
+        "endId": "pt_basemql",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemqq",
+        "startId": "pt_basemql",
+        "endId": "pt_basemqj",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemqr",
+        "startId": "pt_basemqj",
+        "endId": "pt_basemqh",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemqs",
+        "startId": "pt_basemqh",
+        "endId": "pt_basemqf",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemqt",
+        "startId": "pt_basemqf",
+        "endId": "pt_basemqd",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemqu",
+        "startId": "pt_basemqd",
+        "endId": "pt_basemqb",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemqv",
+        "startId": "pt_basemqb",
+        "endId": "pt_basemq9",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemqx",
+        "startId": "pt_basemqn",
+        "endId": "pt_basemqz",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemr2",
+        "startId": "pt_basemr1",
+        "endId": "pt_basemr0",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemr8",
+        "startId": "pt_basemr3",
+        "endId": "pt_basemt0",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemra",
+        "startId": "pt_basemr4",
+        "endId": "pt_basemrd",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemrf",
+        "startId": "pt_basemrc",
+        "endId": "pt_basemre",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemrh",
+        "startId": "pt_basemre",
+        "endId": "pt_basemrk",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemrm",
+        "startId": "pt_basemrj",
+        "endId": "pt_basemrl",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemrp",
+        "startId": "pt_basemrn",
+        "endId": "pt_basems9",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemru",
+        "startId": "pt_basemrs",
+        "endId": "pt_basemsl",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basems0",
+        "startId": "pt_basemse",
+        "endId": "pt_basemrz",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basems6",
+        "startId": "pt_basemsb",
+        "endId": "pt_basems5",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemsq",
+        "startId": "pt_basemso",
+        "endId": "pt_basems8",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemsy",
+        "startId": "pt_basemsx",
+        "endId": "pt_basemsw",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemta",
+        "startId": "pt_basemt7",
+        "endId": "pt_basemt9",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemtc",
+        "startId": "pt_basemt9",
+        "endId": "pt_basemtb",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemtg",
+        "startId": "pt_basemtb",
+        "endId": "pt_basemtf",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemti",
+        "startId": "pt_basemsf",
+        "endId": "pt_basemtm",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemtr",
+        "startId": "pt_basemt1",
+        "endId": "pt_basemtq",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemtt",
+        "startId": "pt_basemts",
+        "endId": "pt_basemto",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemtx",
+        "startId": "pt_basemtv",
+        "endId": "pt_basemte",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemu1",
+        "startId": "pt_basemtp",
+        "endId": "pt_basemu0",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemu4",
+        "startId": "pt_basemu2",
+        "endId": "pt_basemu3",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemu7",
+        "startId": "pt_basemtl",
+        "endId": "pt_basemu6",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemu9",
+        "startId": "pt_basemtu",
+        "endId": "pt_basemu8",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemua",
+        "startId": "pt_basemu8",
+        "endId": "pt_basemtv",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemuc",
+        "startId": "pt_basemu6",
+        "endId": "pt_basemub",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemue",
+        "startId": "pt_basemub",
+        "endId": "pt_basemud",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemug",
+        "startId": "pt_basemud",
+        "endId": "pt_basemuf",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemui",
+        "startId": "pt_basemud",
+        "endId": "pt_basemuh",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemuk",
+        "startId": "pt_basemuf",
+        "endId": "pt_basemuu",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemum",
+        "startId": "pt_basemuh",
+        "endId": "pt_basemux",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemuo",
+        "startId": "pt_basemu3",
+        "endId": "pt_basemun",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemur",
+        "startId": "pt_basemup",
+        "endId": "pt_basemuq",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemv1",
+        "startId": "pt_basemuz",
+        "endId": "pt_basemv0",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemv2",
+        "startId": "pt_basemv0",
+        "endId": "pt_basemuy",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemv3",
+        "startId": "pt_basemuz",
+        "endId": "pt_basemuv",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemv6",
+        "startId": "pt_basemv0",
+        "endId": "pt_basemv5",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemv7",
+        "startId": "pt_basemq9",
+        "endId": "pt_basemv5",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemv9",
+        "startId": "pt_basemuq",
+        "endId": "pt_basemv8",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemva",
+        "startId": "pt_basemv8",
+        "endId": "pt_basemr1",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemvc",
+        "startId": "pt_basemsn",
+        "endId": "pt_basemvb",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemve",
+        "startId": "pt_basemvb",
+        "endId": "pt_basemvd",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemvw",
+        "startId": "pt_basemvu",
+        "endId": "pt_basemvv",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemw5",
+        "startId": "pt_basemw3",
+        "endId": "pt_basemw4",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemw6",
+        "startId": "pt_basemw4",
+        "endId": "pt_basemw2",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemw7",
+        "startId": "pt_basemw4",
+        "endId": "pt_basemvy",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemw9",
+        "startId": "pt_basemw1",
+        "endId": "pt_basemw8",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemwd",
+        "startId": "pt_basemw8",
+        "endId": "pt_basemwb",
+        "axisLock": null
+      },
+      {
+        "id": "ln_basemwf",
+        "startId": "pt_basemvz",
+        "endId": "pt_basemwe",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemwh",
+        "startId": "pt_basemwe",
+        "endId": "pt_basemwg",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemwj",
+        "startId": "pt_basemwg",
+        "endId": "pt_basemwi",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemwl",
+        "startId": "pt_basemwi",
+        "endId": "pt_basemwk",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_basemwo",
+        "startId": "pt_basemwm",
+        "endId": "pt_basemwn",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_basemwq",
+        "startId": "pt_basemsc",
+        "endId": "pt_basemwn",
+        "axisLock": null
+      }
+    ],
+    "arcs": [
+      {
+        "id": "arc_basemr5",
+        "startId": "pt_basemr3",
+        "endId": "pt_basemr4",
+        "bulge": 1
+      },
+      {
+        "id": "arc_basemr6",
+        "startId": "pt_basemr4",
+        "endId": "pt_basemr3",
+        "bulge": 1
+      },
+      {
+        "id": "arc_basemu5",
+        "startId": "pt_basemu0",
+        "endId": "pt_basemu2",
+        "bulge": 1
+      },
+      {
+        "id": "arc_basemus",
+        "startId": "pt_basemun",
+        "endId": "pt_basemup",
+        "bulge": 1
+      }
+    ],
+    "components": [
+      {
+        "id": "cmp_1d",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "V6 (N2)",
+        "position": {
+          "x": 920,
+          "y": -760
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_1e"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 0,
+          "y": -32.677685950413164
+        }
+      },
+      {
+        "id": "cmp_1f",
+        "categoryId": "cat_c275b07f-dafa-4f99-92e4-d7789f082cd4",
+        "realPartId": null,
+        "tag": "BV",
+        "position": {
+          "x": 920,
+          "y": -620
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p1",
+            "pointId": "pt_1g"
+          },
+          {
+            "localId": "p0",
+            "pointId": "pt_1h"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Screw Valve",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -10,
+                "y": 10
+              },
+              "p3": {
+                "x": 10,
+                "y": 10
+              },
+              "p4": {
+                "x": -10,
+                "y": -10
+              },
+              "p5": {
+                "x": 10,
+                "y": -10
+              }
+            },
+            "lines": [
+              [
+                "p0",
+                "p1"
+              ],
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p1",
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 20.531710852653987,
+          "y": 0.17553037920895775
+        }
+      },
+      {
+        "id": "cmp_basemie",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 920,
+          "y": -460
+        },
+        "rotation": -1.5707963267948966,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basemif"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basemig"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 45.76190150945922,
+          "y": -0.6776859504136397
+        }
+      },
+      {
+        "id": "cmp_basemij",
+        "categoryId": "gc_valve_needle",
+        "realPartId": null,
+        "tag": "NV",
+        "position": {
+          "x": 920,
+          "y": -300
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemik"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemil"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Needle Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "p0",
+                "p1"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 50.41322314049535,
+          "y": 0.5619834710739227
+        }
+      },
+      {
+        "id": "cmp_basemmo",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "V6",
+        "position": {
+          "x": 920,
+          "y": -100
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemmp"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemmq"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 38.01652892561947,
+          "y": -42.42358946387618
+        }
+      },
+      {
+        "id": "cmp_basemmr",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "V5 (O2)",
+        "position": {
+          "x": 1040,
+          "y": -760
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basemms"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemmt",
+        "categoryId": "cat_c275b07f-dafa-4f99-92e4-d7789f082cd4",
+        "realPartId": null,
+        "tag": "BV",
+        "position": {
+          "x": 1040,
+          "y": -620
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p1",
+            "pointId": "pt_basemmu"
+          },
+          {
+            "localId": "p0",
+            "pointId": "pt_basemmv"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Screw Valve",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -10,
+                "y": 10
+              },
+              "p3": {
+                "x": 10,
+                "y": 10
+              },
+              "p4": {
+                "x": -10,
+                "y": -10
+              },
+              "p5": {
+                "x": 10,
+                "y": -10
+              }
+            },
+            "lines": [
+              [
+                "p0",
+                "p1"
+              ],
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p1",
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 18.841791216685806,
+          "y": 0.2189285402790162
+        }
+      },
+      {
+        "id": "cmp_basemmw",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 1040,
+          "y": -460
+        },
+        "rotation": -1.5707963267948966,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basemmx"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basemmy"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 47.12792842018939,
+          "y": 0.005327504951388562
+        }
+      },
+      {
+        "id": "cmp_basemmz",
+        "categoryId": "gc_valve_needle",
+        "realPartId": null,
+        "tag": "NV",
+        "position": {
+          "x": 1040,
+          "y": -300
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemn0"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemn1"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Needle Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "p0",
+                "p1"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 51.23966942148718,
+          "y": 0.5619834710739227
+        }
+      },
+      {
+        "id": "cmp_basemn2",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "V5",
+        "position": {
+          "x": 1040,
+          "y": -100
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemn3"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemn4"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 37.19008264462764,
+          "y": -43.250035744867915
+        }
+      },
+      {
+        "id": "cmp_basemn9",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "V4 (AIR)",
+        "position": {
+          "x": 1160,
+          "y": -760
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basemna"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemnb",
+        "categoryId": "cat_c275b07f-dafa-4f99-92e4-d7789f082cd4",
+        "realPartId": null,
+        "tag": "BV",
+        "position": {
+          "x": 1160,
+          "y": -620
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p1",
+            "pointId": "pt_basemnc"
+          },
+          {
+            "localId": "p0",
+            "pointId": "pt_basemnd"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Screw Valve",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -10,
+                "y": 10
+              },
+              "p3": {
+                "x": 10,
+                "y": 10
+              },
+              "p4": {
+                "x": -10,
+                "y": -10
+              },
+              "p5": {
+                "x": 10,
+                "y": -10
+              }
+            },
+            "lines": [
+              [
+                "p0",
+                "p1"
+              ],
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p1",
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 21.93650548492974,
+          "y": -0.19148321220944098
+        }
+      },
+      {
+        "id": "cmp_basemne",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 1160,
+          "y": -460
+        },
+        "rotation": -1.5707963267948966,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basemnf"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basemng"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 47.81094187555459,
+          "y": -0.6776859504136965
+        }
+      },
+      {
+        "id": "cmp_basemnh",
+        "categoryId": "gc_valve_needle",
+        "realPartId": null,
+        "tag": "NV",
+        "position": {
+          "x": 1160,
+          "y": -300
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemni"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemnj"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Needle Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "p0",
+                "p1"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 52.892561983470614,
+          "y": -1.0909090909095127
+        }
+      },
+      {
+        "id": "cmp_basemnk",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "V4",
+        "position": {
+          "x": 1160,
+          "y": -100
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemnl"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemnm"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 35.5371900826442,
+          "y": -40.770696901892734
+        }
+      },
+      {
+        "id": "cmp_basemnn",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "V3 (R3)",
+        "position": {
+          "x": 1280,
+          "y": -760
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basemno"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 0.826446280991604,
+          "y": -33.50413223140488
+        }
+      },
+      {
+        "id": "cmp_basemnp",
+        "categoryId": "cat_c275b07f-dafa-4f99-92e4-d7789f082cd4",
+        "realPartId": null,
+        "tag": "BV",
+        "position": {
+          "x": 1280,
+          "y": -620
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p1",
+            "pointId": "pt_basemnq"
+          },
+          {
+            "localId": "p0",
+            "pointId": "pt_basemnr"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Screw Valve",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -10,
+                "y": 10
+              },
+              "p3": {
+                "x": 10,
+                "y": 10
+              },
+              "p4": {
+                "x": -10,
+                "y": -10
+              },
+              "p5": {
+                "x": 10,
+                "y": -10
+              }
+            },
+            "lines": [
+              [
+                "p0",
+                "p1"
+              ],
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p1",
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 20.041060891029247,
+          "y": -1.7519566760380982
+        }
+      },
+      {
+        "id": "cmp_basemns",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 1280,
+          "y": -460
+        },
+        "rotation": -1.5707963267948966,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basemnt"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basemnu"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 51.90902260774487,
+          "y": -0.6776859504136397
+        }
+      },
+      {
+        "id": "cmp_basemnv",
+        "categoryId": "gc_valve_needle",
+        "realPartId": null,
+        "tag": "NV",
+        "position": {
+          "x": 1280,
+          "y": -300
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemnw"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemnx"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Needle Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "p0",
+                "p1"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 48.76033057851191,
+          "y": -0.264462809917795
+        }
+      },
+      {
+        "id": "cmp_basemny",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "V3",
+        "position": {
+          "x": 1280,
+          "y": -100
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemnz"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemo0"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 34.7107438016526,
+          "y": -39.94425062090099
+        }
+      },
+      {
+        "id": "cmp_basemo9",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "V2 (CH4)",
+        "position": {
+          "x": 1400,
+          "y": -760
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basemoa"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemob",
+        "categoryId": "cat_c275b07f-dafa-4f99-92e4-d7789f082cd4",
+        "realPartId": null,
+        "tag": "BV",
+        "position": {
+          "x": 1400,
+          "y": -620
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p1",
+            "pointId": "pt_basemoc"
+          },
+          {
+            "localId": "p0",
+            "pointId": "pt_basemod"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Screw Valve",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -10,
+                "y": 10
+              },
+              "p3": {
+                "x": 10,
+                "y": 10
+              },
+              "p4": {
+                "x": -10,
+                "y": -10
+              },
+              "p5": {
+                "x": 10,
+                "y": -10
+              }
+            },
+            "lines": [
+              [
+                "p0",
+                "p1"
+              ],
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p1",
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 22.892397938060867,
+          "y": -0.8124045352686196
+        }
+      },
+      {
+        "id": "cmp_basemoe",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 1400,
+          "y": -460
+        },
+        "rotation": -1.5707963267948966,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basemof"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basemog"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 50.5429956970147,
+          "y": -3.4097397718738662
+        }
+      },
+      {
+        "id": "cmp_basemoh",
+        "categoryId": "gc_valve_needle",
+        "realPartId": null,
+        "tag": "NV",
+        "position": {
+          "x": 1400,
+          "y": -300
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemoi"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemoj"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Needle Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "p0",
+                "p1"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 48.76033057851191,
+          "y": -1.0909090909095127
+        }
+      },
+      {
+        "id": "cmp_basemok",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "V2",
+        "position": {
+          "x": 1400,
+          "y": -100
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemol"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemom"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 28.09917355371863,
+          "y": -42.42358946387617
+        }
+      },
+      {
+        "id": "cmp_basemon",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "V1 (CO2)",
+        "position": {
+          "x": 1520,
+          "y": -760
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basemoo"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemop",
+        "categoryId": "cat_c275b07f-dafa-4f99-92e4-d7789f082cd4",
+        "realPartId": null,
+        "tag": "BV",
+        "position": {
+          "x": 1520,
+          "y": -620
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p1",
+            "pointId": "pt_basemoq"
+          },
+          {
+            "localId": "p0",
+            "pointId": "pt_basemor"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Screw Valve",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -10,
+                "y": 10
+              },
+              "p3": {
+                "x": 10,
+                "y": 10
+              },
+              "p4": {
+                "x": -10,
+                "y": -10
+              },
+              "p5": {
+                "x": 10,
+                "y": -10
+              }
+            },
+            "lines": [
+              [
+                "p0",
+                "p1"
+              ],
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p1",
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 20.69466283881161,
+          "y": 0.11080729313943749
+        }
+      },
+      {
+        "id": "cmp_basemos",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 1520,
+          "y": -460
+        },
+        "rotation": -1.5707963267948966,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basemot"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basemou"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 48.49395533091956,
+          "y": 0.005327504951388562
+        }
+      },
+      {
+        "id": "cmp_basemov",
+        "categoryId": "gc_valve_needle",
+        "realPartId": null,
+        "tag": "NV",
+        "position": {
+          "x": 1520,
+          "y": -300
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemow"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemox"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Needle Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "p0",
+                "p1"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 47.10743801652848,
+          "y": -1.0909090909095696
+        }
+      },
+      {
+        "id": "cmp_basemoy",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "V1",
+        "position": {
+          "x": 1520,
+          "y": -100
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemoz"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemp0"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 31.4049586776855,
+          "y": -40.770696901892734
+        }
+      },
+      {
+        "id": "cmp_basemp1",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "V7 (R1)",
+        "position": {
+          "x": 1640,
+          "y": -760
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basemp2"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemp3",
+        "categoryId": "cat_c275b07f-dafa-4f99-92e4-d7789f082cd4",
+        "realPartId": null,
+        "tag": "BV",
+        "position": {
+          "x": 1640,
+          "y": -620
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p1",
+            "pointId": "pt_basemp4"
+          },
+          {
+            "localId": "p0",
+            "pointId": "pt_basemp5"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Screw Valve",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -10,
+                "y": 10
+              },
+              "p3": {
+                "x": 10,
+                "y": 10
+              },
+              "p4": {
+                "x": -10,
+                "y": -10
+              },
+              "p5": {
+                "x": 10,
+                "y": -10
+              }
+            },
+            "lines": [
+              [
+                "p0",
+                "p1"
+              ],
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p1",
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 19.755110698042017,
+          "y": 0.7480689285601514
+        }
+      },
+      {
+        "id": "cmp_basemp6",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 1640,
+          "y": -460
+        },
+        "rotation": -1.5707963267948966,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basemp7"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basemp8"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 50.5429956970147,
+          "y": -3.409739771873923
+        }
+      },
+      {
+        "id": "cmp_basemp9",
+        "categoryId": "gc_valve_needle",
+        "realPartId": null,
+        "tag": "NV",
+        "position": {
+          "x": 1640,
+          "y": -300
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basempa"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basempb"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Needle Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "p0",
+                "p1"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 47.10743801652825,
+          "y": 1.3884297520656403
+        }
+      },
+      {
+        "id": "cmp_basempc",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "V7",
+        "position": {
+          "x": 1640,
+          "y": -100
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basempd"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basempe"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 31.404958677685727,
+          "y": -42.42358946387617
+        }
+      },
+      {
+        "id": "cmp_basempf",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "V8 (R2)",
+        "position": {
+          "x": 1760,
+          "y": -760
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basempg"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 0.8264462809918314,
+          "y": -33.50413223140488
+        }
+      },
+      {
+        "id": "cmp_basemph",
+        "categoryId": "cat_c275b07f-dafa-4f99-92e4-d7789f082cd4",
+        "realPartId": null,
+        "tag": "BV",
+        "position": {
+          "x": 1760,
+          "y": -620
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p1",
+            "pointId": "pt_basempi"
+          },
+          {
+            "localId": "p0",
+            "pointId": "pt_basempj"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Screw Valve",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -10,
+                "y": 10
+              },
+              "p3": {
+                "x": 10,
+                "y": 10
+              },
+              "p4": {
+                "x": -10,
+                "y": -10
+              },
+              "p5": {
+                "x": 10,
+                "y": -10
+              }
+            },
+            "lines": [
+              [
+                "p0",
+                "p1"
+              ],
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p1",
+              "p0"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 20.678322526450074,
+          "y": -0.5101140299199685
+        }
+      },
+      {
+        "id": "cmp_basempk",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 1760,
+          "y": -460
+        },
+        "rotation": -1.5707963267948966,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basempl"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basempm"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 49.17696878628476,
+          "y": -2.726726316508838
+        }
+      },
+      {
+        "id": "cmp_basempn",
+        "categoryId": "gc_valve_needle",
+        "realPartId": null,
+        "tag": "NV",
+        "position": {
+          "x": 1760,
+          "y": -300
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basempo"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basempp"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Needle Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "p0",
+                "p1"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 49.586776859503516,
+          "y": -1.0909090909095696
+        }
+      },
+      {
+        "id": "cmp_basempq",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "V8",
+        "position": {
+          "x": 1760,
+          "y": -100
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basempr"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemps"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 35.53719008264443,
+          "y": -42.4235894638762
+        }
+      },
+      {
+        "id": "cmp_basemqy",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "MVV",
+        "position": {
+          "x": 1960,
+          "y": 0
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemqz"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemr0"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 0.826446280991604,
+          "y": -84.57234979445425
+        }
+      },
+      {
+        "id": "cmp_basemrb",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "PVV",
+        "position": {
+          "x": -440,
+          "y": 0
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemrc"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemrd"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemri",
+        "categoryId": "cat_84ef2708-d84a-4e9b-9337-4b5222734314",
+        "realPartId": null,
+        "tag": "HF SCRUBBER",
+        "position": {
+          "x": -740,
+          "y": -240
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basemrj"
+          },
+          {
+            "localId": "p1",
+            "pointId": "pt_basemrk"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Instrument",
+          "categoryName": "HF Scrubber",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -26
+              },
+              "p1": {
+                "x": 0,
+                "y": 26
+              },
+              "p2": {
+                "x": -2,
+                "y": -26
+              },
+              "p3": {
+                "x": 2,
+                "y": -26
+              },
+              "p4": {
+                "x": 2,
+                "y": -22
+              },
+              "p5": {
+                "x": -2,
+                "y": -22
+              },
+              "p6": {
+                "x": -6,
+                "y": -16
+              },
+              "p7": {
+                "x": 6,
+                "y": -16
+              },
+              "p8": {
+                "x": -2,
+                "y": 26
+              },
+              "p9": {
+                "x": 2,
+                "y": 26
+              },
+              "p10": {
+                "x": 2,
+                "y": 22
+              },
+              "p11": {
+                "x": 6,
+                "y": 16
+              },
+              "p12": {
+                "x": -2,
+                "y": 22
+              },
+              "p13": {
+                "x": -6,
+                "y": 16
+              }
+            },
+            "lines": [
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p3",
+                "p4"
+              ],
+              [
+                "p2",
+                "p5"
+              ],
+              [
+                "p5",
+                "p6"
+              ],
+              [
+                "p4",
+                "p7"
+              ],
+              [
+                "p8",
+                "p9"
+              ],
+              [
+                "p9",
+                "p10"
+              ],
+              [
+                "p10",
+                "p11"
+              ],
+              [
+                "p8",
+                "p12"
+              ],
+              [
+                "p12",
+                "p13"
+              ],
+              [
+                "p13",
+                "p6"
+              ],
+              [
+                "p7",
+                "p11"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "p0",
+              "p1"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 111.18858928565368,
+          "y": 2.5281747379184196
+        }
+      },
+      {
+        "id": "cmp_basems7",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "LIPV",
+        "position": {
+          "x": -300,
+          "y": -320
+        },
+        "rotation": 0.7853981633974483,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basems8"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basems9"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 71.74089999999893,
+          "y": -92.73181384404086
+        }
+      },
+      {
+        "id": "cmp_basemsa",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "N2IV",
+        "position": {
+          "x": 300,
+          "y": -320
+        },
+        "rotation": -0.7853981633974483,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemsb"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemsc"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 0,
+          "y": -98.40234634904076
+        }
+      },
+      {
+        "id": "cmp_basemsd",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "GIV",
+        "position": {
+          "x": 300,
+          "y": 320
+        },
+        "rotation": 0.7853981633974483,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemse"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemsf"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 24.19999999999959,
+          "y": -96.24466384404079
+        }
+      },
+      {
+        "id": "cmp_basemsj",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "SPTV",
+        "position": {
+          "x": -300,
+          "y": 320
+        },
+        "rotation": -0.7853981633974483,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemsk"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemsl"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": -60.02809999999914,
+          "y": -94.19591384404083
+        }
+      },
+      {
+        "id": "cmp_basemsm",
+        "categoryId": "gc_valve_auto_2way",
+        "realPartId": null,
+        "tag": "LCV",
+        "position": {
+          "x": -400,
+          "y": -420
+        },
+        "rotation": 0.7853981633974483,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemsn"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemso"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Solenoid 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "S",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 74.66909999999893,
+          "y": -88.339513844041
+        }
+      },
+      {
+        "id": "cmp_basemsv",
+        "categoryId": "cat_1eeca241-8d0e-40a8-a0ed-ae8b9164e3e5",
+        "realPartId": null,
+        "tag": "SPT",
+        "position": {
+          "x": -400,
+          "y": 420
+        },
+        "rotation": -0.7853981633974483,
+        "connections": [
+          {
+            "localId": "p3",
+            "pointId": "pt_basemsw"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Instrument",
+          "categoryName": "SPT",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": -14
+              },
+              "p1": {
+                "x": 0,
+                "y": 14
+              },
+              "p2": {
+                "x": 14,
+                "y": 0
+              },
+              "p3": {
+                "x": 18,
+                "y": 0
+              }
+            },
+            "lines": [
+              [
+                "p2",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p3"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": 0,
+                "text": "SPT",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": -60.03658191323888,
+          "y": -62.53240284262236
+        }
+      },
+      {
+        "id": "cmp_basemsz",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "MPIV",
+        "position": {
+          "x": 440,
+          "y": 0
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemt0"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemt1"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": -1.7715610000000197,
+          "y": -98.03917634404081
+        }
+      },
+      {
+        "id": "cmp_basemtd",
+        "categoryId": "cat_6746bc57-c296-4394-a7c4-f0f98d2cd6f1",
+        "realPartId": null,
+        "tag": "MP",
+        "position": {
+          "x": 640,
+          "y": 100
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "port0",
+            "pointId": "pt_basemte"
+          },
+          {
+            "localId": "port1",
+            "pointId": "pt_basemtf"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Pump",
+          "categoryName": "Mixing Pump",
+          "symbol": {
+            "points": {
+              "port0": {
+                "x": -12,
+                "y": 0
+              },
+              "port1": {
+                "x": 12,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -6,
+                "y": -8
+              },
+              "p3": {
+                "x": 8,
+                "y": -6
+              },
+              "p4": {
+                "x": 8,
+                "y": 6
+              },
+              "p5": {
+                "x": -6,
+                "y": 8
+              },
+              "p6": {
+                "x": -10,
+                "y": 0
+              },
+              "p7": {
+                "x": 10,
+                "y": 0
+              }
+            },
+            "lines": [
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ],
+              [
+                "port0",
+                "p6"
+              ],
+              [
+                "port1",
+                "p7"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "port0",
+              "port1"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": 0,
+                "text": "MP",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 1.331000000000131,
+          "y": 57.83549999999877
+        }
+      },
+      {
+        "id": "cmp_basemtj",
+        "categoryId": "gc_valve_auto_3way",
+        "realPartId": null,
+        "tag": "MP31",
+        "position": {
+          "x": 360,
+          "y": 380
+        },
+        "rotation": 2.356194490192345,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemtk"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemtl"
+          },
+          {
+            "localId": "bPort",
+            "pointId": "pt_basemtm"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Solenoid 3-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "bTop": {
+                "x": -6,
+                "y": 8
+              },
+              "bMid": {
+                "x": 0,
+                "y": 8
+              },
+              "bBot": {
+                "x": 6,
+                "y": 8
+              },
+              "bPort": {
+                "x": 0,
+                "y": 14
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "bTop",
+                "bMid"
+              ],
+              [
+                "bMid",
+                "bBot"
+              ],
+              [
+                "bBot",
+                "center"
+              ],
+              [
+                "center",
+                "bTop"
+              ],
+              [
+                "bMid",
+                "bPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort",
+              "bPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "S",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 95.69999999999857,
+          "y": 0.5553361559577468
+        }
+      },
+      {
+        "id": "cmp_basemtn",
+        "categoryId": "gc_valve_auto_3way",
+        "realPartId": null,
+        "tag": "MP32",
+        "position": {
+          "x": 540,
+          "y": 0
+        },
+        "rotation": 1.5707963267948966,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemto"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemtp"
+          },
+          {
+            "localId": "bPort",
+            "pointId": "pt_basemtq"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Solenoid 3-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "bTop": {
+                "x": -6,
+                "y": 8
+              },
+              "bMid": {
+                "x": 0,
+                "y": 8
+              },
+              "bBot": {
+                "x": 6,
+                "y": 8
+              },
+              "bPort": {
+                "x": 0,
+                "y": 14
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "bTop",
+                "bMid"
+              ],
+              [
+                "bMid",
+                "bBot"
+              ],
+              [
+                "bBot",
+                "center"
+              ],
+              [
+                "center",
+                "bTop"
+              ],
+              [
+                "bMid",
+                "bPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort",
+              "bPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "S",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 143.747999999998,
+          "y": 1.1218361559577374
+        }
+      },
+      {
+        "id": "cmp_basemut",
+        "categoryId": "gc_valve_auto_2way",
+        "realPartId": null,
+        "tag": "GCV",
+        "position": {
+          "x": 720,
+          "y": 340
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemuu"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemuv"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Solenoid 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "S",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemuw",
+        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "realPartId": null,
+        "tag": "HFGV",
+        "position": {
+          "x": 720,
+          "y": 460
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemux"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemuy"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Motor 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "M",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 0,
+          "y": 66.85508615595701
+        }
+      },
+      {
+        "id": "cmp_basemvf",
+        "categoryId": "cat_2b4ca14c-d7dc-425f-9aed-c40afc0b228b",
+        "realPartId": null,
+        "tag": "H2O",
+        "position": {
+          "x": -500,
+          "y": -480
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "p0",
+            "pointId": "pt_basemvg"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Gas Inlet / Process Connection",
+          "categoryName": "Gas Inlet",
+          "symbol": {
+            "points": {
+              "p0": {
+                "x": 0,
+                "y": 0
+              },
+              "p1": {
+                "x": 0,
+                "y": -8
+              },
+              "p2": {
+                "x": 0,
+                "y": 8
+              },
+              "p3": {
+                "x": 0,
+                "y": -4
+              },
+              "p4": {
+                "x": 0,
+                "y": 4
+              }
+            },
+            "lines": [],
+            "arcs": [
+              {
+                "a": "p1",
+                "b": "p2",
+                "bulge": 1
+              },
+              {
+                "a": "p2",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p3",
+                "b": "p4",
+                "bulge": 1
+              },
+              {
+                "a": "p4",
+                "b": "p3",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "p0"
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemvx",
+        "categoryId": "cat_db7b11ad-cd35-4f8c-94ec-a3055778fe73",
+        "realPartId": null,
+        "tag": "VP",
+        "position": {
+          "x": 1960,
+          "y": 680
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "port0",
+            "pointId": "pt_basemvy"
+          },
+          {
+            "localId": "port1",
+            "pointId": "pt_basemvz"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Pump",
+          "categoryName": "Vacuum Pump",
+          "symbol": {
+            "points": {
+              "port0": {
+                "x": -12,
+                "y": 0
+              },
+              "port1": {
+                "x": 12,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -10
+              },
+              "p1": {
+                "x": 0,
+                "y": 10
+              },
+              "p2": {
+                "x": -6,
+                "y": -8
+              },
+              "p3": {
+                "x": 8,
+                "y": -6
+              },
+              "p4": {
+                "x": 8,
+                "y": 6
+              },
+              "p5": {
+                "x": -6,
+                "y": 8
+              },
+              "p6": {
+                "x": -10,
+                "y": 0
+              },
+              "p7": {
+                "x": 10,
+                "y": 0
+              }
+            },
+            "lines": [
+              [
+                "p2",
+                "p3"
+              ],
+              [
+                "p4",
+                "p5"
+              ],
+              [
+                "port0",
+                "p6"
+              ],
+              [
+                "port1",
+                "p7"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "port0",
+              "port1"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": 0,
+                "text": "VP",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 0,
+          "y": -46.33057851239657
+        }
+      },
+      {
+        "id": "cmp_basemw0",
+        "categoryId": "gc_valve_auto_2way",
+        "realPartId": null,
+        "tag": "VRV",
+        "position": {
+          "x": 1720,
+          "y": 680
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemw1"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemw2"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Solenoid 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "S",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 67.34859999999912,
+          "y": -32.700963844041624
+        }
+      },
+      {
+        "id": "cmp_basemwa",
+        "categoryId": "gc_valve_check",
+        "realPartId": null,
+        "tag": "CV",
+        "position": {
+          "x": 1580,
+          "y": 680
+        },
+        "rotation": 3.141592653589793,
+        "connections": [
+          {
+            "localId": "portL",
+            "pointId": "pt_basemwb"
+          },
+          {
+            "localId": "portR",
+            "pointId": "pt_basemwc"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Check Valve",
+          "symbol": {
+            "points": {
+              "portL": {
+                "x": -14,
+                "y": 0
+              },
+              "baseMid": {
+                "x": -6,
+                "y": 0
+              },
+              "tip": {
+                "x": 8,
+                "y": 0
+              },
+              "portR": {
+                "x": 14,
+                "y": 0
+              },
+              "p0": {
+                "x": 0,
+                "y": -6
+              },
+              "p1": {
+                "x": 0,
+                "y": 6
+              },
+              "p2": {
+                "x": 0,
+                "y": -10
+              },
+              "p3": {
+                "x": 0,
+                "y": 10
+              }
+            },
+            "lines": [
+              [
+                "portL",
+                "baseMid"
+              ],
+              [
+                "tip",
+                "portR"
+              ],
+              [
+                "tip",
+                "p2"
+              ],
+              [
+                "tip",
+                "p3"
+              ]
+            ],
+            "arcs": [
+              {
+                "a": "p0",
+                "b": "p1",
+                "bulge": 1
+              },
+              {
+                "a": "p1",
+                "b": "p0",
+                "bulge": 1
+              }
+            ],
+            "ports": [
+              "portL",
+              "portR"
+            ]
+          },
+          "realPart": null
+        },
+        "tagOffset": {
+          "x": 0,
+          "y": -52.46831499999989
+        }
+      }
+    ],
+    "texts": []
+  }
+}
