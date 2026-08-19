@@ -43,21 +43,21 @@ from gui import theme                                  # noqa: E402
 _GUI_DIR = _ROOT / "gui"
 
 # Files allowed to contain a literal hex/named color outside theme.py:
-#   - manual_control_panel.py: FIXED background+text pairs, deliberately
-#     theme-independent (see its module comment) -- every occurrence there is
-#     checked structurally below instead (paired with a `color:` on the same
-#     line), not just allow-listed away.
 #   - mie_surface_view.py / fill_test_chart.py: matplotlib plot colors, drawn
 #     on the plot's OWN canvas (always a white/light figure background
 #     regardless of the Qt palette) -- a completely different rendering
 #     surface than a themed Qt widget, so they are correctly exempt.
 #   - actuation.py: the shared state palette (ON/OFF/BUSY/OPENING/...) that
-#     both manual control surfaces paint from. Same rationale as
-#     manual_control_panel.py -- these are semantic state colors, deliberately
-#     identical under any OS theme -- and it is likewise checked structurally
+#     BOTH manual control surfaces paint from -- semantic state colors,
+#     deliberately identical under any OS theme. It is checked structurally
 #     below (every entry must pair a background with an explicit ink color)
 #     rather than merely allow-listed.
-_EXEMPT_FILES = {"manual_control_panel.py", "actuation.py", "mie_surface_view.py",
+#
+# manual_control_panel.py is deliberately NOT exempt any more. It used to hold
+# its own copy of the state colors; it now builds every style from
+# actuation.colors_for(), so it should contain no color literal at all and the
+# scan below is free to say so.
+_EXEMPT_FILES = {"actuation.py", "mie_surface_view.py",
                  "fill_test_chart.py", "theme.py"}
 
 # A bare CSS color with no theme.*() call anywhere on the same logical
@@ -132,17 +132,27 @@ def main():
     print(f"OK  no hardcoded colors outside theme.py across "
           f"{len(list(_GUI_DIR.glob('*.py'))) - len(_EXEMPT_FILES)} scanned GUI files")
 
-    # -- manual_control_panel's fixed buttons: bg always paired with a color --
+    # -- manual_control_panel's buttons: bg always paired with a text color ---
+    # The panel no longer decides these colors, it formats them, so the rule to
+    # enforce is that whatever it formats carries BOTH halves. A background set
+    # on its own leaves the text inheriting the palette's button-text color,
+    # which is invisible on these fixed light backgrounds under a dark theme --
+    # the bug this file was written for.
     mc_path = _GUI_DIR / "manual_control_panel.py"
     mc_text = mc_path.read_text(encoding="utf-8")
     style_lines = [l for l in mc_text.splitlines() if "background-color:" in l]
-    assert style_lines, "expected to find the valve button style constants"
+    assert style_lines, "expected to find the valve button style"
     for line in style_lines:
-        assert "color:" in line.split("background-color:", 1)[1] or "_TEXT" in line, (
+        assert "color:" in line.split("background-color:", 1)[1], (
             f"a background-color without a paired text color will be invisible "
             f"in dark mode: {line.strip()}")
-    print(f"OK  every fixed button background in manual_control_panel.py pairs "
-          f"with an explicit text color ({len(style_lines)} styles checked)")
+    assert "actuation.colors_for(" in mc_text, (
+        "manual_control_panel.py must take its state colors from "
+        "gui/actuation.py, not keep a second copy of them -- see that module's "
+        "docstring on why one copy per view is guaranteed to drift")
+    print(f"OK  manual_control_panel.py paints from actuation.colors_for(), and "
+          f"every background it formats pairs with an explicit text color "
+          f"({len(style_lines)} styles checked)")
 
     # -- actuation.py's shared state palette: same rule, checked on the data --
     # This is the schematic panel's equivalent of the button styles above. The

@@ -21,6 +21,13 @@ What it covers, and why each one is worth a check:
     "unconfirmed", flashing means "confirmed and moving"; an unreachable module
     must never flash. See gui/actuation.py.
   - the panel constructs and exposes one clickable chip per actuator.
+  - BOTH VIEWS READ ONE STATE MACHINE. The button grid
+    (gui/manual_control_panel.py) used to carry its own copy of the rules,
+    and the copy drifted: its result handler ignored the `connected` flag,
+    so an unacknowledged write settled the button to solid green ON while
+    the schematic, on the shared controller, correctly held solid yellow.
+    Two views of one rig disagreeing about whether a valve's position is
+    even known is what that check exists to stop recurring.
   - FLOW PATHS. The chamber's connection to GIV/LIPV/N2IV/SPTV exists only as
     an implicit junction (a feed line resting on the chamber arc without
     sharing a node), so those four are pinned by name: if the snapping in
@@ -74,6 +81,7 @@ from PySide6.QtWidgets import QApplication          # noqa: E402
 
 from gui import actuation, pnid_flow, pnid_scene     # noqa: E402
 from gui.actuation import State                     # noqa: E402
+from gui.manual_control_panel import ManualControlPanel         # noqa: E402
 from gui.schematic_control_panel import SchematicControlPanel   # noqa: E402
 from hardware.registry import Hardware              # noqa: E402
 
@@ -331,6 +339,91 @@ def check_panel(hardware):
     panel._repaint_states()
     check("an unreachable device never flashes", unreachable_off == chip_color(),
           "solid yellow is what distinguishes unreachable from travelling")
+
+
+# -- the other view ----------------------------------------------------------
+def check_button_grid():
+    """The button grid must READ the shared state machine, not keep a copy.
+
+    Its own hardware, because the checks above deliberately leave V1 open and
+    this one starts from a resting rig.
+    """
+    print("button grid")
+    hardware = _hardware()
+    controller = actuation.ActuationController(hardware)
+    grid = ManualControlPanel(hardware, controller=controller)
+    schematic = SchematicControlPanel(hardware, controller=controller)
+
+    # The duplicate that drifted, named piece by piece so re-growing any part
+    # of it fails here rather than on the bench.
+    for attr in ("_busy", "_busy_elevating", "_busy_connected", "_unreachable",
+                 "_actuate", "_on_result"):
+        check(f"the grid keeps no private {attr}", not hasattr(grid, attr),
+              "a second copy of the state machine is exactly what drifted")
+
+    check("both views share one controller",
+          grid._controller is schematic._controller is controller)
+    check("every chip on the schematic also has a button in the grid",
+          set(schematic._chips) <= set(grid._buttons),
+          f"missing {sorted(set(schematic._chips) - set(grid._buttons))}")
+
+    def button_color(label="V1"):
+        style = grid._buttons[label].styleSheet()
+        return style.split("background-color:", 1)[1].split(";")[0].strip().lower()
+
+    def chip_color(label="V1"):
+        return schematic._chips[label].brush().color().name().lower()
+
+    def repaint():
+        grid._refresh_states()
+        schematic._repaint_states()
+
+    yellow = actuation.COLORS[State.BUSY][0].lower()
+    green = actuation.COLORS[State.ON][0].lower()
+    grey = actuation.COLORS[State.OFF][0].lower()
+
+    repaint()
+    check("a closed valve paints OFF", button_color() == grey, f"got {button_color()}")
+
+    hardware["V1"]._elevated = True
+    repaint()
+    check("an open valve paints ON", button_color() == green, f"got {button_color()}")
+
+    # The regression itself. The valve HAS latched open and the travel wait HAS
+    # finished; the only thing missing is the module's acknowledgement. That is
+    # enough to make the position unknown, so the button may not report one.
+    controller._on_result("V1", True, True, "")
+    repaint()
+    check("an acknowledged write settles the button to a known state",
+          button_color() == green, f"got {button_color()}")
+
+    controller._on_result("V1", True, False, "")
+    repaint()
+    check("an UNacknowledged write leaves the button solid yellow, not green",
+          button_color() == yellow, f"got {button_color()}")
+    check("...and both views say so, which one controller guarantees",
+          button_color() == chip_color(),
+          f"button {button_color()} vs chip {chip_color()}")
+
+    controller._flash_on = not controller._flash_on
+    repaint()
+    check("...and it stays solid, because solid is what 'unconfirmed' looks like",
+          button_color() == yellow, f"got {button_color()}")
+
+    controller._on_result("V1", True, True, "")
+    repaint()
+    check("a later acknowledged write clears it", button_color() == green,
+          f"got {button_color()}")
+
+    # Locking is the controller's, so either view locks both surfaces.
+    schematic.lock("test")
+    repaint()
+    check("locking through the other view disables the grid's buttons",
+          not any(b.isEnabled() for b in grid._buttons.values()))
+    schematic.unlock()
+    repaint()
+    check("unlocking re-enables them",
+          all(b.isEnabled() for b in grid._buttons.values()))
 
 
 # -- flashing, end to end ----------------------------------------------------
@@ -899,6 +992,7 @@ def main():
     check_state_machine()
     check_colors_pair_ink()
     check_panel(hardware)
+    check_button_grid()
     check_flashing(app)
 
     network = pnid_flow.FlowNetwork(scene)

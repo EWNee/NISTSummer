@@ -1,44 +1,50 @@
 """Manual Control Panel: relay/valve buttons grouped by subsystem.
 
-Placeholder for the eventual plumbing-schematic overlay (see schematic_layout.py).
-Buttons actuate components through the Hardware abstraction (same path the engine
-uses), so manual and automated actuation stay consistent.
+This is one of two VIEWS of the same components; the other is the P&ID
+(gui/schematic_control_panel.py). The Control Center shows the schematic, while
+the Fill Testing and Manual Ignition tabs use this grid.
 
-A QTimer polls component state every 250 ms and recolors buttons, so the panel
-stays a truthful readout of relay state even while LOCKED during an automated
-run (the engine is actuating the same components underneath). The same tick
-drives a flash phase for buttons mid-travel (see "waiting state" below).
+STATE AND COLOR ARE NOT DECIDED HERE. gui/actuation.py owns the state machine
+-- in particular which yellow means "travelling" and which means "I cannot
+reach this device" -- and this panel just asks `state_of(label)` whenever the
+controller says something changed, and paints the answer. The color rules are
+written down once, in that module's docstring.
 
-lock()/unlock() disable/enable interaction without stopping the state polling.
+This panel used to keep its own copy of those rules: its own busy/unreachable
+bookkeeping, its own actuation thread, its own result slot. They drifted, in
+exactly the way actuation.py's docstring warns they would. The local result
+handler took the `connected` flag the relay write returned and never read it,
+so a write that reached a peer which then failed to acknowledge it (real case:
+2LManualProgram/GUI/control_gui.py acks with `len(response) > 0`) settled the
+button to solid green ON once the travel wait finished -- the grid reporting a
+position nobody had confirmed, which is the one claim solid yellow exists to
+avoid making. The schematic, driving the shared controller, was correct at the
+same moment. Hence: one state machine, two views.
 
-IGT_IGB (the internal ignition relay) is the one exception to "actuate through
-Hardware": it has no Modbus relay (components.yaml: relay: null), so it's
-driven on the NI cDAQ by hardware/hvps_ignition_stub.py::IgnitionSystem
-instead. Pass `ignition=` so its button routes through
-energize_relay()/de_energize_relay() rather than the (guarded, always-raising)
-elevate()/default() on the component itself. Without an `ignition`, the button
-still renders but clicking it just logs that no ignition system is wired up.
+Buttons actuate through that controller, which drives the same Hardware
+abstraction the engine uses, so manual and automated actuation stay consistent.
+
+The controller re-reads component state every actuation.TICK_MS and emits
+`changed`; this panel recolors from it, so the grid stays a truthful readout of
+relay state even while LOCKED during an automated run (the engine is actuating
+the same components underneath). lock()/unlock() disable/enable interaction
+without stopping that polling.
+
+IGT_IGB (the internal ignition relay) is the one component not actuated through
+a relay: it has no Modbus relay (components.yaml: relay: null) and is driven on
+the NI cDAQ by hardware/hvps_ignition_stub.py::IgnitionSystem. Pass `ignition=`
+so its button routes through energize_relay()/de_energize_relay() rather than
+the guarded, always-raising elevate()/default() on the component itself; the
+controller does that routing. Without an `ignition`, the button still renders
+but clicking it just logs that no ignition system is wired up.
 
 `groups=` optionally restricts which component groups render at all -- used by
 the Manual Ignition tab to show just the ignition group instead of the whole
 rig.
 
-Waiting state: a motor-ball valve mid-travel used to just show solid yellow,
-which is also the color reserved elsewhere for "can't reach this device at
-all" (e.g. a Modbus module that stopped answering). To keep those visually
-distinct, a busy button FLASHES instead: yellow/green while opening (elevate),
-yellow/grey while closing (default) -- previewing the ON/OFF color it's
-headed toward. Plain solid yellow stays free for non-travel warnings.
-
-That flash only starts once the relay write is actually acknowledged. The
-write and the travel-time wait are two separate steps (AC._send then
-AC._actuation_wait); a click shows solid yellow for the write itself, and
-only starts flashing once _send comes back connected -- so an unreachable
-Modbus module never flashes, it just sits solid yellow, same as any other
-"can't talk to this device" indication. A write that fails outright (raises)
-leaves the button solid yellow rather than snapping back to ON/OFF, since
-that state is now unconfirmed, not a step towards a known state -- it clears
-only once a later write to the same label succeeds.
+`controller=` shares one state machine with another view, the same way
+SchematicControlPanel takes one. Views sharing a controller agree by
+construction rather than by both happening to be right.
 
 Each group's buttons live in a _FlowBox, a QGroupBox that re-wraps its grid to
 however many columns fit the box's current width, so the panel never needs a
@@ -47,38 +53,32 @@ horizontal scrollbar regardless of window size or how many relays a group has.
 
 from __future__ import annotations
 
-import threading
-
-from PySide6.QtCore import QTimer, Qt, Signal, Slot
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QGridLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QPushButton,
     QVBoxLayout,
-    QWidget,
 )
 
+from gui import actuation
 from gui import schematic_layout
 from gui import theme
-from hardware.components import ManualAC, PlaceholderActuator
-
-# Each of these pairs a FIXED background with an EXPLICIT matching text color --
-# these are semantic state colors (on/off/busy/manual) meant to look the same
-# regardless of OS theme, unlike the palette-aware theme.*() colors elsewhere.
-# The bug this fixes: the backgrounds used to be set alone, so the text
-# inherited the palette's default button-text color -- fine in light mode,
-# invisible (light text on these same light backgrounds) in dark mode.
-_TEXT = "color: #111111;"
-_ON_STYLE = f"background-color: #2ecc71; {_TEXT}"
-_OFF_STYLE = f"background-color: #d9d9d9; {_TEXT}"
-_BUSY_STYLE = f"background-color: #f1c40f; {_TEXT}"     # reserved for non-travel warnings
-_OPENING_STYLES = (_BUSY_STYLE, _ON_STYLE)               # flash yellow/green
-_CLOSING_STYLES = (_BUSY_STYLE, _OFF_STYLE)              # flash yellow/grey
-_MANUAL_STYLE = f"background-color: #aed6f1; {_TEXT}"   # manual valves: operator-controlled
 
 _BUTTON_SIZE = (112, 40)   # a little smaller than the old 150x46
+
+
+def _style(state, flash_on):
+    """The Qt stylesheet for one actuation state, resolved for the flash phase.
+
+    Both halves come from gui/actuation.py, and both are needed: setting the
+    background alone leaves the text inheriting the palette's default
+    button-text color -- fine on a light palette, invisible (light text on
+    these same fixed light backgrounds) under a dark one.
+    """
+    background, ink = actuation.colors_for(state, flash_on)
+    return f"background-color: {background}; color: {ink};"
 
 
 class _FlowBox(QGroupBox):
@@ -129,10 +129,14 @@ class _FlowBox(QGroupBox):
 
 
 class ManualControlPanel(QGroupBox):
-    _result = Signal(str, bool, bool, str)   # (label, ok, connected, error)
+    """The button-grid view of the shared actuation state machine.
+
+    Exposes the same lock()/unlock() contract as the schematic panel, since
+    main_window locks every manual surface for the duration of an automated run.
+    """
 
     def __init__(self, hardware, log_fn=None, parent=None, ignition=None, groups=None,
-                 chrome=True):
+                 chrome=True, controller=None):
         """`chrome=False` strips the panel down to bare buttons.
 
         No outer title, no group headings, no explanatory note, no frame. Used
@@ -147,17 +151,15 @@ class ManualControlPanel(QGroupBox):
             self.setFlat(True)
         self._hw = hardware
         self._log = log_fn or (lambda m: None)
-        self._ignition = ignition
         self._group_filter = set(groups) if groups else None
         self._buttons: dict[str, QPushButton] = {}
-        self._busy: set[str] = set()
-        self._busy_elevating: dict[str, bool] = {}   # label -> True if opening, False if closing
-        self._busy_connected: dict[str, bool] = {}   # label -> module acked the write yet?
-        self._unreachable: set[str] = set()           # labels whose last write failed outright
-        self._flash_on = False
-        self._locked = False
 
-        self._result.connect(self._on_result)
+        # A caller may share one controller across several views so they agree
+        # by construction; otherwise this panel owns its own. Built before the
+        # buttons, which take their opening color from it.
+        self._controller = controller or actuation.ActuationController(
+            hardware, log_fn=self._log, parent=self, ignition=ignition)
+        self._controller.changed.connect(self._refresh_states)
 
         root = QVBoxLayout(self)
 
@@ -179,10 +181,6 @@ class ManualControlPanel(QGroupBox):
             box = self._build_group(group, hw_groups[group])
             root.addWidget(box)
 
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._refresh_states)
-        self._timer.start(250)
-
     def _build_group(self, group, components):
         buttons = []
         for c in components:
@@ -190,7 +188,8 @@ class ManualControlPanel(QGroupBox):
                 continue
             btn = QPushButton(self._button_text(c))
             btn.setFixedSize(*_BUTTON_SIZE)
-            btn.setStyleSheet(_MANUAL_STYLE if isinstance(c, ManualAC) else _OFF_STYLE)
+            btn.setStyleSheet(_style(self._controller.state_of(c.label),
+                                     self._controller.flash_on))
             btn.clicked.connect(lambda _=False, label=c.label: self._toggle(label))
             buttons.append(btn)
             self._buttons[c.label] = btn
@@ -206,128 +205,41 @@ class ManualControlPanel(QGroupBox):
         relay_txt = f"relay {relay}" if relay is not None else "no relay"
         return f"{c.label} ({relay_txt})\n{c.state_label}"
 
-    # -- actuation -----------------------------------------------------------
-    def _needs_ignition_system(self, c):
-        """True for IGT_IGB-shaped components: a placeholder_actuator with no
-        relay, meaning it's driven through IgnitionSystem, not a relay write."""
-        return isinstance(c, PlaceholderActuator) and c.relay_num is None
-
+    # -- interaction ---------------------------------------------------------
     def _toggle(self, label):
-        """Command the opposite of whatever's currently commanded.
+        """Command the opposite of whatever is currently commanded.
 
-        Deliberately does NOT block on `label in self._busy`: a motor-ball
-        valve's travel-time wait (hardware/components.py::AC._actuation_wait)
-        happens AFTER the relay is already flipped and `is_elevated` already
-        updated, so a click mid-travel reads the just-commanded direction and
-        reverses it immediately -- the relay responds right away even though
-        the previous click's background thread is still sleeping out its
-        travel-time bookkeeping."""
-        if self._locked:
-            return
-        c = self._hw[label]
-        if isinstance(c, ManualAC):
-            # No relay -- just flip tracked display state (operator does the physical move).
-            c._elevated = not c._elevated
-            self._refresh_states()
-            self._log(f"{label}: marked {c.state_label} (manual valve).")
-            return
-        if self._needs_ignition_system(c) and self._ignition is None:
-            self._log(f"{label}: no ignition system wired to this panel.")
-            return
-        desired_elevate = not c.is_elevated
-        self._busy.add(label)
-        self._busy_elevating[label] = desired_elevate
-        self._busy_connected.pop(label, None)   # unknown until the write is acked
-        btn = self._buttons[label]
-        btn.setStyleSheet(_BUSY_STYLE)           # solid yellow until connectivity is confirmed
-        threading.Thread(target=self._actuate, args=(label, desired_elevate),
-                         daemon=True).start()
+        Everything this used to do -- the busy bookkeeping, the worker thread,
+        the ManualAC and ignition special cases, the refusal to act while
+        locked -- now lives in ActuationController.toggle, including the
+        deliberate decision NOT to refuse a label that is already travelling.
+        """
+        self._controller.toggle(label)
 
-    def _actuate(self, label, elevate):
-        ok, error, connected = True, "", True
-        try:
-            c = self._hw[label]
-            if self._needs_ignition_system(c):
-                # No relay_num -- route through IgnitionSystem instead of the
-                # (guarded) elevate()/default(), which always raises for this
-                # component. energize_relay() also arms/reads the DPT the same
-                # way an automated trigger() does -- see
-                # hardware/hvps_ignition_stub.py.
-                if elevate:
-                    self._ignition.energize_relay()
-                else:
-                    self._ignition.de_energize_relay()
-                c._elevated = not self._ignition.is_charging
-            else:
-                # Write the relay first (fast; raises/returns False if the
-                # module can't be reached) and only start the travel-time
-                # wait once it's acked -- self._busy_connected flips as soon
-                # as this returns, so _refresh_states knows whether to flash
-                # or hold solid yellow for the rest of this busy window.
-                connected = c._send(elevate)
-                self._busy_connected[label] = connected
-                wait = c.open_delay_sec if elevate else c.close_delay_sec
-                c._actuation_wait(wait)
-        except Exception as e:
-            ok, error, connected = False, str(e), False
-        self._result.emit(label, ok, connected, error)
-
-    @Slot(str, bool, bool, str)
-    def _on_result(self, label, ok, connected, error):
-        self._busy.discard(label)
-        self._busy_elevating.pop(label, None)
-        self._busy_connected.pop(label, None)
-        btn = self._buttons[label]
-        btn.setEnabled(not self._locked)
-        c = self._hw[label]
-        btn.setText(self._button_text(c))
-        if ok:
-            self._unreachable.discard(label)
-            btn.setStyleSheet(_ON_STYLE if c.is_elevated else _OFF_STYLE)
-            self._log(f"{label} -> {c.state_label}")
-        else:
-            # A failed write means the module didn't confirm the command --
-            # that's not a known ON/OFF state, so leave it solid yellow
-            # (same color reserved for "can't reach this device") instead of
-            # reporting a state we don't actually know we're in. It clears
-            # the next time a write to this label succeeds.
-            self._unreachable.add(label)
-            btn.setStyleSheet(_BUSY_STYLE)
-            self._log(f"{label} actuation FAILED: {error}")
-
-    # -- live state polling --------------------------------------------------
+    # -- live state ----------------------------------------------------------
     def _refresh_states(self):
-        self._flash_on = not self._flash_on
+        flash_on = self._controller.flash_on
+        enabled = not self._controller.locked
         for label, btn in self._buttons.items():
-            if label in self._busy:
-                if self._busy_connected.get(label, False):
-                    styles = (_OPENING_STYLES if self._busy_elevating.get(label, True)
-                             else _CLOSING_STYLES)
-                    btn.setStyleSheet(styles[int(self._flash_on)])
-                else:
-                    btn.setStyleSheet(_BUSY_STYLE)   # write not (yet) confirmed -- don't flash
-                continue
-            c = self._hw[label]
-            btn.setText(self._button_text(c))
-            if label in self._unreachable:
-                btn.setStyleSheet(_BUSY_STYLE)
-            elif isinstance(c, ManualAC):
-                btn.setStyleSheet(_MANUAL_STYLE)
-            else:
-                btn.setStyleSheet(_ON_STYLE if c.is_elevated else _OFF_STYLE)
+            btn.setStyleSheet(_style(self._controller.state_of(label), flash_on))
+            btn.setEnabled(enabled)
+            if not self._controller.is_busy(label):
+                # Not refreshed mid-travel: the relay flips (and is_elevated
+                # with it) BEFORE the travel wait, so the text would read out
+                # the just-commanded direction as though it were a position
+                # already reached. The color is already saying "moving".
+                btn.setText(self._button_text(self._hw[label]))
 
     # -- lock / unlock -------------------------------------------------------
+    # Only the title is this panel's business. The buttons' enabled state
+    # follows self._controller.locked in _refresh_states, so a shared
+    # controller locked through another view disables these buttons too.
     def lock(self, reason="automation running"):
-        self._locked = True
-        for btn in self._buttons.values():
-            btn.setEnabled(False)
+        self._controller.lock(reason)
         if self._chrome:
             self.setTitle(f"Manual Control Panel  (LOCKED - {reason})")
 
     def unlock(self):
-        self._locked = False
-        for label, btn in self._buttons.items():
-            if label not in self._busy:
-                btn.setEnabled(True)
+        self._controller.unlock()
         if self._chrome:
             self.setTitle("Manual Control Panel")
