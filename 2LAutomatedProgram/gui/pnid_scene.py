@@ -12,9 +12,9 @@ sampled or hand-placed -- if it isn't in the JSON, it isn't drawn.
 DELIBERATELY Qt-FREE. Everything below is pure Python: dataclasses, floats and
 tuples. gui/schematic_control_panel.py is the only thing that turns it into
 QPainterPaths. That split is what lets tests_manual/check_schematic_panel.py
-validate the decode (and, in gui/pnid_flow.py, the connectivity) without a
-QApplication, and it keeps the geometry honest -- there is no place here to
-"fix" a coordinate for the sake of how it looks on screen.
+validate the decode without a QApplication, and it keeps the geometry honest
+-- there is no place here to "fix" a coordinate for the sake of how it looks
+on screen. Flow-path highlighting, when it lands, walks this same output.
 
 The schema traps below were all found the hard way; the validated reference
 renderer in tests_manual/pnid_render_reference.py documents the same set and
@@ -35,12 +35,13 @@ exists to be diffed against this module's output.
     (3) BEFORE the rotate-and-translate into scene space.
  5. `axisLock` ("H"/"V") and the connection-port dots are EDITOR CHROME -- the
     orange marks visible in the PDF export. They are not plumbing and are not
-    drawn. (`ports`/`connections` are still read: they are what gui/pnid_flow.py
-    walks to work out what is connected to what.)
+    drawn. (`ports`/`connections` are still read anyway: they are what a
+    connectivity walk needs to work out what is joined to what.)
  6. `scene.texts` is empty and `snapshot.realPart` is null throughout. The M/S
     actuator glyphs and the MP/VP/SPT bubble text are NOT stored anywhere --
     they are derived from `snapshot.categoryName` (see GLYPH).
- 7. Only 51 of 59 components carry `tagOffset`; the rest need _TAG_FALLBACK.
+ 7. Only 51 of 59 components carry `tagOffset`; the rest are placed relative
+    to their own symbol bounds (see _TAG_GAP).
  8. TAG COLLISION. Component tags are matched to config/components.yaml keys by
     EXACT STRING EQUALITY, never prefix or substring. The gas inlet above the
     N2 supply valve is tagged "V6 (N2)" and the relay-backed motor valve itself
@@ -98,9 +99,15 @@ ACTUATOR_CATEGORIES = frozenset({
     "Vacuum Pump",
 })
 
-# Where a tag goes when the export has no tagOffset for it (trap 7). Matches
-# the reference renderer: directly above the symbol.
-_TAG_FALLBACK = (0.0, -32.0)
+# Gap between a symbol's top edge and its tag, for the 8 of 59 components the
+# export carries no tagOffset for (trap 7).
+#
+# This is measured from the SYMBOL'S OWN BOUNDS rather than being a fixed
+# offset from its origin. A fixed -32 (which is what this used to be, copied
+# from the reference renderer) is smaller than half the height of a 90-unit
+# valve symbol, so for PVV and GCV -- both tagOffset-less -- the label landed
+# on top of the valve it was labelling.
+_TAG_GAP = 14.0
 
 # Vertices used to flatten a full 180-degree arc. Every arc in this drawing is
 # a semicircle, so this is the per-arc cost; 24 keeps a 340-unit-radius chamber
@@ -131,9 +138,9 @@ class Stroke:
 class Pipe:
     """A scene-level edge: a run of pipe between two scene points.
 
-    `start_id`/`end_id` are the JSON point ids, which is what makes the
-    connectivity graph in gui/pnid_flow.py possible -- the geometry alone would
-    force everything to be matched by coordinate.
+    `start_id`/`end_id` are the JSON point ids, which is what makes a
+    connectivity graph possible at all -- geometry alone would force every
+    junction to be matched by floating-point coordinate.
     """
 
     id: str
@@ -160,8 +167,8 @@ class Component:
     tag_y: float
     # localId ("lPort"/"rPort"/"bPort"/"p0"...) -> scene coordinate, and the
     # scene point id the editor bound that port to. Ports are not drawn
-    # (trap 5); they exist so flow highlighting knows which pipe each port
-    # feeds.
+    # (trap 5); they exist so a future flow-highlighting pass can tell which
+    # pipe each port feeds.
     ports: dict[str, tuple[float, float]] = field(default_factory=dict)
     port_points: dict[str, str] = field(default_factory=dict)
 
@@ -328,7 +335,15 @@ def _decode_component(raw, scale) -> Component:
         if stroke is not None:
             strokes.append(stroke)
 
-    offset = raw.get("tagOffset") or {"x": _TAG_FALLBACK[0], "y": _TAG_FALLBACK[1]}
+    offset = raw.get("tagOffset")
+    if offset:
+        tag_x, tag_y = ox + float(offset["x"]), oy + float(offset["y"])
+    else:
+        # No offset in the export: sit the tag just clear of the symbol's own
+        # top edge, so it cannot land on the thing it labels regardless of how
+        # big or rotated that symbol is.
+        ys = [p[1] for s in strokes for p in s.points]
+        tag_x, tag_y = ox, (min(ys) - _TAG_GAP) if ys else (oy - _TAG_GAP)
 
     ports = {name: local[name] for name in symbol.get("ports", []) if name in local}
     port_points = {c["localId"]: c["pointId"] for c in raw.get("connections", [])}
@@ -343,8 +358,8 @@ def _decode_component(raw, scale) -> Component:
         rotation=rotation,
         strokes=strokes,
         glyph=GLYPH.get(raw["snapshot"]["categoryName"]),
-        tag_x=ox + float(offset["x"]),
-        tag_y=oy + float(offset["y"]),
+        tag_x=tag_x,
+        tag_y=tag_y,
         ports=ports,
         port_points=port_points,
     )

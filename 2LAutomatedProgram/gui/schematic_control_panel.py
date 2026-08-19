@@ -130,40 +130,50 @@ class SchematicView(QGraphicsView):
         self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self._fitted = False
+        # Whether the operator has taken control of the zoom. Until they do,
+        # every resize re-fits; afterwards, resizing must not throw away the
+        # view they chose. This is tracked EXPLICITLY rather than inferred by
+        # comparing the current scale against the fit scale: that inference
+        # cannot tell "already fitted" from "fitted against a viewport that did
+        # not have its real size yet", and the second case silently shrinks the
+        # whole drawing to a speck in the middle of the panel.
+        self._user_zoomed = False
 
     def fit(self):
+        """Scale the whole drawing into view, and hand zoom control back to fit.
+
+        A degenerate viewport (before first layout) is not fittable -- fitInView
+        against a zero-sized viewport produces a meaningless transform rather
+        than failing, so it has to be refused here.
+        """
         rect = self.scene().itemsBoundingRect()
-        if not rect.isEmpty():
-            self.fitInView(rect, Qt.KeepAspectRatio)
-        self._fitted = True
+        viewport = self.viewport()
+        if rect.isEmpty() or viewport.width() <= 0 or viewport.height() <= 0:
+            return
+        self.fitInView(rect, Qt.KeepAspectRatio)
+        self._user_zoomed = False
+
+    def zoom_by(self, factor):
+        """Zoom about the view center, clamped, and mark the zoom as the
+        operator's so later resizes leave it alone."""
+        scale = self.transform().m11() * factor
+        if not _MIN_SCALE <= scale <= _MAX_SCALE:
+            return
+        self.scale(factor, factor)
+        self._user_zoomed = True
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self._fitted:
+        if not self._user_zoomed:
             self.fit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        # Re-fit only while the operator has not zoomed themselves; once they
-        # have, a window resize must not throw away their chosen view.
-        if self._fitted and self._is_at_fit_scale():
+        if not self._user_zoomed:
             self.fit()
 
-    def _is_at_fit_scale(self):
-        rect = self.scene().itemsBoundingRect()
-        if rect.isEmpty() or self.viewport().width() == 0:
-            return True
-        current = self.transform().m11()
-        target = min(self.viewport().width() / rect.width(),
-                     self.viewport().height() / rect.height())
-        return abs(current - target) < target * 0.01
-
     def wheelEvent(self, event):
-        factor = _ZOOM_STEP if event.angleDelta().y() > 0 else 1 / _ZOOM_STEP
-        scale = self.transform().m11() * factor
-        if _MIN_SCALE <= scale <= _MAX_SCALE:
-            self.scale(factor, factor)
+        self.zoom_by(_ZOOM_STEP if event.angleDelta().y() > 0 else 1 / _ZOOM_STEP)
         event.accept()
 
 
@@ -208,8 +218,8 @@ class SchematicControlPanel(QGroupBox):
         self._status.setStyleSheet(f"color: {theme.hint()}; font-style: italic;")
         row.addWidget(self._status, stretch=1)
         for text, slot in (("Fit", lambda: self._view.fit()),
-                           ("Zoom in", lambda: self._view.scale(_ZOOM_STEP, _ZOOM_STEP)),
-                           ("Zoom out", lambda: self._view.scale(1 / _ZOOM_STEP, 1 / _ZOOM_STEP))):
+                           ("Zoom in", lambda: self._view.zoom_by(_ZOOM_STEP)),
+                           ("Zoom out", lambda: self._view.zoom_by(1 / _ZOOM_STEP))):
             button = QPushButton(text)
             button.clicked.connect(slot)
             row.addWidget(button)
@@ -262,9 +272,28 @@ class SchematicControlPanel(QGroupBox):
         else:
             symbol_pen = self._ink_pen(_SYMBOL_WIDTH)
 
+        # An actuator's tag is drawn ON its chip, in the chip's ink, and the chip
+        # is grown to cover it. Two reasons, one of them a bug fix:
+        #   - the editor places tags hard against their symbols, so with any
+        #     chip padding at all a tag like PVV or MVV lands on top of the chip.
+        #     Left in accent blue that is blue-on-green -- exactly the
+        #     unreadable pairing gui/theme.py and check_theme.py exist to
+        #     prevent. On the chip, the chip's own ink color always reads.
+        #   - it makes the label part of the click target, which is what an
+        #     operator aiming for "MVV" expects to be able to hit.
+        # Passive tags keep the palette-aware accent color; they have no chip.
+        tag_rect = None
+        if component.tag:
+            tag_color = QColor(actuation.COLORS[State.OFF][1]) if interactive else QColor(theme.accent())
+            tag_item = self._add_text(component.tag, component.tag_x, component.tag_y,
+                                      _TAG_POINT_SIZE, tag_color, center=True)
+            if interactive:
+                self._tag_items[component.tag] = tag_item
+                tag_rect = tag_item.sceneBoundingRect()
+
         if interactive:
             chip = _ActuatorChip(component.tag, self._on_chip_clicked)
-            chip.setPath(self._chip_path(component))
+            chip.setPath(self._chip_path(component, tag_rect))
             chip.setToolTip(self._tooltip(component.tag))
             self._scene.addItem(chip)
             self._chips[component.tag] = chip
@@ -277,12 +306,6 @@ class SchematicControlPanel(QGroupBox):
         if component.glyph:
             self._add_text(component.glyph, component.x, component.y, _GLYPH_POINT_SIZE,
                            symbol_pen.color(), center=True)
-        if component.tag:
-            color = QColor(theme.accent())
-            item = self._add_text(component.tag, component.tag_x, component.tag_y,
-                                  _TAG_POINT_SIZE, color, center=True)
-            if interactive:
-                self._tag_items[component.tag] = item
 
     def _add_text(self, text, x, y, point_size, color, *, center=False):
         item = QGraphicsSimpleTextItem(text)
@@ -298,11 +321,14 @@ class SchematicControlPanel(QGroupBox):
         return item
 
     @staticmethod
-    def _chip_path(component):
+    def _chip_path(component, tag_rect=None):
+        """Rounded rect covering the symbol ink, and the tag when there is one."""
         min_x, min_y, max_x, max_y = component.bounds()
-        rect = QRectF(min_x - _CHIP_PADDING, min_y - _CHIP_PADDING,
-                      (max_x - min_x) + 2 * _CHIP_PADDING,
-                      (max_y - min_y) + 2 * _CHIP_PADDING)
+        rect = QRectF(min_x, min_y, max_x - min_x, max_y - min_y)
+        if tag_rect is not None:
+            rect = rect.united(tag_rect)
+        rect = rect.adjusted(-_CHIP_PADDING, -_CHIP_PADDING,
+                             _CHIP_PADDING, _CHIP_PADDING)
         path = QPainterPath()
         path.addRoundedRect(rect, _CHIP_RADIUS, _CHIP_RADIUS)
         return path
