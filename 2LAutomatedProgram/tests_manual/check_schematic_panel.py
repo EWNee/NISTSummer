@@ -1,0 +1,310 @@
+"""Check the P&ID decode and the schematic control panel built on it.
+
+No hardware and no visible window -- Qt runs offscreen against a fake relay
+backend, so this is safe to run anywhere.
+
+What it covers, and why each one is worth a check:
+
+  - the export decodes at all, and to the shape the panel expects
+  - the ACTUATOR CATEGORY FILTER still yields exactly the relay-backed
+    components in components.yaml. The day a re-export breaks that cover is the
+    day a valve silently disappears from the panel, which is the failure this
+    file exists to catch.
+  - tags bind by EXACT equality. The drawing contains both "V6 (N2)" (the gas
+    inlet) and "V6" (the relay-backed motor valve); a substring match would
+    bind the inlet to the V6 relay and actuate a valve the operator did not
+    click. Guarded explicitly.
+  - arc flattening is numerically right: sampled vertices lie on the circle and
+    the polyline's ends are the arc's own endpoints (a rounding slip there
+    opens visible gaps at pipe joints).
+  - the state machine's solid-vs-flashing rule holds. Solid yellow means
+    "unconfirmed", flashing means "confirmed and moving"; an unreachable module
+    must never flash. See gui/actuation.py.
+  - the panel constructs and exposes one clickable chip per actuator.
+
+Run:  python -m tests_manual.check_schematic_panel
+(from the 2LAutomatedProgram directory)
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_ROOT))
+
+from PySide6.QtWidgets import QApplication          # noqa: E402
+
+from gui import actuation, pnid_scene               # noqa: E402
+from gui.actuation import State                     # noqa: E402
+from gui.schematic_control_panel import SchematicControlPanel   # noqa: E402
+from hardware.registry import Hardware              # noqa: E402
+
+# The drawing as exported on 8/18/2026. These are not magic numbers to keep in
+# sync by hand -- if a re-export changes them, that is a real change to the rig
+# and the operator should be told which way it moved.
+_EXPECTED_POINTS = 164
+_EXPECTED_PIPES = 105        # 101 straight runs + 4 arcs
+_EXPECTED_COMPONENTS = 59
+_EXPECTED_ACTUATORS = 23
+
+_failures: list[str] = []
+
+
+class _FakeBackend:
+    """Records relay writes; `connected` drives the acked/unacked distinction."""
+
+    def __init__(self, connected=True):
+        self.calls = []
+        self.connected = connected
+
+    def set(self, relay_num, on):
+        self.calls.append((relay_num, on))
+        return self.connected
+
+
+def check(name, condition, detail=""):
+    if condition:
+        print(f"  PASS  {name}")
+    else:
+        print(f"  FAIL  {name}" + (f" -- {detail}" if detail else ""))
+        _failures.append(name)
+
+
+def _hardware():
+    return Hardware(_FakeBackend())
+
+
+# -- decode ------------------------------------------------------------------
+def check_decode(scene):
+    print("decode")
+    check("points decode", len(scene.points) == _EXPECTED_POINTS,
+          f"got {len(scene.points)}, expected {_EXPECTED_POINTS}")
+    check("pipe runs decode", len(scene.pipes) == _EXPECTED_PIPES,
+          f"got {len(scene.pipes)}, expected {_EXPECTED_PIPES}")
+    check("components decode", len(scene.components) == _EXPECTED_COMPONENTS,
+          f"got {len(scene.components)}, expected {_EXPECTED_COMPONENTS}")
+    check("every component has a category",
+          all(c.category for c in scene.components))
+    check("scene bounds are non-degenerate",
+          scene.bounds()[2] > scene.bounds()[0] and scene.bounds()[3] > scene.bounds()[1])
+
+
+def check_actuator_cover(scene, hardware):
+    """The category filter must cover components.yaml's actuators exactly."""
+    print("actuator cover")
+    tags = set(scene.actuator_tags())
+    check("actuator count", len(tags) == _EXPECTED_ACTUATORS,
+          f"got {len(tags)}, expected {_EXPECTED_ACTUATORS}")
+
+    # Everything relay-backed EXCEPT the ignition group, which is electrical
+    # and by nature absent from a plumbing drawing.
+    expected = {c.label for c in hardware.actuators()
+                if getattr(c, "group", None) != "ignition"}
+    check("no plumbing component is missing a symbol", expected <= tags,
+          f"missing from drawing: {sorted(expected - tags)}")
+    check("no symbol lacks a components.yaml entry",
+          all(tag in hardware for tag in tags),
+          f"unknown tags: {sorted(t for t in tags if t not in hardware)}")
+
+
+def check_tag_collision(scene, hardware):
+    """"V6 (N2)" is the gas inlet; "V6" is the relay-backed valve. Never confuse them."""
+    print("tag collision")
+    all_tags = {c.tag for c in scene.components}
+    check('drawing really does contain both "V6" and "V6 (N2)"',
+          "V6" in all_tags and "V6 (N2)" in all_tags)
+
+    inlets = [c for c in scene.components if c.tag == "V6 (N2)"]
+    check("the gas inlet is NOT classified as an actuator",
+          inlets and not inlets[0].is_actuator)
+    check('"V6 (N2)" is not a components.yaml label', "V6 (N2)" not in hardware)
+
+    bound = pnid_scene.bind_actuators(scene, hardware)
+    check("every actuator binds", len(bound) == _EXPECTED_ACTUATORS,
+          f"bound {len(bound)} of {_EXPECTED_ACTUATORS}")
+    v6 = bound.get("V6")
+    check("V6 binds to the motor valve symbol, not the inlet",
+          v6 is not None and v6.category == "Motor 2-Way Valve",
+          f"got {v6.category if v6 else None}")
+
+
+def check_arc_flattening():
+    """Sampled vertices on the circle; endpoints exact."""
+    print("arc flattening")
+    x1, y1, x2, y2 = 0.0, 0.0, 100.0, 0.0
+    stroke = pnid_scene.flatten_arc(x1, y1, x2, y2, 1.0)   # bulge 1 = semicircle
+    check("semicircle flattens", stroke is not None)
+    if stroke is None:
+        return
+    check("start endpoint is exact", stroke.start == (x1, y1))
+    check("end endpoint is exact", stroke.end == (x2, y2))
+
+    geometry = pnid_scene.arc_geometry(x1, y1, x2, y2, 1.0)
+    cx, cy, radius, _start, sweep = geometry
+    check("bulge 1 sweeps 180 degrees", abs(abs(sweep) - math.pi) < 1e-9,
+          f"swept {math.degrees(sweep):.3f} deg")
+    check("radius is half the chord", abs(radius - 50.0) < 1e-9, f"got {radius}")
+    worst = max(abs(math.hypot(x - cx, y - cy) - radius) for x, y in stroke.points)
+    check("every sampled vertex lies on the circle", worst < 1e-6,
+          f"worst deviation {worst:g}")
+
+    check("degenerate arc yields nothing",
+          pnid_scene.flatten_arc(0.0, 0.0, 0.0, 0.0, 1.0) is None)
+
+
+# -- state machine -----------------------------------------------------------
+def check_state_machine():
+    """Solid yellow means unconfirmed; flashing yellow means moving."""
+    print("state machine")
+    hardware = _hardware()
+    controller = actuation.ActuationController(hardware)
+
+    check("a resting closed valve is OFF", controller.state_of("V1") is State.OFF)
+
+    # Mid-actuation, before the write is acked: solid, never flashing.
+    controller._busy.add("V1")
+    controller._busy_elevating["V1"] = True
+    check("unacked write is BUSY (solid)", controller.state_of("V1") is State.BUSY)
+    on_phase = actuation.colors_for(State.BUSY, True)
+    off_phase = actuation.colors_for(State.BUSY, False)
+    check("BUSY does not flash", on_phase == off_phase,
+          f"{on_phase} vs {off_phase}")
+
+    # Acked: now it may flash, previewing where it is headed.
+    controller._busy_connected["V1"] = True
+    check("acked opening write is OPENING", controller.state_of("V1") is State.OPENING)
+    check("OPENING flashes toward green",
+          actuation.colors_for(State.OPENING, True)
+          != actuation.colors_for(State.OPENING, False))
+    controller._busy_elevating["V1"] = False
+    check("acked closing write is CLOSING", controller.state_of("V1") is State.CLOSING)
+
+    controller._busy.clear()
+    controller._busy_connected.clear()
+    controller._busy_elevating.clear()
+
+    controller._unreachable.add("V1")
+    check("a failed write leaves UNREACHABLE", controller.state_of("V1") is State.UNREACHABLE)
+    check("UNREACHABLE does not flash",
+          actuation.colors_for(State.UNREACHABLE, True)
+          == actuation.colors_for(State.UNREACHABLE, False))
+    check("UNREACHABLE reads as solid yellow, same as BUSY",
+          actuation.COLORS[State.UNREACHABLE] == actuation.COLORS[State.BUSY])
+
+    check("locking blocks toggles", _toggle_is_blocked_when_locked())
+
+
+def _toggle_is_blocked_when_locked():
+    hardware = _hardware()
+    backend = hardware._components["V1"]._backend
+    controller = actuation.ActuationController(hardware)
+    controller.lock()
+    controller.toggle("V1")
+    return not backend.calls
+
+
+def check_colors_pair_ink():
+    """Every state color carries an explicit ink color -- never inherited."""
+    print("colors")
+    check("every state has a color", set(actuation.COLORS) == set(State))
+    check("every state pairs background with explicit ink",
+          all(len(v) == 2 and v[1].startswith("#") for v in actuation.COLORS.values()))
+
+
+# -- widget ------------------------------------------------------------------
+def check_panel(hardware):
+    print("panel")
+    panel = SchematicControlPanel(hardware)
+    check("one clickable chip per actuator", len(panel._chips) == _EXPECTED_ACTUATORS,
+          f"got {len(panel._chips)}")
+    check("chips are exactly the bound actuators",
+          set(panel._chips) == set(pnid_scene.bind_actuators(panel._pnid, hardware)))
+    check("scene has items", len(panel._scene.items()) > 0)
+
+    panel.lock("test")
+    check("lock reaches the controller", panel._controller.locked)
+    check("lock is visible in the title", "LOCKED" in panel.title())
+    panel.unlock()
+    check("unlock clears it", not panel._controller.locked and "LOCKED" not in panel.title())
+
+    # -- state actually reaches the pixels ----------------------------------
+    # Driven through the controller's own bookkeeping rather than a real click,
+    # so there is no actuation thread to race: this checks the view<->controller
+    # binding, which is what a click ultimately depends on.
+    controller = panel._controller
+    chip = panel._chips["V1"]
+
+    def chip_color():
+        return chip.brush().color().name().lower()
+
+    def expected(state, flash_on):
+        return actuation.colors_for(state, flash_on)[0].lower()
+
+    panel._repaint_states()
+    check("a closed valve paints OFF", chip_color() == expected(State.OFF, False),
+          f"chip {chip_color()} vs {expected(State.OFF, False)}")
+
+    hardware["V1"]._elevated = True
+    panel._repaint_states()
+    check("an open valve paints ON", chip_color() == expected(State.ON, False),
+          f"chip {chip_color()} vs {expected(State.ON, False)}")
+
+    controller._busy.add("V1")
+    controller._busy_elevating["V1"] = True
+    panel._repaint_states()
+    check("an unacked write paints solid BUSY",
+          chip_color() == expected(State.BUSY, controller.flash_on))
+
+    controller._busy_connected["V1"] = True
+    controller._flash_on = False
+    panel._repaint_states()
+    off_phase = chip_color()
+    controller._flash_on = True
+    panel._repaint_states()
+    on_phase = chip_color()
+    check("an acked opening write alternates between two colors", off_phase != on_phase,
+          f"both phases painted {off_phase}")
+    check("the opening flash previews green",
+          on_phase == expected(State.OPENING, True), f"got {on_phase}")
+
+    controller._busy.clear()
+    controller._busy_connected.clear()
+    controller._unreachable.add("V1")
+    controller._flash_on = False
+    panel._repaint_states()
+    unreachable_off = chip_color()
+    controller._flash_on = True
+    panel._repaint_states()
+    check("an unreachable device never flashes", unreachable_off == chip_color(),
+          "solid yellow is what distinguishes unreachable from travelling")
+
+
+def main():
+    app = QApplication.instance() or QApplication([])   # noqa: F841 -- widgets need one
+    hardware = _hardware()
+    scene = pnid_scene.load()
+
+    check_decode(scene)
+    check_actuator_cover(scene, hardware)
+    check_tag_collision(scene, hardware)
+    check_arc_flattening()
+    check_state_machine()
+    check_colors_pair_ink()
+    check_panel(hardware)
+
+    print()
+    if _failures:
+        print(f"FAILED ({len(_failures)}): " + ", ".join(_failures))
+        return 1
+    print("All schematic panel checks passed.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

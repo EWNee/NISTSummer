@@ -51,8 +51,14 @@ _GUI_DIR = _ROOT / "gui"
 #     on the plot's OWN canvas (always a white/light figure background
 #     regardless of the Qt palette) -- a completely different rendering
 #     surface than a themed Qt widget, so they are correctly exempt.
-_EXEMPT_FILES = {"manual_control_panel.py", "mie_surface_view.py", "fill_test_chart.py",
-                 "theme.py"}
+#   - actuation.py: the shared state palette (ON/OFF/BUSY/OPENING/...) that
+#     both manual control surfaces paint from. Same rationale as
+#     manual_control_panel.py -- these are semantic state colors, deliberately
+#     identical under any OS theme -- and it is likewise checked structurally
+#     below (every entry must pair a background with an explicit ink color)
+#     rather than merely allow-listed.
+_EXEMPT_FILES = {"manual_control_panel.py", "actuation.py", "mie_surface_view.py",
+                 "fill_test_chart.py", "theme.py"}
 
 # A bare CSS color with no theme.*() call anywhere on the same logical
 # statement. Matches "color: gray", "color: #c0392b", 'color:#fff', etc. Applied
@@ -137,6 +143,29 @@ def main():
             f"in dark mode: {line.strip()}")
     print(f"OK  every fixed button background in manual_control_panel.py pairs "
           f"with an explicit text color ({len(style_lines)} styles checked)")
+
+    # -- actuation.py's shared state palette: same rule, checked on the data --
+    # This is the schematic panel's equivalent of the button styles above. The
+    # schematic paints symbol ink directly onto these backgrounds, so an entry
+    # without its own ink color would inherit the palette's and vanish under a
+    # dark theme -- the exact bug this file was written for.
+    from gui import actuation                        # noqa: PLC0415 -- needs the QApplication above
+
+    assert set(actuation.COLORS) == set(actuation.State), (
+        "every actuation.State needs a color; missing: "
+        f"{sorted(s.name for s in set(actuation.State) - set(actuation.COLORS))}")
+    for state, pair in actuation.COLORS.items():
+        assert len(pair) == 2 and all(c.startswith("#") for c in pair), (
+            f"{state.name} must pair an explicit background AND ink color, got {pair!r}")
+    # The solid/flashing distinction is safety-relevant, not cosmetic: solid
+    # yellow means "unconfirmed", flashing means "confirmed and moving".
+    for state in (actuation.State.BUSY, actuation.State.UNREACHABLE):
+        assert (actuation.colors_for(state, True)
+                == actuation.colors_for(state, False)), (
+            f"{state.name} must NOT flash -- solid yellow is what distinguishes "
+            "an unreachable device from one that is merely travelling")
+    print(f"OK  every actuation state color pairs with explicit ink "
+          f"({len(actuation.COLORS)} states checked), and BUSY/UNREACHABLE stay solid")
 
     print("\nOK -- GUI contrast verified: theme.py is palette-aware, and no "
           "hardcoded colors remain outside it or the matplotlib plot files.")

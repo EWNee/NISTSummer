@@ -66,6 +66,7 @@ from gui.job_queue_panel import JobQueuePanel
 from gui.lab_notes_panel import LabNotesPanel
 from gui.main_window_support import build_engine_stack
 from gui.manual_control_panel import ManualControlPanel
+from gui.schematic_control_panel import SchematicControlPanel
 from gui.message_window import MessageWindow
 from gui.mixing_volume_chart import MixingVolumeChart
 from gui.mixing_volume_panel import MixingVolumePanel
@@ -110,8 +111,17 @@ class MainWindow(QMainWindow):
         self.bridge = EngineBridge(self.engine)
 
         # -- panels --
-        self.manual_panel = ManualControlPanel(self.hw, log_fn=self._log,
-                                                ignition=self.ignition)
+        # The Control Center's manual surface is the P&ID itself. It covers the
+        # 23 relay-backed PLUMBING components and nothing else, because the
+        # drawing is plumbing -- so it is paired with a compact ignition strip
+        # below (HVPS / IGT_IGB have no symbol on a P&ID and would otherwise
+        # stop being reachable from this tab). Both are locked together in
+        # _set_busy. The Fill Testing and Manual Ignition tabs keep their own
+        # grouped-button ManualControlPanel instances.
+        self.manual_panel = SchematicControlPanel(self.hw, log_fn=self._log,
+                                                  ignition=self.ignition)
+        self.manual_panel_cc_ignition = ManualControlPanel(
+            self.hw, log_fn=self._log, ignition=self.ignition, groups=["ignition"])
         self.terminal = TerminalPanel(self.hw)
         self.timing_panel = TimingPanel(self.engine)
         self.message_window = MessageWindow(self.engine)
@@ -240,7 +250,11 @@ class MainWindow(QMainWindow):
         root = QHBoxLayout(page)
 
         left = QVBoxLayout()
-        left.addWidget(self._scroll(self.manual_panel))
+        # NOT wrapped in self._scroll(): the schematic is a QGraphicsView that
+        # already scrolls, zooms and pans itself. Inside a scroll area it would
+        # be sized to its minimum instead of the viewport and end up a sliver.
+        left.addWidget(self.manual_panel, stretch=3)
+        left.addWidget(self.manual_panel_cc_ignition)
         left.addWidget(self.gcv_duty)
         root.addLayout(left, stretch=3)
 
@@ -382,7 +396,8 @@ class MainWindow(QMainWindow):
                   "fill test running" if self.fill_test.is_running else
                   "mixing volume test running" if self.mixing_volume.is_running else
                   "GCV manual control running")
-        for panel in (self.manual_panel, self.manual_panel_fill, self.manual_panel_ignition,
+        for panel in (self.manual_panel, self.manual_panel_cc_ignition,
+                     self.manual_panel_fill, self.manual_panel_ignition,
                      self.ignition_voltage_panel):
             panel.lock(reason=reason) if busy else panel.unlock()
         self.terminal.set_commands_enabled(not busy)

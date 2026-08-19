@@ -1,10 +1,20 @@
-"""Presentation metadata for the Manual Control Panel.
+"""Subsystem grouping for the button-grid Manual Control Panel.
 
-This is a PLACEHOLDER for the eventual graphical plumbing schematic (the GUI doc
-wants relays overlaid on a diagram of the real setup). For now components are
-grouped by subsystem. When a real schematic image arrives, this is the file that
-gains per-component (x, y) overlay coordinates and a background image path --
-the relay-to-component wiring in manual_control_panel.py doesn't change.
+THE SCHEMATIC ARRIVED, AND IT DID NOT LAND HERE. This file used to be the
+placeholder for "one day, relays overlaid on a diagram of the real setup", and
+predicted it would gain per-component (x, y) overlay coordinates and a
+background image path. Neither happened, because neither is needed: the real
+schematic is a vector drawing exported from the operator's own OpnPnID editor
+(config/Automated2L.pnid.json), so every coordinate is READ FROM THAT FILE by
+gui/pnid_scene.py rather than maintained by hand here. See
+gui/schematic_control_panel.py. That is a strictly better outcome -- there is no
+coordinate table to re-tune when the plumbing changes, only a re-export.
+
+What is left in this file is what it was always actually for: the subsystem
+grouping used by the BUTTON-GRID panel (gui/manual_control_panel.py), which is
+still very much alive. It backs the Fill Testing and Manual Ignition tabs, and
+the Control Center's ignition strip -- the ignition group has no symbol on a
+plumbing P&ID, so buttons remain the only way to reach HVPS and IGT_IGB.
 
 `group` values come from components.yaml. GROUP_ORDER/GROUP_TITLES only control
 display order and headings.
