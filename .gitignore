@@ -1,0 +1,14 @@
+# Claude Code working state. .claude/worktrees/ in particular holds FULL git
+# checkouts of this repo -- a background agent gets its own worktree there --
+# so without this a single `git add -A` would commit a nested copy of the
+# entire project. Session transcripts and task output land here too.
+.claude/worktrees/
+.claude/tasks/
+
+# Python bytecode. Note that some __pycache__ files under 2LManualProgram are
+# already TRACKED and so keep showing up as modified; this only stops new ones
+# being added. Untracking the existing ones means `git rm --cached` inside a
+# collaborator's subtree, which is worth agreeing with them first rather than
+# doing unilaterally.
+__pycache__/
+*.py[cod]
