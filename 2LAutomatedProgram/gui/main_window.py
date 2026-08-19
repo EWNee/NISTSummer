@@ -63,6 +63,7 @@ from PySide6.QtWidgets import (
 from gui.engine_bridge import EngineBridge
 from gui.fill_test_chart import FillTestChart
 from gui.fill_test_panel import FillTestPanel
+from gui import actuation
 from gui.gcv_manual_control_panel import GcvManualControlPanel
 from gui.ignition_energy_panel import IgnitionEnergyPanel
 from gui.ignition_voltage_panel import IgnitionVoltagePanel
@@ -114,6 +115,27 @@ class MainWindow(QMainWindow):
 
         self.bridge = EngineBridge(self.engine)
 
+        # ONE actuation state machine for every manual surface in the window.
+        #
+        # The four manual panels below are four VIEWS of one rig, and the thing
+        # they show -- "what is this valve doing, and how sure are we" -- is a
+        # property of the rig, not of the tab you happen to be looking at. Each
+        # panel used to build its own controller, so each kept a private
+        # _busy/_unreachable set: a valve whose write went unacknowledged
+        # latched solid-yellow "position unconfirmed" on the schematic while
+        # the Fill Testing grid, having never issued that write, went on
+        # showing it plain green. Two surfaces disagreeing about whether a
+        # valve's position is known is precisely the misreading the UNREACHABLE
+        # state exists to prevent (see gui/actuation.py), and it is worse than
+        # either answer alone, because whichever tab the operator happens to be
+        # on reads as authoritative.
+        #
+        # Sharing it also makes the lock honest: _refresh_hw_lock_ui locks all
+        # four, and with one controller that is one flag rather than four that
+        # could drift apart.
+        self.actuation = actuation.ActuationController(
+            self.hw, log_fn=self._log, parent=self, ignition=self.ignition)
+
         # -- panels --
         # The Control Center's manual surface is the P&ID itself. It covers the
         # 23 relay-backed PLUMBING components and nothing else, because the
@@ -125,9 +147,10 @@ class MainWindow(QMainWindow):
         # Manual Ignition tabs keep their own grouped-button instances.
         self.manual_panel_cc_ignition = ManualControlPanel(
             self.hw, log_fn=self._log, ignition=self.ignition, groups=["ignition"],
-            chrome=False)
+            chrome=False, controller=self.actuation)
         self.manual_panel = SchematicControlPanel(
             self.hw, log_fn=self._log, ignition=self.ignition,
+            controller=self.actuation,
             corner_widget=self.manual_panel_cc_ignition)
         self.terminal = TerminalPanel(self.hw)
         self.timing_panel = CompactTimingPanel(self.engine)
@@ -175,12 +198,14 @@ class MainWindow(QMainWindow):
         # camera I/O per gauge and was deliberately made single-instance for
         # that reason.
         self.manual_panel_fill = ManualControlPanel(self.hw, log_fn=self._log,
-                                                    ignition=self.ignition)
+                                                    ignition=self.ignition,
+                                                    controller=self.actuation)
 
         # A third instance, scoped to just the "ignition" group, for the
         # Manual Ignition tab -- same reasoning as manual_panel_fill above.
         self.manual_panel_ignition = ManualControlPanel(
-            self.hw, log_fn=self._log, ignition=self.ignition, groups=["ignition"])
+            self.hw, log_fn=self._log, ignition=self.ignition, groups=["ignition"],
+            controller=self.actuation)
         self.ignition_voltage_panel = IgnitionVoltagePanel(self.ignition, log_fn=self._log)
 
         self.fill_test = FillTestPanel(self.hw, self.engine, simulate=self.simulate,

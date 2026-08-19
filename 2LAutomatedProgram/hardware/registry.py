@@ -282,7 +282,22 @@ class Hardware:
         operator prompts, and every AC needs it so motor-ball valve travel-time
         waits can be fast-forwarded in skip_waits (soft test) mode. Called by
         the engine before a job runs; shared by the manual/terminal panels
-        since they actuate the same Hardware instance."""
+        since they actuate the same Hardware instance.
+
+        Also hands the context this rig's actuation_lock, which is how
+        RunContext.pause_for_actuation tells an automated travel wait from an
+        operator's own manual valve click -- see that method. The two share one
+        context precisely BECAUSE they drive the same components, so the lock
+        is the only thing left that distinguishes them.
+
+        Optional, because this method has always taken anything context-shaped
+        -- the checks in tests_manual pass small stubs with just the fields the
+        code under test reads. A stub without it simply never sees the lock,
+        which reads as "no automation": the conservative answer, since it means
+        waiting out a travel time rather than cutting one short."""
+        bind_lock = getattr(ctx, "bind_actuation_lock", None)
+        if bind_lock is not None:
+            bind_lock(self.actuation_lock)
         for c in self._components.values():
             if isinstance(c, AC):
                 c.bind_context(ctx)

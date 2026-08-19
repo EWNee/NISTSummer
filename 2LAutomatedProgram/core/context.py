@@ -67,6 +67,10 @@ class RunContext:
         self._prompt_fn = prompt_fn
         self._error_fn = error_fn
         self._abort = threading.Event()
+        # This rig's Hardware.actuation_lock, bound in
+        # Hardware.bind_context. None until then, which reads as "no
+        # automation" -- correct for a bare context in a test.
+        self._actuation_lock = None
         # What the steps of the CURRENT job returned, keyed by StepSpec.id, plus
         # the most recent one. Appendices already return their measurements
         # (Appendix D its achieved vacuum, G its settled fill pressure, E its
@@ -128,29 +132,62 @@ class RunContext:
                 raise AbortedProcedure("Aborted during wait.")
 
     # -- actuation -------------------------------------------------------------
+    def bind_actuation_lock(self, lock):
+        """Given this rig's Hardware.actuation_lock, so pause_for_actuation can
+        tell automation apart from an operator. Bound in Hardware.bind_context."""
+        self._actuation_lock = lock
+
     def pause_for_actuation(self, seconds):
-        """Wait up to `seconds`, returning EARLY (never raising) the moment an
-        abort is requested. Used by hardware/components.py's AC._actuation_wait
-        for a motor-ball valve's travel-time wait: the relay write has ALREADY
-        happened by the time this runs, so an abort here cannot undo the
-        valve's physical travel -- it only means the calling code stops
-        sitting out the rest of that wait once the operator has hit Abort,
-        instead of blocking the worker thread (and therefore the manual
+        """Wait up to `seconds`, returning EARLY (never raising) when an abort
+        is requested OF AUTOMATION. Used by hardware/components.py's
+        AC._actuation_wait for a motor-ball valve's travel-time wait: the relay
+        write has ALREADY happened by the time this runs, so an abort here
+        cannot undo the valve's physical travel -- it only means the calling
+        code stops sitting out the rest of that wait once the operator has hit
+        Abort, instead of blocking the worker thread (and therefore the manual
         panel's unlock) for up to motor_valve_close_sec more seconds.
 
         Deliberately does NOT raise, unlike sleep(): the Manual Control Panel
         and Terminal share this exact context (see hardware.registry.Hardware.
         bind_context), and a leftover abort flag from a PREVIOUS run must not
         turn an operator's own manual valve click into an unexpected
-        AbortedProcedure. It just returns a little early either way."""
+        AbortedProcedure.
+
+        WHY THE LOCK IS CONSULTED. Not raising was not enough, because
+        returning early is itself wrong for a manual click. The abort flag is
+        cleared only when the NEXT job starts (ProcedureEngine._run_job_locked),
+        and aborting deliberately HALTS the queue so the operator gets the
+        hardware back -- so "abort requested, flag still set, nothing running"
+        is not an edge case, it is the normal state of the rig for as long as
+        the operator is standing there using the manual panel afterwards.
+        Every motor-valve click in that window returned instantly, which meant
+        the button stopped flashing and settled to a resting colour about
+        fifteen seconds before the ball finished swinging -- reporting a
+        position the valve had not reached yet, the same unearned claim
+        gui/actuation.py's UNREACHABLE state exists to refuse.
+
+        So the flag is honoured only while the actuation lock is actually held,
+        which is exactly when automation owns the rig (ProcedureEngine._run_job,
+        FillTestRunner.run, the mixing-volume runner and the GCV duty panel all
+        take it; the manual panel and Terminal never do). An automated wait
+        still aborts promptly. A manual click waits out the real travel, which
+        is the only honest thing it can do -- nothing about a stale flag makes
+        the valve move any faster."""
         if seconds <= 0:
             return
+        automated = self._actuation_lock is not None and self._actuation_lock.locked()
         deadline = time.monotonic() + seconds
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return
-            if self._abort.wait(min(remaining, 0.1)):
+            slice_seconds = min(remaining, 0.1)
+            if not automated:
+                # Plain sleep, NOT Event.wait: an already-set flag makes wait()
+                # return True immediately, so watching it here would spin the
+                # whole travel time away in a hot loop instead of waiting.
+                time.sleep(slice_seconds)
+            elif self._abort.wait(slice_seconds):
                 return
 
     # -- abort ---------------------------------------------------------------
