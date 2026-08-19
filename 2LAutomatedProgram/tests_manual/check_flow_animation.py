@@ -50,6 +50,29 @@ tests_manual/check_schematic_panel.py; the one thing asked of the live solver
 here is that whatever pipe_directions it does report refers to real, flowing
 pipes.
 
+The last two sections are the exception, and they run against the REAL exported
+drawing rather than a synthetic graph, because both are claims about the
+plumbing that a made-up topology would happily let through:
+
+  - PUMPS ARE GATES. MP and VP used to pass flow whether or not they were
+    running, so the panel drew gas straight through a stopped pump and drew a
+    whole evacuation path into a vacuum pump that was switched off. They are
+    valves with flow logic now: off blocks, on passes, and an unacknowledged
+    write is credited with nothing, exactly as for a motor valve. VP is also
+    the vacuum SINK, and the two have to switch together -- gating only the
+    edge would leave the sink sitting on the pump's own port and light the
+    path anyway, so that half is checked separately.
+  - DEAD VOLUMES. A run that dead-ends at a shut valve has no source on it, so
+    the strict source-to-sink model left the manifold dark through the entire
+    pump-down -- the commonest thing the vacuum pump is used for. A dead volume
+    open to a sink is emptying, and is drawn, with the pulses running from the
+    shut valve at the far end toward the pump. The boundaries are checked as
+    carefully as the rule: no sink means nothing moves and nothing lights; a
+    line past a shut valve stays dark while a stub inside the pumped volume
+    lights; a supply pushing into a shut manifold is still not flow; and SPT's
+    sensing leg is a dead end the rule must keep its hands off, since a gauge
+    never empties into anything.
+
 Run:  python -m tests_manual.check_flow_animation
 (from the 2LAutomatedProgram directory)
 
@@ -74,7 +97,7 @@ from PySide6.QtCore import Qt                          # noqa: E402
 from PySide6.QtGui import QColor, QImage, QPainter     # noqa: E402
 from PySide6.QtWidgets import QApplication             # noqa: E402
 
-from gui import actuation, pnid_flow                   # noqa: E402
+from gui import actuation, pnid_flow, pnid_scene       # noqa: E402
 from gui import schematic_control_panel as scp         # noqa: E402
 from gui.schematic_control_panel import SchematicControlPanel   # noqa: E402
 from hardware.registry import Hardware                 # noqa: E402
@@ -84,14 +107,20 @@ _skips: list[str] = []
 
 
 class _FakeBackend:
-    """Accepts every relay write. No rig, no Modbus, no side effects."""
+    """Accepts every relay write. No rig, no Modbus, no side effects.
 
-    def __init__(self):
+    `connected` is the module ACKNOWLEDGEMENT, not the write succeeding: False
+    is the real "reached the peer, never came back confirmed" case, which leaves
+    a component's flow_position None. See hardware/components.py.
+    """
+
+    def __init__(self, connected=True):
         self.calls = []
+        self.connected = connected
 
     def set(self, relay_num, on):
         self.calls.append((relay_num, on))
-        return True
+        return self.connected
 
 
 # Short enough that nothing in this file ever waits on a motor valve. Real
@@ -452,6 +481,211 @@ def check_live_solver(app):
           f"{len(directions)} with a known direction")
 
 
+# -- the solver's own rules, on the REAL drawing -----------------------------
+#
+# Everything above is driven from a synthetic FlowState on purpose. These two
+# sections are not: "a stopped pump seals its line" and "a dead-ended manifold
+# empties toward the pump" are claims about the exported plumbing, and a
+# hand-built graph would let both pass while the actual rig decoded wrong.
+
+
+def _solver_hardware(connected=True):
+    """Hardware on the real timings, so three-way state names resolve as on the bench."""
+    import yaml
+    with open(_ROOT / "config" / "timings.yaml", encoding="utf-8") as fh:
+        timings = yaml.safe_load(fh)
+    return Hardware(_FakeBackend(connected), timings=timings)
+
+
+def _carrying(network, opens):
+    """(state, actuator tags on a live path) with exactly `opens` elevated.
+
+    BV, CV, NV and the scrubber are dropped from the tag set: each of those
+    names eight or nine separate symbols, so their presence says nothing about
+    WHICH one lit. `state` still carries the unfiltered truth for the checks
+    that do need to ask about "CV" specifically.
+    """
+    hardware = _solver_hardware()
+    for label in opens:
+        hardware[label]._elevated = True
+    state = network.solve(hardware)
+    return state, {t for t in state.components
+                   if t not in ("BV", "CV", "NV", "HF SCRUBBER")}
+
+
+def _device(network, tag):
+    return next(d for d in network.devices if d.tag == tag)
+
+
+def check_pumps_gate(network):
+    """MP and VP are valves with flow logic: off blocks, on passes."""
+    print("pumps gate flow")
+
+    # The edge itself, which everything below rests on. A stopped pump must put
+    # NOTHING in the graph -- it is a sealed obstruction with an impeller in it,
+    # not a length of pipe.
+    stopped = {e.tag for e in network._edges(_solver_hardware())}
+    running_hw = _solver_hardware()
+    for label in ("VP", "MP"):
+        running_hw[label]._elevated = True
+    running = {e.tag for e in network._edges(running_hw)}
+    check("a stopped pump contributes no edge at all",
+          not ({"VP", "MP"} & stopped), f"got {sorted({'VP', 'MP'} & stopped)}")
+    check("a running pump does", {"VP", "MP"} <= running,
+          f"got {sorted({'VP', 'MP'} & running)}")
+
+    # Same ack rule as a valve: a write that was never confirmed leaves the
+    # position unknown, and unknown is credited with nothing.
+    unacked = _solver_hardware(connected=False)
+    unacked["VP"]._send(True)
+    check("a pump whose write went unacknowledged is not passable",
+          "VP" not in {e.tag for e in network._edges(unacked)},
+          "flow_position is None there; the panel paints it solid-yellow "
+          "'unconfirmed' and the pipe must agree")
+
+    # -- VP, which is the vacuum SINK as well as a gate ---------------------
+    # Gating only the edge would leave the sink sitting on the pump's own port,
+    # so the evacuation path would still light all the way up to a pump that is
+    # switched off. The two have to go together.
+    state, tags = _carrying(network, ["MVV", "MPIV"])
+    check("with VP stopped the evacuation path is dark", not tags,
+          f"got {sorted(tags)} -- a stopped pump is not a vacuum")
+    check("...and a stopped pump is not a low terminal either",
+          not state.chamber_is_source,
+          "the chamber cannot be venting into a pump that is not running")
+
+    state, tags = _carrying(network, ["VP", "MVV", "MPIV"])
+    check("starting VP lights the chamber through to the pump",
+          {"VP", "MVV", "MPIV", "MP32"} <= tags, f"got {sorted(tags)}")
+    check("...and the chamber reads as venting", state.chamber_is_source)
+
+    # -- MP, kept clear of the pressure-DRIVER rule -------------------------
+    # This route runs THROUGH the pump and out to the scrubber, so it is only
+    # ever about the gate: the stub past a shut MPIV can empty toward PVV if
+    # and only if the pump itself passes gas. The mixing loop below is the
+    # driver rule, which is a different mechanism and is checked separately so
+    # one cannot quietly cover for the other.
+    route = ["PVV", "GIV", "MP31", "MP32"]
+    _state, tags = _carrying(network, route)
+    check("a stopped MP blocks the route through it",
+          not ({"MP", "MP32"} & tags), f"got {sorted(tags)}")
+    _state, tags = _carrying(network, route + ["MP"])
+    check("a running MP passes it", {"MP", "MP32"} <= tags, f"got {sorted(tags)}")
+
+    _state, tags = _carrying(network, ["MP", "MPIV", "GIV", "MP31", "MP32"])
+    check("a running MP still DRIVES its mixing loop",
+          {"MP", "MP31", "MP32", "MPIV", "GIV"} <= tags, f"got {sorted(tags)}")
+    _state, tags = _carrying(network, ["MPIV", "GIV", "MP31", "MP32"])
+    check("a stopped MP neither drives nor passes", not tags, f"got {sorted(tags)}")
+
+
+def check_dead_volumes(network):
+    """A line dead-ended at a shut valve, being pumped down, must show flow."""
+    print("dead volumes")
+
+    mvv = _device(network, "MVV")
+    vacuum = set(_device(network, "VP").ports.values())
+    manifold = next(seg for seg in mvv.ports.values() if seg not in vacuum)
+
+    # The operator's own case: pump on, MVV open, the chamber shut out of it
+    # entirely. There is no source anywhere on this run -- it dead-ends at
+    # eight shut supply valves -- so the strict model drew nothing at all while
+    # the rig was being pumped down.
+    state, tags = _carrying(network, ["VP", "MVV"])
+    check("evacuating the manifold lights it", {"VP", "MVV"} <= tags,
+          f"got {sorted(tags)}")
+    check("the manifold run itself is highlighted", manifold in state.segments,
+          f"segment {manifold} missing from {sorted(state.segments)}")
+    check("and the chamber is NOT involved", network.chamber not in state.segments,
+          "this is a manifold pump-down; the vessel is isolated from it")
+
+    # DIRECTION, which is half the point: the pulses have to run from the shut
+    # valve at the dead end toward the pump, not the other way round.
+    exit_name = next(name for name, seg in mvv.ports.items() if seg == manifold)
+    hops = pnid_flow._hops({mvv.port_points[exit_name]}, network.point_links)
+    pipes = network.pipes_on_segment.get(manifold, [])
+    directed = [p for p in pipes if p.id in state.pipe_directions]
+    backwards = []
+    for pipe in directed:
+        toward_end = state.pipe_directions[pipe.id]
+        target = pipe.end_id if toward_end else pipe.start_id
+        origin = pipe.start_id if toward_end else pipe.end_id
+        if hops.get(target, 10 ** 6) >= hops.get(origin, 10 ** 6):
+            backwards.append(pipe.id)
+    check("every pipe in the evacuating run is given a direction",
+          pipes and len(directed) == len(pipes),
+          f"{len(directed)} of {len(pipes)} directed")
+    check("and every one of them points at MVV, i.e. at the pump",
+          not backwards, f"running the wrong way: {backwards}")
+
+    # -- the boundaries -----------------------------------------------------
+    # (1) No sink, no flow. A dead end open only to another dead end is a
+    #     sealed pocket: nothing is moving in it and nothing may light.
+    _state, tags = _carrying(network, ["MVV"])
+    check("the same run with the pump stopped stays dark", not tags,
+          f"got {sorted(tags)} -- a dead volume open to nothing is not emptying")
+
+    # (2) The rule lights the volume being PUMPED, not everything touching it.
+    #     The supply line on the far side of a shut Vn is sealed off from the
+    #     vacuum and must stay dark.
+    state, _tags = _carrying(network, ["VP", "MVV"])
+    v2 = _device(network, "V2")
+    beyond = next(seg for seg in v2.ports.values() if seg != manifold)
+    check("the supply line beyond a shut valve stays dark",
+          beyond not in state.segments,
+          f"segment {beyond} lit; the shut valve is where the vacuum stops")
+
+    # (3) ...but a stub INSIDE the pumped volume does light, and that is
+    #     wanted, not noise. The run between a shut MPIV and MP32 is being
+    #     evacuated along with everything else on the pump's side, and how far
+    #     the vacuum reaches is exactly what an operator watches during a
+    #     pump-down.
+    mpiv = _device(network, "MPIV")
+    stub = next(seg for seg in mpiv.ports.values() if seg != network.chamber)
+    check("a shut-off stub on the pump's side lights too", stub in state.segments,
+          f"segment {stub} dark; it is inside the volume being evacuated")
+
+    # (4) The half that is deliberately NOT symmetric. A regulated supply
+    #     pushing into a shut manifold equalises and stops, which is the exact
+    #     case the pressure model exists to refuse to draw.
+    _state, tags = _carrying(network, ["V2", "V5"])
+    check("a supply pushing into a shut manifold is still not flow", not tags,
+          f"got {sorted(tags)}")
+
+    # (5) EQUILIBRIUM. Every supply's stub between its check valve and its shut
+    #     Vn is a dead end permanently open to the bottle through hand valves
+    #     alone. It has been at supply pressure since the rig was plumbed, so it
+    #     must never light on its own -- an idle rig is a dark drawing.
+    state, tags = _carrying(network, [])
+    check("an idle rig is completely dark", not tags and not state.segments,
+          f"got {sorted(tags)}, segments {sorted(state.segments)}")
+
+    # (6) SPT's sensing leg is a dead end in the topology and must stay out of
+    #     this rule entirely: a gauge never empties into anything, so it is
+    #     highlighted as a SENSING connection and still gets no arrow.
+    leg = network.sensing_legs[0]
+    state, _tags = _carrying(network, ["VP", "MVV", "MPIV", "SPTV"])
+    check("SPT's leg still lights while the chamber evacuates",
+          leg.segment in state.segments)
+    check("...and is still given NO direction",
+          not [p for p in network.pipes_on_segment.get(leg.segment, [])
+               if p.id in state.pipe_directions],
+          "a gauge tapping is not a dead volume being pumped out")
+
+    # (7) The other operator decision the rule had to leave standing: VRV's
+    #     whole job is to admit room air into the evacuated manifold, and it
+    #     does that whether or not the pump happens to be running.
+    state, tags = _carrying(network, ["VRV"])
+    check("opening VRV admits air even with the pump stopped",
+          "VRV" in tags and "CV" in state.components, f"got {sorted(tags)}")
+    state, tags = _carrying(network, ["VRV", "VP"])
+    check("...and with the pump running", "VRV" in tags and "CV" in state.components,
+          f"got {sorted(tags)}")
+    state, _tags = _carrying(network, [])
+    check("a shut VRV keeps the relief line inert", "CV" not in state.components,
+          f"got {sorted(state.components)}")
+
+
 def main():
     frames_dir = None
     if "--frames" in sys.argv:
@@ -467,6 +701,10 @@ def main():
     check_legibility(app)
     check_frames(app, frames_dir)
     check_live_solver(app)
+
+    network = pnid_flow.FlowNetwork(pnid_scene.load())
+    check_pumps_gate(network)
+    check_dead_volumes(network)
 
     print()
     if _failures:
