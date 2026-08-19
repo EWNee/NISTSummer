@@ -31,6 +31,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -285,8 +286,98 @@ def check_panel(hardware):
           "solid yellow is what distinguishes unreachable from travelling")
 
 
+# -- flashing, end to end ----------------------------------------------------
+# Short enough to keep this check quick, long enough to span several 250 ms
+# ticks. The real bench uses timings.yaml's 15 s motor-valve travel.
+_TEST_TRAVEL_SEC = 0.8
+_TEST_TIMINGS = {"global": {"motor_valve_open_sec": _TEST_TRAVEL_SEC,
+                            "motor_valve_close_sec": _TEST_TRAVEL_SEC}}
+
+
+def _observe_flash(app, connected, start_open, seconds=0.5, raises=False):
+    """Click V1 and collect every (chip, mark) color pair painted during travel.
+
+    Goes through the real click path and the real 250 ms timer rather than
+    poking controller internals, because the thing being checked here is that
+    a click actually produces the flash an operator relies on -- the unit-level
+    assertions above can all pass while the view never repaints.
+    """
+    class _Backend:
+        def set(self, relay_num, on):
+            # Two distinct failure shapes, per hardware/components.py::AC._send:
+            # RAISING means the module could not be reached at all, while
+            # returning False means the write went out but was not
+            # acknowledged. Only the first ends in UNREACHABLE; the second
+            # merely suppresses the flash, because "moving" is exactly what we
+            # cannot confirm.
+            if raises:
+                raise OSError("simulated: module unreachable")
+            return connected
+
+    hardware = Hardware(_Backend(), timings=_TEST_TIMINGS)
+    panel = SchematicControlPanel(hardware)
+    panel.resize(900, 600)
+    panel.show()
+    for _ in range(5):
+        app.processEvents()
+
+    if start_open:
+        hardware["V1"]._elevated = True
+    chip, mark = panel._chips["V1"], panel._marks["V1"]
+
+    panel._on_chip_clicked("V1")
+    seen = set()
+    started = time.time()
+    while time.time() - started < seconds:
+        app.processEvents()
+        time.sleep(0.02)
+        seen.add((chip.brush().color().name().lower(),
+                  mark.pen().color().name().lower()))
+    panel.hide()
+    return seen
+
+
+def check_flashing(app):
+    """The distinction the operator's safety rests on, exercised for real."""
+    print("flashing (end to end)")
+    yellow = actuation.COLORS[State.BUSY][0].lower()
+    green = actuation.COLORS[State.ON][0].lower()
+    grey = actuation.COLORS[State.OFF][0].lower()
+
+    opening = _observe_flash(app, connected=True, start_open=False)
+    chips = {c for c, _ in opening}
+    check("opening flashes", len(chips) > 1, f"only ever painted {chips}")
+    check("opening flashes yellow<->green", chips == {yellow, green}, f"got {chips}")
+    check("the valve mark flashes in step with its button",
+          all(c == m for c, m in opening),
+          f"chip and mark disagreed: {sorted(opening)}")
+
+    closing = _observe_flash(app, connected=True, start_open=True)
+    chips = {c for c, _ in closing}
+    check("closing flashes yellow<->grey", chips == {yellow, grey}, f"got {chips}")
+
+    # The one that matters most: an unconfirmed write must NOT flash while it
+    # travels, or "I cannot confirm this valve is moving" reads to the operator
+    # as "this valve is definitely moving".
+    unacked = _observe_flash(app, connected=False, start_open=False)
+    chips = {c for c, _ in unacked}
+    check("an unacked write stays SOLID yellow while travelling",
+          chips == {yellow}, f"got {chips}")
+    check("the mark stays solid too", {m for _, m in unacked} == {yellow})
+
+    # A write that RAISES is the harder failure -- the module could not be
+    # reached at all -- and must still be solid yellow after travel finishes,
+    # rather than snapping to a green/grey state nobody confirmed. Observed
+    # past the travel time so it covers the resting state, not just travel.
+    dead = _observe_flash(app, connected=False, start_open=False,
+                          seconds=_TEST_TRAVEL_SEC + 0.4, raises=True)
+    chips = {c for c, _ in dead}
+    check("an unreachable module never leaves solid yellow, even at rest",
+          chips == {yellow}, f"got {chips}")
+
+
 def main():
-    app = QApplication.instance() or QApplication([])   # noqa: F841 -- widgets need one
+    app = QApplication.instance() or QApplication([])
     hardware = _hardware()
     scene = pnid_scene.load()
 
@@ -297,6 +388,7 @@ def main():
     check_state_machine()
     check_colors_pair_ink()
     check_panel(hardware)
+    check_flashing(app)
 
     print()
     if _failures:
