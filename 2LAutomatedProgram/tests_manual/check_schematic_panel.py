@@ -50,6 +50,15 @@ What it covers, and why each one is worth a check:
     because the panel deliberately allows it.
   - ACKNOWLEDGEMENT. A relay write that returns False reached a peer that never
     confirmed it, so neither the flow path nor the button may claim a position.
+  - THE STATE SEQUENCE a whole actuation actually produces, driven through
+    ActuationController end to end rather than by poking its bookkeeping: an
+    acked write must REACH OPENING/CLOSING (a state that never occurs cannot
+    flash, however correctly the views paint), an unacked one must stay solid
+    from BUSY to UNREACHABLE, the indivisible cDAQ ignition call must stay
+    solid because it has no acked-and-still-moving stretch to flash through,
+    and a reversal mid-travel must own the label until ITS travel ends --
+    letting the abandoned move's thread settle the label stopped the flash
+    early and painted a resting color the ball had not reached.
   - DIRECTION, in both the determinate and the indeterminate cases. Gas must
     run toward the vacuum pump and away from a supply inlet; a recirculating
     mixing loop and a sensing leg must be left with NO direction rather than a
@@ -244,14 +253,14 @@ def check_state_machine():
     # on UNREACHABLE (solid yellow) rather than ON -- the same claim the flash
     # rules refuse to make mid-travel, held after the travel ends.
     controller = actuation.ActuationController(_hardware())
-    controller._on_result("V1", True, True, "")
+    controller._on_result("V1", 0, True, True, "")
     check("an acknowledged write settles to a known state",
           controller.state_of("V1") is State.OFF)
-    controller._on_result("V1", True, False, "")
+    controller._on_result("V1", 0, True, False, "")
     check("an UNacknowledged write settles to UNREACHABLE, not ON",
           controller.state_of("V1") is State.UNREACHABLE,
           f"got {controller.state_of('V1')}")
-    controller._on_result("V1", True, True, "")
+    controller._on_result("V1", 0, True, True, "")
     check("a later acknowledged write clears it",
           controller.state_of("V1") is State.OFF)
 
@@ -356,8 +365,8 @@ def check_button_grid():
 
     # The duplicate that drifted, named piece by piece so re-growing any part
     # of it fails here rather than on the bench.
-    for attr in ("_busy", "_busy_elevating", "_busy_connected", "_unreachable",
-                 "_actuate", "_on_result"):
+    for attr in ("_busy", "_busy_elevating", "_busy_connected", "_busy_gen",
+                 "_unreachable", "_actuate", "_on_result"):
         check(f"the grid keeps no private {attr}", not hasattr(grid, attr),
               "a second copy of the state machine is exactly what drifted")
 
@@ -392,12 +401,12 @@ def check_button_grid():
     # The regression itself. The valve HAS latched open and the travel wait HAS
     # finished; the only thing missing is the module's acknowledgement. That is
     # enough to make the position unknown, so the button may not report one.
-    controller._on_result("V1", True, True, "")
+    controller._on_result("V1", 0, True, True, "")
     repaint()
     check("an acknowledged write settles the button to a known state",
           button_color() == green, f"got {button_color()}")
 
-    controller._on_result("V1", True, False, "")
+    controller._on_result("V1", 0, True, False, "")
     repaint()
     check("an UNacknowledged write leaves the button solid yellow, not green",
           button_color() == yellow, f"got {button_color()}")
@@ -410,7 +419,7 @@ def check_button_grid():
     check("...and it stays solid, because solid is what 'unconfirmed' looks like",
           button_color() == yellow, f"got {button_color()}")
 
-    controller._on_result("V1", True, True, "")
+    controller._on_result("V1", 0, True, True, "")
     repaint()
     check("a later acknowledged write clears it", button_color() == green,
           f"got {button_color()}")
@@ -474,7 +483,18 @@ def _observe_flash(app, connected, start_open, seconds=0.5, raises=False):
         seen.add((chip.brush().color().name().lower(),
                   mark.pen().color().name().lower()))
     panel.hide()
+    # Held past the return: this deliberately stops watching part-way through
+    # the travel, so the worker thread is still sleeping and will emit _result
+    # on the panel's controller afterwards. Letting the panel be collected
+    # first deletes that QObject underneath the thread, and PySide6 raises
+    # "Signal source has been deleted" on it -- a traceback in the output of a
+    # check that actually passed.
+    _live_panels.append(panel)
     return seen
+
+
+#: See _observe_flash: panels outlive the observation window on purpose.
+_live_panels: list = []
 
 
 def check_flashing(app):
@@ -514,6 +534,144 @@ def check_flashing(app):
     chips = {c for c, _ in dead}
     check("an unreachable module never leaves solid yellow, even at rest",
           chips == {yellow}, f"got {chips}")
+
+
+# -- the state machine, driven through a whole actuation ---------------------
+# check_flashing above watches PIXELS on one path. These watch the STATE
+# SEQUENCE on every path a click can take, which is where the two views agree
+# or drift: a state that is never OPENING/CLOSING cannot flash in either of
+# them, no matter how correctly they paint.
+
+
+class _FakeIgnition:
+    """IgnitionSystem's manual surface, minus the cDAQ.
+
+    The point of the fake is what it does NOT have: any way to acknowledge.
+    energize_relay/de_energize_relay return a DptTrace or None -- never a
+    module ack -- exactly like hardware/hvps_ignition_stub.py, and they take
+    real time (arm the DPT, fire, read the capture back).
+    """
+
+    def __init__(self, duration):
+        self._duration = duration
+        self.is_charging = True
+
+    def energize_relay(self):
+        time.sleep(self._duration)
+        self.is_charging = False
+        return None
+
+    def de_energize_relay(self):
+        time.sleep(self._duration)
+        self.is_charging = True
+        return None
+
+
+def _observe_states(app, controller, label, seconds, click_again_at=None):
+    """Every State the controller reports for `label`, in order, timestamped.
+
+    Drives the real toggle -> worker thread -> _result path and pumps the real
+    250 ms tick, so nothing here depends on poking the bookkeeping by hand.
+    """
+    seen = []
+    started = time.monotonic()
+    clicked_again = click_again_at is None
+    controller.toggle(label)
+    while True:
+        elapsed = time.monotonic() - started
+        if elapsed >= seconds:
+            break
+        if not clicked_again and elapsed >= click_again_at:
+            controller.toggle(label)
+            clicked_again = True
+        app.processEvents()
+        state = controller.state_of(label)
+        if not seen or seen[-1][0] is not state:
+            seen.append((state, elapsed))
+        time.sleep(0.01)
+    return seen
+
+
+def check_actuation_states(app):
+    """An acked write must REACH a flashing state; an unacked one must not."""
+    print("actuation states (end to end)")
+
+    # Every controller built here is kept alive to the end of the function.
+    # Dropping one while its worker thread is still sitting out a travel time
+    # kills the QObject the thread is about to emit _result on, and PySide6
+    # raises "Signal source has been deleted" on that thread -- noise in the
+    # output that has nothing to do with the check that produced it.
+    alive = []
+
+    def controller_for(hardware, **kwargs):
+        made = actuation.ActuationController(hardware, **kwargs)
+        alive.append(made)
+        return made
+
+    def states(seen):
+        return [s for s, _ in seen]
+
+    # 1. The ordinary case. Solid yellow is allowed only for the sliver before
+    #    the write comes back; the travel itself has to flash.
+    controller = controller_for(_travel_hardware(travel_sec=_TEST_TRAVEL_SEC))
+    seen = _observe_states(app, controller, "V1", _TEST_TRAVEL_SEC + 0.3)
+    check("an acked open reaches OPENING (flashing), not just BUSY",
+          State.OPENING in states(seen), f"got {[s.name for s in states(seen)]}")
+    check("...and only ever passes through BUSY on the way",
+          set(states(seen)) <= {State.BUSY, State.OPENING, State.ON},
+          f"got {[s.name for s in states(seen)]}")
+    check("...and settles ON, because the write was acknowledged",
+          states(seen)[-1] is State.ON, f"got {states(seen)[-1].name}")
+
+    controller = controller_for(_travel_hardware(travel_sec=_TEST_TRAVEL_SEC))
+    controller._hw["V1"]._elevated = True
+    seen = _observe_states(app, controller, "V1", _TEST_TRAVEL_SEC + 0.3)
+    check("an acked close reaches CLOSING (flashing)",
+          State.CLOSING in states(seen), f"got {[s.name for s in states(seen)]}")
+
+    # 2. The safety case, unchanged and non-negotiable: a write the module
+    #    never confirmed is SOLID for the whole travel and stays solid after.
+    controller = controller_for(_travel_hardware(connected=False,
+                                                travel_sec=_TEST_TRAVEL_SEC))
+    seen = _observe_states(app, controller, "V1", _TEST_TRAVEL_SEC + 0.3)
+    check("an unacked write never reaches a flashing state",
+          not ({State.OPENING, State.CLOSING} & set(states(seen))),
+          f"got {[s.name for s in states(seen)]}")
+    check("an unacked write is BUSY (solid) while travelling",
+          states(seen)[0] is State.BUSY, f"got {states(seen)[0].name}")
+    check("...and latches UNREACHABLE (solid) rather than claiming a position",
+          states(seen)[-1] is State.UNREACHABLE, f"got {states(seen)[-1].name}")
+
+    # 3. The ignition path, pinned so nobody "fixes" it into flashing. It is
+    #    ONE cDAQ call with no ack channel and no travel after it, so there is
+    #    no stretch that is provably "acked and still moving" -- solid yellow
+    #    while it is in flight, then a confirmed state once it returns.
+    hardware = _travel_hardware()
+    controller = controller_for(hardware, ignition=_FakeIgnition(_TEST_TRAVEL_SEC))
+    seen = _observe_states(app, controller, "IGT_IGB", _TEST_TRAVEL_SEC + 0.3)
+    check("an indivisible ignition call stays SOLID while in flight",
+          not ({State.OPENING, State.CLOSING} & set(states(seen))),
+          f"got {[s.name for s in states(seen)]}")
+    check("...and settles to a known state, not UNREACHABLE",
+          states(seen)[-1] is State.ON, f"got {states(seen)[-1].name}")
+
+    # 4. Reversing mid-travel, which the panel deliberately allows. The
+    #    abandoned move's worker finishes FIRST (it started first); if it
+    #    settles the label, the flash stops and a resting color is painted
+    #    while the ball is still swinging.
+    controller = controller_for(_travel_hardware(travel_sec=_TEST_TRAVEL_SEC))
+    reverse_at = _TEST_TRAVEL_SEC / 2
+    seen = _observe_states(app, controller, "V1", _TEST_TRAVEL_SEC + reverse_at + 0.3,
+                           click_again_at=reverse_at)
+    check("a reversal reaches its own flashing state",
+          State.CLOSING in states(seen), f"got {[s.name for s in states(seen)]}")
+    settled = [t for s, t in seen if s in (State.ON, State.OFF)]
+    check("the abandoned move does not settle the reversal early",
+          settled and settled[0] >= _TEST_TRAVEL_SEC + reverse_at - 0.1,
+          f"settled at {settled[0]:.2f}s; the reversal's own travel ends at "
+          f"{_TEST_TRAVEL_SEC + reverse_at:.2f}s" if settled else "never settled")
+    check("...and the reversal settles CLOSED, the direction last commanded",
+          states(seen)[-1] is State.OFF, f"got {states(seen)[-1].name}")
 
 
 # -- flow paths --------------------------------------------------------------
@@ -994,6 +1152,7 @@ def main():
     check_panel(hardware)
     check_button_grid()
     check_flashing(app)
+    check_actuation_states(app)
 
     network = pnid_flow.FlowNetwork(scene)
     check_flow_topology(network)

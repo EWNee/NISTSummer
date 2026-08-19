@@ -39,10 +39,29 @@ class RelayBackend:
         self._cg = _import_control_gui()
 
     def set(self, relay_num_1_32: int, on: bool) -> bool:
-        """Actuate relay (1-32). Returns True on module acknowledgement."""
+        """Actuate relay (1-32). Returns True on module acknowledgement.
+
+        A REAL bool, and the ONLY thing a falsy one may mean here is "the
+        module was asked to confirm and did not". Everything downstream treats
+        it that way -- AC._note_write drops the component out of the flow
+        model, ActuationController paints solid yellow and latches
+        UNREACHABLE -- so a backend that returned falsy for any other reason
+        (no ack channel, a forgotten `return`) would condemn a perfectly good
+        write to "position unknown" until the next successful one.
+
+        control_relay is honest about exactly that distinction: it returns
+        `len(response) > 0` (2LManualProgram/GUI/control_gui.py, a real bool)
+        and RAISES when the module cannot be reached at all. The bool() is a
+        type guard, not a repair -- this program does not own control_gui.py,
+        and a non-bool truthy leaking out of it must not become the ack that
+        clears UNREACHABLE by accident. If it ever starts returning None, that
+        is a bug to fix upstream, not to paper over here: guessing "acked" for
+        an unknown return is the one direction this must never fail in.
+        """
         channel_in = relay_num_1_32 - 1     # 1-32 -> 0-31
         action = "ON" if on else "OFF"
-        return self._cg.control_relay(channel_in=channel_in, control_action=action)
+        return bool(self._cg.control_relay(channel_in=channel_in,
+                                           control_action=action))
 
     def close(self):
         self._cg.close_relay_connections()

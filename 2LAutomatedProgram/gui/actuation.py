@@ -48,6 +48,15 @@ not begin at click time but only once AC._send returns. The relay write and the
 travel-time wait are two separate steps (see hardware/components.py), and only
 the first tells us anything about connectivity.
 
+Which also means only components with a SEPARABLE write step can ever flash.
+The relay path splits into "write, get an ack" and "then wait out the travel",
+so the stretch between them is provably "acked and still moving". The cDAQ
+ignition path (IGT_IGB) is one indivisible call with no ack channel and no
+travel afterwards, so it is solid yellow until it returns and then settles --
+correctly, not as a bug to be fixed by flashing it. Solenoids (GCV, LCV, VRV,
+and anything the Relay Map tab has retyped away from motor_ball) have a real
+ack but zero travel, so they simply have no window to flash in either.
+
 TOGGLING MID-TRAVEL IS ALLOWED, deliberately. `toggle` does not refuse a label
 that is already busy. A motor-ball valve's travel-time wait happens AFTER the
 relay has flipped and `is_elevated` has already updated, so a click mid-travel
@@ -150,8 +159,10 @@ class ActuationController(QObject):
 
     #: Emitted every tick and on every completed actuation. Views repaint here.
     changed = Signal()
-    #: (label, ok, connected, error) -- internal hop from worker thread to GUI.
-    _result = Signal(str, bool, bool, str)
+    #: (label, gen, ok, connected, error) -- internal hop from worker thread to
+    #: GUI. `gen` identifies WHICH actuation of that label is reporting; see
+    #: _on_result on why a superseded one must not settle the view.
+    _result = Signal(str, int, bool, bool, str)
 
     def __init__(self, hardware, log_fn=None, parent=None, ignition=None):
         super().__init__(parent)
@@ -162,6 +173,8 @@ class ActuationController(QObject):
         self._busy: set[str] = set()
         self._busy_elevating: dict[str, bool] = {}   # label -> True if opening
         self._busy_connected: dict[str, bool] = {}   # label -> write acked yet?
+        self._busy_gen: dict[str, int] = {}          # label -> actuation in flight
+        self._gen_seq = 0                            # hands out those ids
         self._unreachable: set[str] = set()          # last write failed outright
         self._flash_on = False
         self._locked = False
@@ -227,13 +240,16 @@ class ActuationController(QObject):
             return
 
         desired = not component.is_elevated
+        self._gen_seq += 1
         self._busy.add(label)
         self._busy_elevating[label] = desired
         self._busy_connected.pop(label, None)   # unknown until the write is acked
+        self._busy_gen[label] = self._gen_seq
         self.changed.emit()
-        threading.Thread(target=self._actuate, args=(label, desired), daemon=True).start()
+        threading.Thread(target=self._actuate, args=(label, desired, self._gen_seq),
+                         daemon=True).start()
 
-    def _actuate(self, label, elevate) -> None:
+    def _actuate(self, label, elevate, gen) -> None:
         """Worker thread: write the relay, then sit out the travel time."""
         ok, error, connected = True, "", True
         try:
@@ -246,6 +262,21 @@ class ActuationController(QObject):
                 else:
                     self._ignition.de_energize_relay()
                 component._elevated = not self._ignition.is_charging
+                # Deliberately does NOT publish _busy_connected, and this is
+                # the one branch where leaving it unset is right. The relay
+                # path can flash because its two steps SEPARATE: the write
+                # returns an ack, and only then does the travel wait begin, so
+                # there is a stretch of time that is provably "acked and still
+                # moving". IgnitionSystem has no such seam. energize_relay()
+                # arms the DPT, drives the cDAQ line and reads the capture back
+                # as ONE call with no acknowledgement channel (see
+                # hardware/hvps_ignition_stub.py), so until it returns the
+                # command is in flight and unconfirmed -- solid yellow, exactly
+                # what BUSY is for -- and once it returns there is no travel
+                # left to flash through. IGT_IGB has no travel time either
+                # (components.yaml gives it no valve_type). Do not "fix" this
+                # by flashing: that would claim confirmation before the call
+                # that would raise on failure has even returned.
             else:
                 # Write first (fast; returns False / raises if the module is not
                 # reachable) and only THEN start the travel-time wait, so
@@ -257,10 +288,10 @@ class ActuationController(QObject):
                 component._actuation_wait(wait)
         except Exception as exc:                      # noqa: BLE001 -- reported, not swallowed
             ok, error, connected = False, str(exc), False
-        self._result.emit(label, ok, connected, error)
+        self._result.emit(label, gen, ok, connected, error)
 
-    @Slot(str, bool, bool, str)
-    def _on_result(self, label, ok, connected, error) -> None:
+    @Slot(str, int, bool, bool, str)
+    def _on_result(self, label, gen, ok, connected, error) -> None:
         """Settle a finished actuation into a resting colour.
 
         `connected` is the ack the relay write itself returned, and it is read
@@ -270,7 +301,32 @@ class ActuationController(QObject):
         moment it stopped, which reads as "confirmed open" -- and is precisely
         the claim we cannot make. It stays yellow until a later write to the
         same label comes back acked.
+
+        `gen` says WHICH actuation of this label is reporting, and a superseded
+        one settles nothing. Toggling mid-travel is deliberately allowed (see
+        the module docstring), which leaves two worker threads alive for one
+        label; the abandoned move's thread finishes FIRST, because it started
+        first. Letting it settle ended the reversal's busy window at the old
+        move's deadline -- the button stopped flashing and painted a resting
+        green/grey while the ball was still swinging the other way, which is
+        the same unearned "confirmed, and here is the position" claim the
+        UNREACHABLE rule above exists to refuse. The move actually in flight
+        owns the label until its own result arrives.
+
+        A label with no generation recorded (a direct call, or a result that
+        arrives after the bookkeeping was already cleared) is not superseded --
+        there is nothing newer for it to lose to -- so it settles normally.
         """
+        current = self._busy_gen.get(label)
+        if current is not None and current != gen:
+            # Log only: state belongs to the newer write, whose own result will
+            # say whether this label is confirmed. That write goes to the same
+            # module over the same socket, so it is also the better evidence
+            # about reachability.
+            if not ok:
+                self._log(f"{label}: superseded actuation FAILED: {error}")
+            return
+        self._busy_gen.pop(label, None)
         self._busy.discard(label)
         self._busy_elevating.pop(label, None)
         self._busy_connected.pop(label, None)
