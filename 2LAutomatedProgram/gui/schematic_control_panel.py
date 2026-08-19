@@ -41,6 +41,17 @@ disagree about what a given yellow means. Read that module's docstring for the
 rules -- particularly solid yellow ("unconfirmed") versus flashing yellow
 ("moving"), which is the distinction an operator's safety actually rests on.
 
+FLOW IS DRAWN ON THE PIPES, AND IT MOVES. Pipes on a live source-to-sink route
+are recoloured cyan and drawn heavier; gui/pnid_flow.py decides which, and this
+file only paints the answer. Where that solver can also say which WAY the gas
+is going, the pipe is drawn as dashes travelling that way, because direction is
+precisely the thing an operator cannot recover from a still picture: "GIV is on
+a live path" and "gas is going into the chamber through GIV" light exactly the
+same pipes. Pipes the solver will NOT commit to -- a recirculating mixing loop
+has no net direction, and SPT's sensing leg carries no gas at all -- stay solid
+cyan rather than being given a guessed arrow. A pulse confidently running the
+wrong way would be worse than no pulse at all.
+
 CLICKING ACTUATES IMMEDIATELY, with no confirmation step -- the same semantics
 as the button grid, including reversing a valve mid-travel. That is a
 deliberate choice carried over from the panel this replaces, so that muscle
@@ -64,7 +75,7 @@ bind_actuators() logs it loudly rather than letting it vanish.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -111,6 +122,38 @@ _MARK_WIDTH = 16.0
 _FLOW_WIDTH = 9.0
 # Leader line from a displaced button back to its valve.
 _LEADER_WIDTH = 2.0
+
+# -- direction-of-flow pulses -------------------------------------------------
+# A pipe whose direction the solver can name is drawn as dashes travelling that
+# way. Everything below is sized against the FITTED scale rather than in the
+# abstract: the drawing is ~2900 x 1520 units and the view always fits all of it
+# into a panel a few hundred pixels tall, which works out at roughly 0.26 screen
+# pixels per scene unit -- so a length that reads fine in scene coordinates can
+# be a sub-pixel shimmer by the time it is on glass. These numbers were picked
+# by rendering the panel and looking at it (tests_manual/check_flow_animation.py
+# grabs the same two frames), not by arithmetic alone.
+#
+# Qt measures BOTH the dash pattern and the dash offset in PEN WIDTHS, so at
+# _FLOW_WIDTH = 9 these are 27 scene units of ink and 27 of gap: about 7 screen
+# pixels each once fitted, which is the smallest gap that still reads as gap
+# rather than as a slightly ragged solid line.
+_PULSE_DASH = 3.0
+_PULSE_GAP = 3.0
+_PULSE_PERIOD = _PULSE_DASH + _PULSE_GAP     # one full dash+gap, in pen widths
+
+# How fast a pulse travels, in SCENE units per second. ~200 units/s is about
+# 52 px/s once fitted -- brisk enough to read as motion at a glance from across
+# the room, slow enough that a 54-unit pattern does not strobe.
+_PULSE_SPEED = 200.0
+
+# The animation runs on its own timer, far faster than actuation.TICK_MS (250
+# ms). At 250 ms a pulse would advance 50 units per frame -- almost a whole
+# pattern period -- and read as a jitter with an ambiguous direction rather than
+# as travel. 50 ms advances it 10 units, comfortably under a fifth of a period,
+# which is what makes the motion continuous. This timer NEVER re-solves the flow
+# graph; it only nudges dash offsets on pipes _repaint_flow already resolved.
+_PULSE_MS = 50
+_PULSE_STEP = _PULSE_SPEED * (_PULSE_MS / 1000.0) / _FLOW_WIDTH   # in pen widths
 
 # Inset of the overlaid corner widget from the view's top-left, in pixels.
 _CORNER_MARGIN = 6
@@ -250,6 +293,18 @@ class SchematicControlPanel(QGroupBox):
         # Topology is static; only the valve states change, so this is built once.
         self._flow = pnid_flow.FlowNetwork(self._pnid)
         self._flow_state = pnid_flow.FlowState()
+
+        # Direction-of-flow pulses. `_pulsing` is the pipes _repaint_flow last
+        # resolved a direction for (pipe id -> True if gas runs along the
+        # stroke's own point order); `_pulse_phase` is how far the dash pattern
+        # has travelled, shared by every pulsing pipe because they all move at
+        # the same speed -- direction is applied as a SIGN on the offset, so one
+        # scalar drives the whole drawing.
+        self._pulsing: dict[str, bool] = {}
+        self._pulse_phase = 0.0
+        self._pulse_timer = QTimer(self)
+        self._pulse_timer.setInterval(_PULSE_MS)
+        self._pulse_timer.timeout.connect(self._advance_pulses)
 
         root = QVBoxLayout(self)
         self._scene = QGraphicsScene(self)
@@ -530,20 +585,121 @@ class SchematicControlPanel(QGroupBox):
         segments, so this is far cheaper than trying to invalidate it
         incrementally, and it cannot go stale.
 
-        Flow is drawn on PIPES only, never on the valve buttons. A button says
-        what its valve was commanded to; a pipe says what is moving. Those are
-        different claims -- an open valve with both ends shut carries nothing --
-        and collapsing them into one color would quietly turn "open" into
-        "flowing", which is the misreading most worth preventing here.
+        Flow is drawn on PIPES only, never on the valve buttons, because the two
+        are different claims. A button paints the state machine's answer about
+        ONE component: what it was commanded to, and how sure we are of that. A
+        pipe paints the SOLVER's answer about a whole route. Collapsing them
+        into one color would quietly turn "open" into "flowing", which is the
+        misreading most worth preventing here -- an open valve with both ends
+        shut carries nothing.
+
+        Whether a pipe can actually disagree with the button sitting on it is
+        gui/pnid_flow.py's business, not this file's: this method paints
+        whatever solve() returns, and that module decides what "passable" means.
+        Its rule is travel-aware -- a valve counts as passable only once its
+        opening travel has elapsed, and keeps counting until its closing travel
+        has -- so a run genuinely stays dark through a motor valve's ~15 s swing
+        while that valve's button is already flashing toward green. Read
+        pnid_flow's docstring before relying on that; it is a property of the
+        solver, not something drawing pipes in a second color earns for free,
+        and it is paid for by re-solving against live component state on every
+        250 ms tick.
+
+        DIRECTION is applied here as pen dashes rather than as separate arrow
+        items: a dashed QPen costs one setPen per pipe and reuses the
+        QGraphicsPathItem that is already on the scene, where arrowheads would
+        mean building and tearing down geometry every time a valve moved.
         """
         self._flow_state = self._flow.solve(self._hw)
         flowing = self._flow_state.pipes
+        # Read defensively. Older FlowStates have no such field at all, and even
+        # where they do it deliberately OMITS pipes whose direction is not
+        # determinable -- both ends equivalent, or a recirculating loop with no
+        # net direction. Missing is not an error and is not a reason to guess;
+        # it falls through to the solid pen below, which is the permanently
+        # correct rendering for those pipes.
+        directions = getattr(self._flow_state, "pipe_directions", None) or {}
+        self._pulsing = {pipe_id: directions[pipe_id]
+                         for pipe_id in flowing if pipe_id in directions}
+
         base_pen = self._ink_pen(_PIPE_WIDTH)
-        flow_pen = QPen(QColor(actuation.FLOW), _FLOW_WIDTH)
-        flow_pen.setCapStyle(Qt.RoundCap)
-        flow_pen.setJoinStyle(Qt.RoundJoin)
+        solid_flow = self._flow_pen()
         for pipe_id, item in self._pipe_items.items():
-            item.setPen(flow_pen if pipe_id in flowing else base_pen)
+            if pipe_id not in flowing:
+                item.setPen(base_pen)
+            elif pipe_id in self._pulsing:
+                item.setPen(self._flow_pen(self._pulsing[pipe_id]))
+            else:
+                item.setPen(solid_flow)
+        self._sync_pulse_timer()
+
+    def _flow_pen(self, forward=None):
+        """The cyan flow pen: solid for `forward=None`, else dashed and phased.
+
+        `forward` is pnid_flow's own convention -- True when gas runs from the
+        pipe's start_id toward its end_id, which is the order the stroke's
+        points are already in, so no geometry has to be reversed to draw the
+        pulse backwards. Only the SIGN of the dash offset changes.
+
+        The sign was measured, not assumed: raising dashOffset shifts the
+        pattern toward the path's START, so a pipe flowing start -> end needs a
+        DECREASING (negative) offset to make its dashes travel toward the end.
+        Getting this backwards is the one failure mode that would be worse than
+        drawing nothing, which is why check_flow_animation.py re-measures it
+        from rendered pixels rather than trusting this comment.
+
+        Flat caps, unlike the solid pen's round ones: a round cap adds half a
+        pen width of ink to EACH end of EVERY dash, so at a 3:3 pattern it eats
+        a third of every gap, and at fit-to-window scale the pulses smear back
+        into a solid line.
+        """
+        pen = QPen(QColor(actuation.FLOW), _FLOW_WIDTH)
+        pen.setJoinStyle(Qt.RoundJoin)
+        if forward is None:
+            pen.setCapStyle(Qt.RoundCap)
+            return pen
+        pen.setCapStyle(Qt.FlatCap)
+        pen.setDashPattern([_PULSE_DASH, _PULSE_GAP])
+        pen.setDashOffset(-self._pulse_phase if forward else self._pulse_phase)
+        return pen
+
+    def _advance_pulses(self):
+        """Animation tick: nudge the dash phase. Deliberately does NOT re-solve.
+
+        Solving is _repaint_flow's job, on the controller's 250 ms tick. This
+        runs five times as often and must stay proportionally cheap, so it
+        touches only the handful of pipes already known to be pulsing.
+
+        The phase wraps at one dash period rather than growing without bound.
+        A panel left up for a shift would otherwise accumulate a phase in the
+        hundreds of thousands, where float spacing starts to swallow a 1.1-unit
+        step and the animation would visibly stutter and then stop.
+        """
+        self._pulse_phase = (self._pulse_phase + _PULSE_STEP) % _PULSE_PERIOD
+        for pipe_id, forward in self._pulsing.items():
+            self._pipe_items[pipe_id].setPen(self._flow_pen(forward))
+
+    def _sync_pulse_timer(self):
+        """Run the animation only when it has something to say and someone to say it to.
+
+        Two gates, both of which really happen: nothing is flowing (the resting
+        state of an idle rig, which is most of the time), and the panel is not
+        on screen (main_window puts it in a tab). Either way an unstopped timer
+        would repaint the scene 20 times a second forever for no one.
+        """
+        wanted = bool(self._pulsing) and self.isVisible()
+        if wanted and not self._pulse_timer.isActive():
+            self._pulse_timer.start()
+        elif not wanted and self._pulse_timer.isActive():
+            self._pulse_timer.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_pulse_timer()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._sync_pulse_timer()
 
     # -- lock / unlock -------------------------------------------------------
     def lock(self, reason="automation running"):
