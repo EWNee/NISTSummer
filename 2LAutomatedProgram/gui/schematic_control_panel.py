@@ -9,15 +9,31 @@ there are no coordinates in this file at all.
 
 WHAT IS CLICKABLE. The 23 relay-backed actuators, identified by drawing
 category rather than by a hardcoded list (pnid_scene.ACTUATOR_CATEGORIES), and
-bound to config/components.yaml by exact tag equality. Each gets a colored
-"chip" behind its symbol -- the symbol itself stays line art so it is still
-readable as a P&ID, and the chip carries the state color and the click target.
-Passive plumbing (the hand BV/NV valves, check valves, gas inlets, the HF
-scrubber) is drawn in plain ink and is inert.
+bound to config/components.yaml by exact tag equality. Passive plumbing (the
+hand BV/NV valves, check valves, gas inlets, the HF scrubber) is drawn as the
+P&ID draws it and is inert.
 
-The chip, not the symbol strokes, is what receives clicks: strokes, glyphs and
-tags are all setAcceptedMouseButtons(NoButton) so a click anywhere on a symbol
-lands on the chip underneath regardless of where the ink happens to fall.
+AN ACTUATOR IS DRAWN AS A LABELLED BUTTON, NOT AS A VALVE SYMBOL. The P&ID
+glyph is deliberately not drawn for the 23 controls: on a control surface the
+operator reads and aims at the tag -- "GIV", "GCV", "VP" -- and a symbol
+underneath it only competed for the same space, forcing the text too small to
+read at fit-to-window zoom. The button sits inline, centered on the
+component's own position, so it occupies the gap in the run where its valve
+actually is.
+
+Each actuator therefore has TWO state-colored, clickable pieces:
+  - the labelled button, which is what the operator normally hits, and
+  - a valve mark: a heavy stroke joining the component's ports through its
+    origin, drawn on the pipe itself. It closes the hole left by dropping the
+    symbol (pipes are drawn up to a symbol's ports, and the symbol was what
+    bridged them), draws the Y junction of a 3-way valve for free, and shows
+    open/closed at the place in the plumbing where it matters.
+Both actuate the same component, so it does not matter which one is clicked.
+
+Where the drawing is too crowded for two readable buttons -- MPIV/MP32 sit 100
+units apart, GIV/MP31 about 85 -- _separate_overlapping_buttons nudges the
+label clear and draws a leader back to its valve. Only the LABEL moves; the
+valve mark stays inline, so position and state are never what got displaced.
 
 STATE AND COLOR are not decided here. gui/actuation.py owns the state machine
 and the palette, shared with the button-grid panel, so the two views cannot
@@ -42,7 +58,7 @@ loudly rather than letting it vanish.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -73,34 +89,64 @@ from gui.actuation import State
 # read at fit-to-window zoom rather than to match the PDF export exactly.
 _PIPE_WIDTH = 4.0
 _SYMBOL_WIDTH = 4.0
-_CHIP_PADDING = 14.0     # how far the state chip extends past the symbol ink
+_CHIP_PADDING = 10.0     # how far a state chip extends past its label
 _CHIP_RADIUS = 10.0
-_TAG_POINT_SIZE = 22
-_GLYPH_POINT_SIZE = 20
+_TAG_POINT_SIZE = 22          # passive plumbing labels (BV, NV, CV, HF SCRUBBER...)
+_GLYPH_POINT_SIZE = 20        # the M/S/MP/VP glyph inside a passive symbol
+# Actuator labels are the thing the operator actually reads and aims at, so
+# they are sized to be legible at fit-to-window zoom rather than to match the
+# P&ID's own lettering.
+_ACTUATOR_TAG_POINT_SIZE = 40
+# Floor on chip size, so a short label like "MP" still gives a comfortable
+# click target rather than a tiny square.
+_MIN_CHIP_SIZE = 64.0
+# Valve bodies are drawn heavier than pipe so they read as a device rather
+# than as a length of line.
+_MARK_WIDTH = 16.0
+# Leader line from a displaced button back to its valve.
+_LEADER_WIDTH = 2.0
+
+# Offsets tried, in order, when a button collides with one already placed.
+# (0, 0) first so an uncrowded button never moves at all; then straight up and
+# down, which is where the free space usually is on a drawing whose runs are
+# mostly horizontal, before sideways and diagonal.
+_NUDGES = [
+    (0.0, 0.0),
+    (0.0, -70.0), (0.0, 70.0),
+    (0.0, -120.0), (0.0, 120.0),
+    (-110.0, 0.0), (110.0, 0.0),
+    (-110.0, -80.0), (110.0, -80.0),
+    (-110.0, 80.0), (110.0, 80.0),
+]
 
 # Z order: chips sit under everything, so symbol ink stays legible on top of a
 # saturated state color and clicks still land on the chip.
 _Z_CHIP = 0
 _Z_PIPE = 1
-_Z_SYMBOL = 2
-_Z_TEXT = 3
+_Z_MARK = 2      # valve bodies, drawn over the pipe run they sit in
+_Z_SYMBOL = 3
+_Z_TEXT = 4
 
 _ZOOM_STEP = 1.15
 _MIN_SCALE = 0.05
 _MAX_SCALE = 8.0
 
 
-class _ActuatorChip(QGraphicsPathItem):
-    """The clickable, state-colored patch behind one actuator symbol."""
+class _ClickablePath(QGraphicsPathItem):
+    """A path that toggles one component when clicked.
 
-    def __init__(self, label, on_click, parent=None):
+    Used for both halves of an actuator: the labelled chip (filled) and the
+    valve mark on the pipe itself (stroked). Both carry the same state color
+    and both actuate, so it does not matter which one the operator hits.
+    """
+
+    def __init__(self, label, on_click, z, parent=None):
         super().__init__(parent)
         self._label = label
         self._on_click = on_click
-        self.setZValue(_Z_CHIP)
+        self.setZValue(z)
         self.setPen(QPen(Qt.NoPen))
         self.setCursor(Qt.PointingHandCursor)
-        self.setAcceptHoverEvents(True)
 
     @property
     def label(self):
@@ -195,7 +241,8 @@ class SchematicControlPanel(QGroupBox):
             hardware, log_fn=self._log, parent=self, ignition=ignition)
         self._controller.changed.connect(self._repaint_states)
 
-        self._chips: dict[str, _ActuatorChip] = {}
+        self._chips: dict[str, _ClickablePath] = {}
+        self._marks: dict[str, _ClickablePath] = {}
         self._tag_items: dict[str, QGraphicsSimpleTextItem] = {}
 
         self._pnid = pnid_scene.load(pnid_path)
@@ -260,44 +307,136 @@ class SchematicControlPanel(QGroupBox):
 
         for component in self._pnid.components:
             self._add_component(component)
+        self._separate_overlapping_buttons()
+
+    def _separate_overlapping_buttons(self):
+        """Nudge apart the few buttons the drawing places too close to coexist.
+
+        Inline placement inherits the drawing's crowding: MPIV and MP32 sit 100
+        units apart on the same run and GIV/MP31 about 85, so at a readable
+        label size their buttons collide -- MPIV/MP32 overlapped into an
+        unreadable "MPIVIP32".
+
+        Displacing the label is safe in a way it would not have been before the
+        valve mark existed: the mark stays inline on the pipe, in the state
+        color, so the valve's true position and state are never what moved. A
+        leader line ties a displaced button back to its valve.
+
+        Deliberately greedy and deterministic rather than a real layout solver
+        -- it has two collisions to resolve, and a stable result matters more
+        than an optimal one. Buttons are placed in reading order; each one that
+        collides tries the nearest free slot and keeps its inline position if
+        nothing collides at all.
+        """
+        placed: list[QRectF] = []
+        for label in sorted(self._chips,
+                            key=lambda t: (self._bound[t].y, self._bound[t].x)):
+            chip = self._chips[label]
+            rect = chip.sceneBoundingRect()
+            offset = self._free_offset(rect, placed)
+            if offset is not None and not offset.isNull():
+                chip.setPos(chip.pos() + offset)
+                self._tag_items[label].setPos(self._tag_items[label].pos() + offset)
+                self._add_leader(self._bound[label], chip)
+            placed.append(chip.sceneBoundingRect())
+
+    @staticmethod
+    def _free_offset(rect, placed):
+        """First offset from _NUDGES that clears everything already placed."""
+        for dx, dy in _NUDGES:
+            candidate = rect.translated(dx, dy)
+            if all(not candidate.intersects(other) for other in placed):
+                return QPointF(dx, dy)
+        return None
+
+    def _add_leader(self, component, chip):
+        """Thin line tying a displaced button back to the valve it controls."""
+        center = chip.sceneBoundingRect().center()
+        path = QPainterPath()
+        path.moveTo(component.x, component.y)
+        path.lineTo(center.x(), center.y())
+        item = self._scene.addPath(path, self._ink_pen(_LEADER_WIDTH))
+        item.setZValue(_Z_PIPE)
+        item.setAcceptedMouseButtons(Qt.NoButton)
 
     def _add_component(self, component):
-        interactive = component.tag in self._bound
-        # Symbol ink sits ON the state chip for actuators, so it must use the
-        # chip's explicit ink color rather than the palette (see actuation.COLORS).
-        if interactive:
-            symbol_pen = QPen(QColor(actuation.COLORS[State.OFF][1]), _SYMBOL_WIDTH)
-            symbol_pen.setCapStyle(Qt.RoundCap)
-            symbol_pen.setJoinStyle(Qt.RoundJoin)
+        if component.tag in self._bound:
+            self._add_actuator(component)
         else:
-            symbol_pen = self._ink_pen(_SYMBOL_WIDTH)
+            self._add_passive(component)
 
-        # An actuator's tag is drawn ON its chip, in the chip's ink, and the chip
-        # is grown to cover it. Two reasons, one of them a bug fix:
-        #   - the editor places tags hard against their symbols, so with any
-        #     chip padding at all a tag like PVV or MVV lands on top of the chip.
-        #     Left in accent blue that is blue-on-green -- exactly the
-        #     unreadable pairing gui/theme.py and check_theme.py exist to
-        #     prevent. On the chip, the chip's own ink color always reads.
-        #   - it makes the label part of the click target, which is what an
-        #     operator aiming for "MVV" expects to be able to hit.
-        # Passive tags keep the palette-aware accent color; they have no chip.
-        tag_rect = None
-        if component.tag:
-            tag_color = QColor(actuation.COLORS[State.OFF][1]) if interactive else QColor(theme.accent())
-            tag_item = self._add_text(component.tag, component.tag_x, component.tag_y,
-                                      _TAG_POINT_SIZE, tag_color, center=True)
-            if interactive:
-                self._tag_items[component.tag] = tag_item
-                tag_rect = tag_item.sceneBoundingRect()
+    def _add_actuator(self, component):
+        """An actuator is drawn as a labelled button sitting on its pipe.
 
-        if interactive:
-            chip = _ActuatorChip(component.tag, self._on_chip_clicked)
-            chip.setPath(self._chip_path(component, tag_rect))
-            chip.setToolTip(self._tooltip(component.tag))
-            self._scene.addItem(chip)
-            self._chips[component.tag] = chip
+        The valve SYMBOL is deliberately not drawn. On a control surface the
+        operator is reading and aiming at the label -- "GIV", "GCV", "VP" --
+        and the P&ID glyph underneath it only competed for the same space,
+        forcing the text small enough to be hard to read at fit-to-window zoom.
+        The button sits INLINE, centered on the component's own position in
+        the drawing, not at the editor's tagOffset. The offset exists to place
+        a caption beside a symbol; with the symbol gone it only pushed the
+        button off the pipe and left a visible hole where the valve used to
+        be. Centering on the component puts the button in that hole, which is
+        both where the valve is and where the operator looks for it.
 
+        The cost is that inline placement inherits the drawing's own crowding:
+        MPIV/MP32 sit 100 units apart and GIV/MP31 about 85, so at a label size
+        big enough to read across the panel those two pairs touch. Padding is
+        kept tight to limit it. Overlap is cosmetic rather than dangerous --
+        each button only ever toggles its own component, and both it and the
+        valve mark on the pipe actuate -- but if it grates, the fixes are
+        _ACTUATOR_TAG_POINT_SIZE or moving those components apart in OpnPnID.
+        """
+        # Ink is the chip's own, never the palette's: the chip background is a
+        # fixed state color, so palette-derived text can vanish on it entirely
+        # under a dark theme (see actuation.COLORS).
+        ink = QColor(actuation.COLORS[State.OFF][1])
+        label = self._add_text(component.tag, component.x, component.y,
+                               _ACTUATOR_TAG_POINT_SIZE, ink, center=True)
+        self._tag_items[component.tag] = label
+
+        chip = _ClickablePath(component.tag, self._on_chip_clicked, _Z_CHIP)
+        chip.setPath(self._chip_path(label.sceneBoundingRect()))
+        chip.setToolTip(self._tooltip(component.tag))
+        self._scene.addItem(chip)
+        self._chips[component.tag] = chip
+
+        mark = self._valve_mark(component)
+        if mark is not None:
+            self._scene.addItem(mark)
+            self._marks[component.tag] = mark
+
+    def _valve_mark(self, component):
+        """The valve's body, drawn on the pipe run it actually sits in.
+
+        Dropping the P&ID symbol left a HOLE: pipes are drawn up to a symbol's
+        ports, and the symbol was what bridged them, so without it the run
+        visibly breaks at every valve (most obviously around the chamber).
+        Joining each port through the component origin closes that gap and
+        handles 3-way valves for free -- three ports meeting at the origin draw
+        the Y junction that MP31/MP32 actually are.
+
+        Painting it in the STATE color rather than plain ink then does real
+        work: the operator sees open/closed at the place in the plumbing where
+        it matters, not only on a label that may sit some distance away
+        (MP32's is +144 units off). It is clickable for the same reason -- the
+        valve on the pipe is a perfectly natural thing to aim at.
+        """
+        ports = list(component.ports.values())
+        if len(ports) < 2:
+            return None
+        path = QPainterPath()
+        for x, y in ports:
+            path.moveTo(component.x, component.y)
+            path.lineTo(x, y)
+        mark = _ClickablePath(component.tag, self._on_chip_clicked, _Z_MARK)
+        mark.setPath(path)
+        mark.setToolTip(self._tooltip(component.tag))
+        return mark
+
+    def _add_passive(self, component):
+        """Inert plumbing: drawn as the P&ID draws it, in palette-aware ink."""
+        symbol_pen = self._ink_pen(_SYMBOL_WIDTH)
         for stroke in component.strokes:
             item = self._scene.addPath(self._stroke_path(stroke), symbol_pen)
             item.setZValue(_Z_SYMBOL)
@@ -306,6 +445,9 @@ class SchematicControlPanel(QGroupBox):
         if component.glyph:
             self._add_text(component.glyph, component.x, component.y, _GLYPH_POINT_SIZE,
                            symbol_pen.color(), center=True)
+        if component.tag:
+            self._add_text(component.tag, component.tag_x, component.tag_y,
+                           _TAG_POINT_SIZE, QColor(theme.accent()), center=True)
 
     def _add_text(self, text, x, y, point_size, color, *, center=False):
         item = QGraphicsSimpleTextItem(text)
@@ -321,14 +463,20 @@ class SchematicControlPanel(QGroupBox):
         return item
 
     @staticmethod
-    def _chip_path(component, tag_rect=None):
-        """Rounded rect covering the symbol ink, and the tag when there is one."""
-        min_x, min_y, max_x, max_y = component.bounds()
-        rect = QRectF(min_x, min_y, max_x - min_x, max_y - min_y)
-        if tag_rect is not None:
-            rect = rect.united(tag_rect)
-        rect = rect.adjusted(-_CHIP_PADDING, -_CHIP_PADDING,
-                             _CHIP_PADDING, _CHIP_PADDING)
+    def _chip_path(label_rect):
+        """Rounded rect around an actuator's label, padded and floored.
+
+        Sized to the TEXT so a long tag like HFGV is never clipped and a short
+        one like MP still gets a comfortable click target, then re-centered on
+        the label so growing to the floor size does not shift it off its pipe.
+        """
+        rect = label_rect.adjusted(-_CHIP_PADDING, -_CHIP_PADDING,
+                                   _CHIP_PADDING, _CHIP_PADDING)
+        if rect.width() < _MIN_CHIP_SIZE or rect.height() < _MIN_CHIP_SIZE:
+            center = rect.center()
+            rect.setWidth(max(rect.width(), _MIN_CHIP_SIZE))
+            rect.setHeight(max(rect.height(), _MIN_CHIP_SIZE))
+            rect.moveCenter(center)
         path = QPainterPath()
         path.addRoundedRect(rect, _CHIP_RADIUS, _CHIP_RADIUS)
         return path
@@ -350,8 +498,19 @@ class SchematicControlPanel(QGroupBox):
         for label, chip in self._chips.items():
             state = self._controller.state_of(label)
             background, _ink = actuation.colors_for(state, flash_on)
-            chip.setBrush(QBrush(QColor(background)))
-            chip.setToolTip(f"{self._tooltip(label)}\n{self._hw[label].state_label}")
+            color = QColor(background)
+            tooltip = f"{self._tooltip(label)}\n{self._hw[label].state_label}"
+            chip.setBrush(QBrush(color))
+            chip.setToolTip(tooltip)
+            # The valve body on the pipe carries the same color as its button,
+            # so a run reads open/closed without hunting for the label.
+            mark = self._marks.get(label)
+            if mark is not None:
+                pen = QPen(color, _MARK_WIDTH)
+                pen.setCapStyle(Qt.RoundCap)
+                pen.setJoinStyle(Qt.RoundJoin)
+                mark.setPen(pen)
+                mark.setToolTip(tooltip)
         self._status.setText(self._status_text())
 
     def _status_text(self):
@@ -363,12 +522,12 @@ class SchematicControlPanel(QGroupBox):
     # -- lock / unlock -------------------------------------------------------
     def lock(self, reason="automation running"):
         self._controller.lock(reason)
-        for chip in self._chips.values():
-            chip.setCursor(Qt.ArrowCursor)
+        for item in (*self._chips.values(), *self._marks.values()):
+            item.setCursor(Qt.ArrowCursor)
         self.setTitle(f"Manual Control Panel  (LOCKED - {reason})")
 
     def unlock(self):
         self._controller.unlock()
-        for chip in self._chips.values():
-            chip.setCursor(Qt.PointingHandCursor)
+        for item in (*self._chips.values(), *self._marks.values()):
+            item.setCursor(Qt.PointingHandCursor)
         self.setTitle("Manual Control Panel")
