@@ -82,7 +82,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from gui import actuation, pnid_scene, theme
+from gui import actuation, pnid_flow, pnid_scene, theme
 from gui.actuation import State
 
 # Drawing-unit widths. The scene is ~2900 x 1520 units, so these are chosen to
@@ -103,6 +103,9 @@ _MIN_CHIP_SIZE = 64.0
 # Valve bodies are drawn heavier than pipe so they read as a device rather
 # than as a length of line.
 _MARK_WIDTH = 16.0
+# Pipes carrying flow are drawn heavier as well as recoloured, so the live
+# route is followable at fit-to-window zoom without hunting for a hue.
+_FLOW_WIDTH = 9.0
 # Leader line from a displaced button back to its valve.
 _LEADER_WIDTH = 2.0
 
@@ -243,10 +246,14 @@ class SchematicControlPanel(QGroupBox):
 
         self._chips: dict[str, _ClickablePath] = {}
         self._marks: dict[str, _ClickablePath] = {}
+        self._pipe_items: dict[str, object] = {}
         self._tag_items: dict[str, QGraphicsSimpleTextItem] = {}
 
         self._pnid = pnid_scene.load(pnid_path)
         self._bound = pnid_scene.bind_actuators(self._pnid, hardware, log_fn=self._log)
+        # Topology is static; only the valve states change, so this is built once.
+        self._flow = pnid_flow.FlowNetwork(self._pnid)
+        self._flow_state = pnid_flow.FlowState()
 
         root = QVBoxLayout(self)
         root.addLayout(self._build_toolbar())
@@ -304,6 +311,7 @@ class SchematicControlPanel(QGroupBox):
             item = self._scene.addPath(self._stroke_path(pipe.stroke), pipe_pen)
             item.setZValue(_Z_PIPE)
             item.setAcceptedMouseButtons(Qt.NoButton)
+            self._pipe_items[pipe.id] = item
 
         for component in self._pnid.components:
             self._add_component(component)
@@ -494,6 +502,7 @@ class SchematicControlPanel(QGroupBox):
 
     # -- live state ----------------------------------------------------------
     def _repaint_states(self):
+        self._repaint_flow()
         flash_on = self._controller.flash_on
         for label, chip in self._chips.items():
             state = self._controller.state_of(label)
@@ -513,11 +522,48 @@ class SchematicControlPanel(QGroupBox):
                 mark.setToolTip(tooltip)
         self._status.setText(self._status_text())
 
+    def _repaint_flow(self):
+        """Recolor pipes that are currently on a source-to-sink path.
+
+        Solved fresh each tick from live valve states -- the graph is ~49
+        segments, so this is far cheaper than trying to invalidate it
+        incrementally, and it cannot go stale.
+
+        Flow is drawn on PIPES only, never on the valve buttons. A button says
+        what its valve was commanded to; a pipe says what is moving. Those are
+        different claims -- an open valve with both ends shut carries nothing --
+        and collapsing them into one color would quietly turn "open" into
+        "flowing", which is the misreading most worth preventing here.
+        """
+        self._flow_state = self._flow.solve(self._hw)
+        flowing = self._flow_state.pipes
+        base_pen = self._ink_pen(_PIPE_WIDTH)
+        flow_pen = QPen(QColor(actuation.FLOW), _FLOW_WIDTH)
+        flow_pen.setCapStyle(Qt.RoundCap)
+        flow_pen.setJoinStyle(Qt.RoundJoin)
+        for pipe_id, item in self._pipe_items.items():
+            item.setPen(flow_pen if pipe_id in flowing else base_pen)
+
     def _status_text(self):
-        if self._controller.locked:
-            return "LOCKED - automation running. Scroll to zoom, drag to pan."
-        return (f"{len(self._chips)} controls - click a valve or pump to toggle it. "
-                "Scroll to zoom, drag to pan.")
+        prefix = ("LOCKED - automation running." if self._controller.locked
+                  else f"{len(self._chips)} controls - click a valve or pump to toggle it.")
+        return f"{prefix} {self._flow_summary()} Scroll to zoom, drag to pan."
+
+    def _flow_summary(self):
+        """One phrase for what the chamber is doing, so the highlight is readable
+        without tracing the pipes by eye."""
+        state = self._flow_state
+        if state.chamber_is_source and state.chamber_is_sink:
+            # Worth calling out: something is being pushed in while something
+            # else pulls out. Usually not intended.
+            return "Chamber is BOTH filling and venting."
+        if state.chamber_is_sink:
+            return "Chamber filling."
+        if state.chamber_is_source:
+            return "Chamber venting to vacuum/scrubber."
+        if state.pipes:
+            return "Flow path open (not through the chamber)."
+        return "No flow."
 
     # -- lock / unlock -------------------------------------------------------
     def lock(self, reason="automation running"):

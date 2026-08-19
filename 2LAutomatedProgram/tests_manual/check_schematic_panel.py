@@ -21,6 +21,16 @@ What it covers, and why each one is worth a check:
     "unconfirmed", flashing means "confirmed and moving"; an unreachable module
     must never flash. See gui/actuation.py.
   - the panel constructs and exposes one clickable chip per actuator.
+  - FLOW PATHS. The chamber's connection to GIV/LIPV/N2IV/SPTV exists only as
+    an implicit junction (a feed line resting on the chamber arc without
+    sharing a node), so those four are pinned by name: if the snapping in
+    pnid_scene.junctions regresses, they silently detach from the vessel and
+    every path through them vanishes without any error.
+  - the PRESSURE model, on real operating configurations. Two open supplies
+    plumbed together must NOT flow -- equal pressure is not flow, and that case
+    is the whole reason for modelling pressure rather than open paths.
+  - a running mixing pump drives its loop, but only when the loop is actually
+    closed: a pump cannot push gas it has no way to draw.
 
 Run:  python -m tests_manual.check_schematic_panel
 (from the 2LAutomatedProgram directory)
@@ -41,7 +51,7 @@ sys.path.insert(0, str(_ROOT))
 
 from PySide6.QtWidgets import QApplication          # noqa: E402
 
-from gui import actuation, pnid_scene               # noqa: E402
+from gui import actuation, pnid_flow, pnid_scene     # noqa: E402
 from gui.actuation import State                     # noqa: E402
 from gui.schematic_control_panel import SchematicControlPanel   # noqa: E402
 from hardware.registry import Hardware              # noqa: E402
@@ -376,6 +386,119 @@ def check_flashing(app):
           chips == {yellow}, f"got {chips}")
 
 
+# -- flow paths --------------------------------------------------------------
+def _flow_hardware():
+    """Hardware with real timings, so three-way state names resolve as on the bench."""
+    import yaml
+    with open(_ROOT / "config" / "timings.yaml", encoding="utf-8") as fh:
+        timings = yaml.safe_load(fh)
+    return Hardware(_FakeBackend(), timings=timings)
+
+
+def _flowing(network, opens):
+    """Actuator tags carrying flow with exactly `opens` elevated.
+
+    Hand valves and the scrubber are filtered out of the result: BV/CV/NV share
+    tags across eight instances each, so they carry no information here.
+    """
+    hardware = _flow_hardware()
+    for label in opens:
+        hardware[label]._elevated = True
+    state = network.solve(hardware)
+    return state, {t for t in state.components
+                   if t not in ("BV", "CV", "NV", "HF SCRUBBER")}
+
+
+def check_flow_topology(network):
+    print("flow topology")
+    check("the chamber was found", network.chamber is not None)
+    check("all nine supply inlets are sources", len(network.sources) == 9,
+          f"got {len(network.sources)}")
+    check("VP and the scrubber are sinks", len(network.sinks) >= 2)
+
+    # Four of the chamber's six connections are implicit junctions. If the
+    # snapping regresses, GIV/LIPV/N2IV/SPTV silently detach from the vessel
+    # and every path through them disappears -- so pin it explicitly.
+    chamber_ports = [d.tag for d in network.devices
+                     if network.chamber in d.ports.values()]
+    for tag in ("GIV", "LIPV", "N2IV", "SPTV", "MPIV", "PVV"):
+        check(f"{tag} reaches the chamber", tag in chamber_ports,
+              "junction snapping may have regressed")
+
+    for tag in ("MP31", "MP32"):
+        device = next(d for d in network.devices if d.tag == tag)
+        check(f"{tag}: common port is the perpendicular one",
+              device.common_port == "bPort", f"got {device.common_port}")
+        check(f"{tag}: mixing side resolves to the pump",
+              device.mixing_port is not None and device.alternate_port is not None)
+
+
+def check_flow_scenarios(network):
+    """The pressure model, exercised on real operating configurations."""
+    print("flow scenarios")
+
+    _state, tags = _flowing(network, [])
+    check("nothing open means no flow", not tags, f"got {sorted(tags)}")
+
+    # Two supplies open to each other is equal pressure, NOT flow. This is the
+    # case that justifies modelling pressure at all rather than open-path.
+    _state, tags = _flowing(network, ["V2", "V5"])
+    check("two open supplies alone do not flow", not tags, f"got {sorted(tags)}")
+
+    _state, tags = _flowing(network, ["V2", "HFGV"])
+    check("a supply dead-ended at a shut GIV does not flow", not tags,
+          f"got {sorted(tags)}")
+
+    state, tags = _flowing(network, ["V2", "HFGV", "GIV"])
+    check("FILL lights the supply through to the chamber",
+          {"V2", "HFGV", "GIV", "MP31"} <= tags, f"got {sorted(tags)}")
+    check("FILL reads the chamber as filling",
+          state.chamber_is_sink and not state.chamber_is_source)
+
+    state, tags = _flowing(network, ["VP", "MVV", "MPIV"])
+    check("EVACUATE lights chamber through to the pump",
+          {"VP", "MVV", "MPIV", "MP32"} <= tags, f"got {sorted(tags)}")
+    check("EVACUATE reads the chamber as venting",
+          state.chamber_is_source and not state.chamber_is_sink)
+
+    state, tags = _flowing(network, ["PVV"])
+    check("PVV alone vents the chamber to the scrubber", "PVV" in tags)
+    check("venting reads as chamber-as-source", state.chamber_is_source)
+
+    state, _tags = _flowing(network, ["V2", "HFGV", "GIV", "VP", "MVV", "MPIV"])
+    check("filling and evacuating at once is reported as BOTH",
+          state.chamber_is_source and state.chamber_is_sink,
+          "this is a real and usually unintended condition")
+
+
+def check_flow_mixing_loop(network):
+    """A running pump is its own pressure difference -- but only in a closed loop."""
+    print("flow mixing loop")
+    hardware = _flow_hardware()
+    for label in ("MP", "MPIV", "GIV", "MP31", "MP32"):
+        hardware[label]._elevated = True     # both three-ways to the mixing line
+    tags = {t for t in network.solve(hardware).components
+            if t not in ("BV", "CV", "NV", "HF SCRUBBER")}
+    check("a running MP drives the mixing loop",
+          {"MP", "MP31", "MP32", "MPIV", "GIV"} <= tags, f"got {sorted(tags)}")
+
+    hardware = _flow_hardware()
+    for label in ("MPIV", "GIV", "MP31", "MP32"):
+        hardware[label]._elevated = True     # loop routed, pump stopped
+    check("a stopped MP drives nothing",
+          not {t for t in network.solve(hardware).components
+               if t not in ("BV", "CV", "NV", "HF SCRUBBER")})
+
+    # The guard: a pump cannot push gas it has no way to draw.
+    hardware = _flow_hardware()
+    for label in ("MP", "MPIV", "GIV", "MP32"):
+        hardware[label]._elevated = True     # MP31 left on the manifold side
+    check("a running MP with a dead-ended inlet drives nothing",
+          not {t for t in network.solve(hardware).components
+               if t not in ("BV", "CV", "NV", "HF SCRUBBER")},
+          "the loop is not closed, so the pump is not a driver")
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     hardware = _hardware()
@@ -389,6 +512,11 @@ def main():
     check_colors_pair_ink()
     check_panel(hardware)
     check_flashing(app)
+
+    network = pnid_flow.FlowNetwork(scene)
+    check_flow_topology(network)
+    check_flow_scenarios(network)
+    check_flow_mixing_loop(network)
 
     print()
     if _failures:

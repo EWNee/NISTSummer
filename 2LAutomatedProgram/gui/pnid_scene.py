@@ -148,6 +148,11 @@ class Pipe:
     end_id: str
     stroke: Stroke
     is_arc: bool = False
+    #: (cx, cy, radius, start_angle, sweep) for an arc, else None. Kept because
+    #: junction detection must measure against the TRUE circle: the flattened
+    #: polyline's chords sag inward by up to a unit on a 340-unit radius, which
+    #: is the same order as the tolerance itself.
+    arc: tuple[float, float, float, float, float] | None = None
 
 
 @dataclass
@@ -293,7 +298,8 @@ def decode(doc, *, source_path=DEFAULT_PNID_PATH) -> PnidScene:
         if stroke is None:
             logger.warning("Skipping degenerate scene arc %s in %s", arc.get("id"), path_name(source_path))
             continue
-        pipes.append(Pipe(arc["id"], arc["startId"], arc["endId"], stroke, is_arc=True))
+        pipes.append(Pipe(arc["id"], arc["startId"], arc["endId"], stroke, is_arc=True,
+                          arc=arc_geometry(a[0], a[1], b[0], b[1], arc["bulge"])))
 
     components = [_decode_component(c, scale) for c in scene.get("components", [])]
 
@@ -399,3 +405,76 @@ def bind_actuators(scene: PnidScene, hardware, *, log_fn=None) -> dict[str, Comp
         logger.error(msg)
         log(msg)
     return bound
+
+
+# -- implicit junctions ------------------------------------------------------
+#: How close a point must come to a pipe to count as joined to it. Generous
+#: relative to the numbers actually observed (the worst real junction in this
+#: drawing is 0.25 units out) and far tighter than the smallest genuine gap
+#: between unrelated plumbing, so it cannot invent a connection.
+JUNCTION_TOL = 2.0
+
+
+def _point_segment_distance(p, a, b):
+    px, py = p
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    length_sq = dx * dx + dy * dy
+    if length_sq == 0.0:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_sq))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _point_on_arc(p, geometry, tol):
+    """Distance from p to the arc's true circle, or None if outside its sweep.
+
+    Measured against the circle rather than the flattened polyline: on the
+    340-unit chamber the chords sag inward by nearly a unit, which is the same
+    order as the tolerance and would make a real junction look like a miss.
+    """
+    cx, cy, radius, start, sweep = geometry
+    px, py = p
+    radial = abs(math.hypot(px - cx, py - cy) - radius)
+    if radial > tol:
+        return None
+    # Inside the swept arc, not merely somewhere on its circle.
+    angle = math.atan2(py - cy, px - cx)
+    delta = (angle - start) % (2 * math.pi)
+    if sweep < 0:
+        delta -= 2 * math.pi
+    if not (0.0 <= delta / sweep <= 1.0 if sweep else False):
+        return None
+    return radial
+
+
+def junctions(scene: PnidScene, tol: float = JUNCTION_TOL) -> list[tuple[str, str]]:
+    """Points that sit ON a pipe without being one of its endpoints.
+
+    The drawing is full of these and they are NOT noise -- they are how it
+    expresses a tee, and how four of the chamber's six connections are drawn.
+    An arc has exactly two nodes, its endpoints, so a feed line meeting the
+    chamber wall at 47 degrees rests on the circle while sharing no node with
+    it. Walked naively, GIV/LIPV/N2IV/SPTV are simply not connected to the
+    vessel they open into, and every flow path through them silently vanishes.
+
+    Returns (point_id, pipe_id) pairs for the caller to union together. This
+    function only reports geometry; it does not mutate the scene, so what it
+    infers stays visible and checkable (see check_schematic_panel.py, which
+    pins the count and the four chamber joins by name).
+    """
+    found: list[tuple[str, str]] = []
+    for point_id, position in scene.points.items():
+        for pipe in scene.pipes:
+            if point_id in (pipe.start_id, pipe.end_id):
+                continue
+            if pipe.arc is not None:
+                distance = _point_on_arc(position, pipe.arc, tol)
+            else:
+                pts = pipe.stroke.points
+                distance = min(_point_segment_distance(position, pts[i], pts[i + 1])
+                               for i in range(len(pts) - 1))
+            if distance is not None and distance <= tol:
+                found.append((point_id, pipe.id))
+    return found

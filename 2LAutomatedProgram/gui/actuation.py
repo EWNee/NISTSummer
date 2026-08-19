@@ -105,6 +105,13 @@ COLORS = {
     State.CLOSING: (_YELLOW, _INK),
 }
 
+#: Pipes currently carrying flow (see gui/pnid_flow.py). Deliberately NOT one
+#: of the state colors above: flow is a different claim from valve position --
+#: a valve can be open with nothing moving through it -- so it must not be
+#: confusable with ON at a glance. Cyan reads against both the light and dark
+#: palettes and against every state color a chip can take.
+FLOW = "#00bcd4"
+
 #: The color a flashing state alternates to, previewing where it is headed.
 FLASH_ALTERNATE = {
     State.OPENING: (_GREEN, _INK),
