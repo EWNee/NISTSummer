@@ -6,7 +6,8 @@ tests_manual/check_schematic_panel.py exercises it without a QApplication.
 THE MODEL, as specified by the operator:
 
   ALWAYS HIGH   the eight gas inlets, and H2O. Supplies are regulated and sit
-                above everything else, so they are only ever sources.
+                above everything else, so they are only ever sources. So is the
+                ATMOSPHERE behind the vacuum-relief check valve (see below).
   ALWAYS LOW    the vacuum pump, and the HF scrubber (an open vent -- the
                 chamber can always dump to it whenever PVV is open).
   VARIABLE      the chamber. It is low while being filled from a supply and
@@ -50,12 +51,57 @@ DEVICE RULES
                      appear -- gas runs inlet -> BV -> portR .. portL -> NV on
                      all eight supply lines, and on CV#9 the vacuum-relief air
                      enters from the dead-ended portR side. The drawn arrows
-                     are believed to be mirrored; the plumbing wins. This is
-                     nearly moot in practice, since inlets are never sinks and
-                     CV#9's far side is a dead end, so no source->sink path
-                     would traverse one backwards anyway.
-  SPT               A dead-ended instrument leg. It is not a terminal and
-                     carries no flow -- a gauge measures, it does not vent.
+                     are believed to be mirrored; the plumbing wins. On the
+                     supply lines this is nearly moot -- inlets are never sinks
+                     -- but on CV#9 the direction is load-bearing: it is what
+                     lets room air in and keeps the rig's gas from going out.
+  atmospheric inlet  A check valve whose UPSTREAM (portR) segment carries no
+                     other component port at all is open to the room, and that
+                     segment becomes a SOURCE at 1 atm. Only CV#9, beside VRV,
+                     is like this: its portR leg has no pipe and no neighbour,
+                     which is the drawing's way of saying "the far side is
+                     air". Opening VRV then shows atmosphere flowing in to
+                     break the vacuum, which is exactly what the valve is for.
+                     Derived, not tagged: every check valve in the drawing is
+                     tagged "CV", so there is no name to key off even if
+                     hardcoding were acceptable. The eight supply check valves
+                     all share their upstream segment with the hand valve
+                     feeding them, so they fail the test and stay inert.
+  SPT                A dead-ended instrument leg. It is not a terminal and
+                     carries no flow -- a gauge measures, it does not vent --
+                     but see SENSING LEGS.
+
+SENSING LEGS
+
+SPT hangs off a stub that reaches the rest of the rig only through SPTV. Since
+nothing is ever transported through a gauge, a strict flow model leaves that
+stub dark even with SPTV wide open, and the operator cannot tell from the panel
+whether the transducer is actually reading the vessel or is isolated from it.
+
+So: a dead-ended single-port instrument whose leg holds exactly one other port,
+belonging to a gated valve, is a SENSING LEG. While that valve is open the leg
+adopts the highlight of whatever is on the valve's far side (here, the chamber);
+while it is shut the leg stays dark. This is derived from the topology, not from
+the tags "SPT" and "SPTV".
+
+Be clear about what that highlight claims. It does NOT say gas is moving down
+the leg -- it says the gauge is coupled to a pipe that is on a live path. It is
+a sensing connection drawn in the flow colour because the operator's real
+question ("is SPT reading the vessel right now?") has the same answer either
+way.
+
+KNOWN LIMITATION -- PRESSURE IS BINARY
+
+There are only two pressures here, high and low. That is enough for supplies
+versus vacuum but not for atmosphere: 1 atm really sits BETWEEN a regulated
+supply and the pump. Modelled as a plain source, the vacuum-relief inlet will
+therefore also draw air "flowing" toward a chamber that a supply is filling,
+which physically would not happen while the chamber is above 1 atm -- the check
+valve would simply stay shut. That needs VRV open during a fill, which is
+already a condition worth looking at, so the false highlight errs toward the
+operator's attention rather than away from it. Fixing it honestly means RANKING
+pressures instead of splitting them in two, and that is deliberately not done
+here.
 """
 
 from __future__ import annotations
@@ -80,6 +126,10 @@ _ALWAYS_PASSABLE = frozenset({
 _GATED = frozenset({"Motor 2-Way Valve", "Solenoid 2-Way Valve"})
 _THREE_WAY = "Solenoid 3-Way Valve"
 _CHECK_VALVE = "Check Valve"
+
+#: Every category that can put an edge in the graph. A device in none of these
+#: moves no gas at all, which is what makes it a candidate instrument leg.
+_MOVES_GAS = _ALWAYS_PASSABLE | _GATED | {_THREE_WAY, _CHECK_VALVE}
 
 _SOURCE_CATEGORY = "Gas Inlet"          # always high pressure
 _SINK_CATEGORIES = frozenset({"Vacuum Pump", "HF Scrubber"})   # always low
@@ -107,12 +157,30 @@ class Device:
     flow_to: str | None = None                # check valve: downstream port
 
 
+@dataclass(frozen=True)
+class SensingLeg:
+    """A dead-ended instrument stub that borrows its neighbour's highlight.
+
+    See SENSING LEGS in the module docstring. `segment` holds nothing but the
+    gauge and the isolating valve's near port; `far_segment` is that valve's
+    other side, whose highlight the leg copies while the valve is open.
+    """
+
+    segment: int
+    far_segment: int
+    instrument_tag: str
+    gate_tag: str
+
+
 @dataclass
 class FlowState:
     """What is carrying flow right now."""
 
     segments: set[int] = field(default_factory=set)
     pipes: set[str] = field(default_factory=set)
+    #: Device tags on a highlighted path. Mostly "carrying flow", with one
+    #: documented exception: an open sensing leg contributes its gauge and its
+    #: isolation valve, which are highlighted as SENSING, not as flow.
     components: set[str] = field(default_factory=set)
     #: True when a supply and a vacuum are both open to the chamber at once.
     chamber_is_source: bool = False
@@ -126,9 +194,19 @@ class FlowNetwork:
         self.scene = scene
         self.segment_of_point: dict[str, int] = {}
         self.segment_of_pipe: dict[str, int] = {}
+        #: segment -> [(component, port name)], over EVERY symbol including the
+        #: gas inlets that never become Devices. Both derivations below ask
+        #: "what else is on this segment?", and a supply bubble sitting on one
+        #: must count as an answer.
+        self.ports_on_segment: dict[int, list[tuple[pnid_scene.Component, str]]] = {}
         self.devices: list[Device] = []
         self.sources: set[int] = set()
         self.sinks: set[int] = set()
+        #: The subset of `sources` that is room air rather than bottled gas.
+        #: Kept apart so it can be reported and checked separately; see the
+        #: KNOWN LIMITATION note in the module docstring.
+        self.atmospheric_sources: set[int] = set()
+        self.sensing_legs: list[SensingLeg] = []
         self.chamber: int | None = None
         self._build()
 
@@ -159,6 +237,12 @@ class FlowNetwork:
         self.segment_of_pipe = {p.id: self.segment_of_point[p.start_id]
                                 for p in self.scene.pipes}
 
+        for component in self.scene.components:
+            for name, point_id in component.port_points.items():
+                segment = self.segment_of_point.get(point_id)
+                if segment is not None:
+                    self.ports_on_segment.setdefault(segment, []).append((component, name))
+
         for pipe in self.scene.pipes:
             if pipe.arc and pipe.arc[2] >= _CHAMBER_MIN_RADIUS:
                 self.chamber = self.segment_of_point[pipe.start_id]
@@ -167,8 +251,80 @@ class FlowNetwork:
         for component in self.scene.components:
             self._add_device(component)
 
+        # Both of these read self.devices, so they run once every symbol is in.
+        self._derive_atmospheric_sources()
+        self._derive_sensing_legs()
+
         if self.chamber is None:
             logger.error("P&ID flow: no chamber found; chamber-relative flow is disabled.")
+
+    def _other_ports_on(self, segment, component_id):
+        """Everything on `segment` that does not belong to `component_id`."""
+        return [(component, name)
+                for component, name in self.ports_on_segment.get(segment, ())
+                if component.id != component_id]
+
+    def _derive_atmospheric_sources(self):
+        """Find the check valves whose upstream side is the open room.
+
+        A check valve is drawn with two ports; CV#9 beside VRV has NOTHING on
+        its portR side -- no pipe, no other symbol. That is not a drafting
+        omission, it is the vacuum-relief inlet, and what lies beyond it is the
+        room at 1 atm. So that segment is registered as a source, and opening
+        VRV under vacuum lights air coming in to break it.
+
+        Derived from "is anything else attached?" rather than from a tag: all
+        nine check valves in the export share the tag "CV", so there is no name
+        to match on even if hardcoding were acceptable. The eight supply-line
+        valves each share their upstream segment with the hand valve (BV)
+        feeding them, so they are never selected -- a phantom atmospheric
+        source part-way down a gas line would be a genuinely dangerous
+        misreading, and check_schematic_panel.py asserts it does not happen.
+        """
+        for device in self.devices:
+            if device.category != _CHECK_VALVE or not device.flow_from:
+                continue
+            upstream = device.ports[device.flow_from]
+            if self._other_ports_on(upstream, device.id):
+                continue          # something is plumbed to it: not open air
+            self.atmospheric_sources.add(upstream)
+            self.sources.add(upstream)
+            logger.info("P&ID flow: check valve %s (%s) has a bare upstream leg; "
+                        "treating it as an atmospheric inlet at 1 atm.",
+                        device.tag, device.id)
+
+    def _derive_sensing_legs(self):
+        """Find dead-ended gauges that an open valve couples to the live rig.
+
+        See SENSING LEGS in the module docstring. The shape being matched is:
+        a device that contributes no edge at all (so it can never carry flow)
+        with exactly ONE port, on a segment whose only other port belongs to a
+        gated valve. That is a gauge on a stub behind an isolation valve, and
+        the only one in this drawing is SPT behind SPTV -- but nothing here
+        names either of them, so a second transducer added the same way would
+        be picked up for free.
+
+        The "exactly one other port" requirement is what keeps this narrow: a
+        leg with a second valve or a tee on it is real plumbing, and the
+        ordinary source-to-sink rules already describe it correctly.
+        """
+        by_id = {device.id: device for device in self.devices}
+        for device in self.devices:
+            if device.category in _MOVES_GAS or len(device.ports) != 1:
+                continue
+            leg = next(iter(device.ports.values()))
+            neighbours = self._other_ports_on(leg, device.id)
+            if len(neighbours) != 1:
+                continue
+            gate = by_id.get(neighbours[0][0].id)
+            if gate is None or gate.category not in _GATED:
+                continue
+            far = {segment for segment in gate.ports.values() if segment != leg}
+            if len(far) != 1:
+                continue
+            self.sensing_legs.append(SensingLeg(leg, far.pop(), device.tag, gate.tag))
+            logger.info("P&ID flow: %s is a sensing leg isolated by %s.",
+                        device.tag, gate.tag)
 
     def _add_device(self, component):
         ports = {name: self.segment_of_point[point_id]
@@ -356,6 +512,18 @@ class FlowNetwork:
                 break
 
         carrying = from_high & to_low
+        # A sensing leg is a dead end, so it can never appear in `to_low` and
+        # would never light on its own. Applied AFTER the walk, as a copy of
+        # the far side's result rather than as an edge: an edge would make the
+        # solver think gas can travel down the stub, which is the one thing a
+        # gauge tapping cannot do. See SENSING LEGS in the module docstring.
+        sensing = []
+        for leg in self.sensing_legs:
+            gate = hardware.get(leg.gate_tag)
+            if gate is not None and gate.is_elevated and leg.far_segment in carrying:
+                sensing.append(leg)
+        highlighted = carrying | {leg.segment for leg in sensing}
+
         # Report the chamber's role from the ORIGINAL terminals, never the
         # augmented ones. Once the fixed point has added the chamber to `lows`
         # it is trivially in `to_low`, so asking the augmented sets whether the
@@ -365,10 +533,13 @@ class FlowNetwork:
         chamber_drains = (self.chamber is not None
                           and self.chamber in _reach(self.sinks, backward))
         return FlowState(
-            segments=carrying,
-            pipes={pid for pid, seg in self.segment_of_pipe.items() if seg in carrying},
+            segments=highlighted,
+            pipes={pid for pid, seg in self.segment_of_pipe.items()
+                   if seg in highlighted},
             components={tag for a, b, tag in edges
-                        if a in from_high and b in to_low and tag},
+                        if a in from_high and b in to_low and tag}
+                       | {tag for leg in sensing
+                          for tag in (leg.instrument_tag, leg.gate_tag) if tag},
             chamber_is_source=chamber_drains,
             chamber_is_sink=chamber_fed,
         )

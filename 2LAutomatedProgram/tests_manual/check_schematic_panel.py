@@ -31,6 +31,14 @@ What it covers, and why each one is worth a check:
     is the whole reason for modelling pressure rather than open paths.
   - a running mixing pump drives its loop, but only when the loop is actually
     closed: a pump cannot push gas it has no way to draw.
+  - the SENSING LEG rule: SPT lights with the chamber while SPTV is open and
+    stays dark while it is shut, so the operator can see at a glance whether
+    the transducer is really on the vessel.
+  - the ATMOSPHERIC INLET rule, in both directions. It must select CV#9 beside
+    VRV (so opening VRV shows air breaking the vacuum) and must select NONE of
+    the eight supply-line check valves -- both halves are derived from the
+    topology, and a re-export that made a supply valve look open to the room
+    would inject a phantom 1-atm source part-way down a gas line.
 
 Run:  python -m tests_manual.check_schematic_panel
 (from the 2LAutomatedProgram directory)
@@ -399,7 +407,9 @@ def _flowing(network, opens):
     """Actuator tags carrying flow with exactly `opens` elevated.
 
     Hand valves and the scrubber are filtered out of the result: BV/CV/NV share
-    tags across eight instances each, so they carry no information here.
+    tags across eight instances each, so they carry no information here. The
+    full, unfiltered set is still on the returned state, which is how the
+    vacuum-relief checks below can ask about "CV" specifically.
     """
     hardware = _flow_hardware()
     for label in opens:
@@ -412,9 +422,62 @@ def _flowing(network, opens):
 def check_flow_topology(network):
     print("flow topology")
     check("the chamber was found", network.chamber is not None)
-    check("all nine supply inlets are sources", len(network.sources) == 9,
-          f"got {len(network.sources)}")
+    check("all nine supply inlets are sources",
+          len(network.sources - network.atmospheric_sources) == 9,
+          f"got {len(network.sources - network.atmospheric_sources)}")
     check("VP and the scrubber are sinks", len(network.sinks) >= 2)
+
+    # -- the atmospheric inlet ----------------------------------------------
+    # "A check valve with nothing on its upstream side is open to the room" is
+    # a derived rule, so BOTH halves need pinning: it must find CV#9 beside
+    # VRV, and it must find nothing else. A supply-line check valve wrongly
+    # selected would put a phantom 1 atm source part-way down a gas line, which
+    # is a far worse lie than the missing highlight this rule fixes.
+    check("exactly one atmospheric source", len(network.atmospheric_sources) == 1,
+          f"got segments {sorted(network.atmospheric_sources)}")
+    check_valves = [d for d in network.devices if d.category == "Check Valve"]
+    atmospheric = [d for d in check_valves
+                   if d.flow_from and d.ports[d.flow_from] in network.atmospheric_sources]
+    check("the atmospheric source belongs to a check valve", len(atmospheric) == 1,
+          f"got {len(atmospheric)}")
+    if atmospheric:
+        relief = atmospheric[0]
+        # Verified, not assumed: air must run from the dead end INTO the rig.
+        # portR -> portL is the opposite of the drawn arrow (see pnid_flow's
+        # docstring); if a re-export ever flipped it, the relief valve would
+        # silently vent the rig to the room instead of admitting air.
+        check("the relief valve admits air portR -> portL",
+              (relief.flow_from, relief.flow_to) == ("portR", "portL"),
+              f"got {relief.flow_from} -> {relief.flow_to}")
+        upstream = [c.tag for c, _n
+                    in network.ports_on_segment.get(relief.ports[relief.flow_from], ())
+                    if c.id != relief.id]
+        check("its upstream side really is a bare dead end", not upstream,
+              f"also on that segment: {upstream}")
+        downstream = [c.tag for c, _n
+                      in network.ports_on_segment.get(relief.ports[relief.flow_to], ())
+                      if c.id != relief.id]
+        check("it discharges into VRV, so this is CV#9", downstream == ["VRV"],
+              f"got {downstream}")
+
+    supply = [d for d in check_valves if d not in atmospheric]
+    check("the other eight check valves are the supply lines", len(supply) == 8,
+          f"got {len(supply)}")
+    check("no supply check valve became an atmospheric source",
+          all(d.ports[d.flow_from] not in network.sources for d in supply if d.flow_from),
+          "a phantom 1 atm source inside a gas line")
+
+    # -- the sensing leg -----------------------------------------------------
+    check("exactly one sensing leg", len(network.sensing_legs) == 1,
+          f"got {network.sensing_legs}")
+    if network.sensing_legs:
+        leg = network.sensing_legs[0]
+        check("the sensing leg is SPT isolated by SPTV",
+              (leg.instrument_tag, leg.gate_tag) == ("SPT", "SPTV"),
+              f"got {leg.instrument_tag} behind {leg.gate_tag}")
+        check("the sensing leg's far side is the chamber itself",
+              leg.far_segment == network.chamber,
+              f"got segment {leg.far_segment}, chamber is {network.chamber}")
 
     # Four of the chamber's six connections are implicit junctions. If the
     # snapping regresses, GIV/LIPV/N2IV/SPTV silently detach from the vessel
@@ -437,8 +500,12 @@ def check_flow_scenarios(network):
     """The pressure model, exercised on real operating configurations."""
     print("flow scenarios")
 
-    _state, tags = _flowing(network, [])
+    state, tags = _flowing(network, [])
     check("nothing open means no flow", not tags, f"got {sorted(tags)}")
+    # The vacuum-relief inlet is a permanent source, so "nothing open" is also
+    # the check that it cannot leak into the drawing on its own.
+    check("the atmospheric inlet is inert behind a shut VRV",
+          "CV" not in state.components, f"got {sorted(state.components)}")
 
     # Two supplies open to each other is equal pressure, NOT flow. This is the
     # case that justifies modelling pressure at all rather than open-path.
@@ -469,6 +536,45 @@ def check_flow_scenarios(network):
     check("filling and evacuating at once is reported as BOTH",
           state.chamber_is_source and state.chamber_is_sink,
           "this is a real and usually unintended condition")
+
+    # -- SPT's sensing leg ---------------------------------------------------
+    # No flow ever passes through a gauge, so the strict rules leave this stub
+    # dark whatever SPTV is doing. What the operator needs to see is whether
+    # the transducer is coupled to the vessel, so the leg copies the chamber's
+    # highlight -- but only while SPTV is open.
+    leg = network.sensing_legs[0] if network.sensing_legs else None
+
+    state, tags = _flowing(network, ["V2", "HFGV", "GIV"])
+    check("a shut SPTV leaves the gauge leg dark",
+          "SPT" not in tags and (leg is None or leg.segment not in state.segments),
+          f"got {sorted(tags)}")
+
+    state, tags = _flowing(network, ["V2", "HFGV", "GIV", "SPTV"])
+    check("an open SPTV shows SPT reading the filling chamber",
+          {"SPT", "SPTV"} <= tags, f"got {sorted(tags)}")
+    check("the gauge leg's own pipe is highlighted too",
+          leg is not None and leg.segment in state.segments,
+          "the highlight has to reach the pipes, not just the tag list")
+
+    state, tags = _flowing(network, ["VP", "MVV", "MPIV", "SPTV"])
+    check("the gauge follows the chamber while it is evacuating too",
+          {"SPT", "SPTV"} <= tags, f"got {sorted(tags)}")
+
+    # The negative that matters: an idle chamber must not light the gauge
+    # merely because its isolation valve is open.
+    state, tags = _flowing(network, ["SPTV"])
+    check("SPTV open on a still chamber highlights nothing", not tags,
+          f"got {sorted(tags)}")
+
+    # -- the vacuum-relief inlet --------------------------------------------
+    state, tags = _flowing(network, ["VRV"])
+    check("opening VRV admits air toward the vacuum line",
+          "VRV" in tags and "CV" in state.components, f"got {sorted(tags)}")
+
+    state, _tags = _flowing(network, ["VRV", "MVV", "MPIV"])
+    check("air through VRV reads as breaking the chamber's vacuum",
+          state.chamber_is_sink,
+          "1 atm on the relief line should show as filling the chamber")
 
 
 def check_flow_mixing_loop(network):
