@@ -86,10 +86,19 @@ class _FlowBox(QGroupBox):
     current width, so a wide group never forces the panel to scroll sideways
     -- it just grows taller instead."""
 
-    def __init__(self, title, buttons, button_w, parent=None):
+    def __init__(self, title, buttons, button_w, parent=None, max_cols=None):
+        """`max_cols` caps the reflow, for callers that need a known shape.
+
+        The Control Center's ignition strip is an OVERLAY on the schematic with
+        no layout managing it, so it has to size itself -- and a box whose
+        column count depends on its width cannot, because its width depends on
+        its column count. Pinning it to one column breaks that circle and gives
+        a narrow vertical strip, which is the right shape for a corner anyway.
+        """
         super().__init__(title, parent)
         self._buttons = buttons
         self._button_w = button_w
+        self._max_cols = max_cols
         self._grid = QGridLayout(self)
         self._grid.setSpacing(6)
         self._cols = 0
@@ -107,6 +116,8 @@ class _FlowBox(QGroupBox):
         avail = self.width() - margins.left() - margins.right()
         cols = max(1, avail // (self._button_w + spacing))
         cols = min(cols, len(self._buttons)) or 1
+        if self._max_cols:
+            cols = min(cols, self._max_cols)
         if cols == self._cols:
             return
         self._cols = cols
@@ -120,8 +131,20 @@ class _FlowBox(QGroupBox):
 class ManualControlPanel(QGroupBox):
     _result = Signal(str, bool, bool, str)   # (label, ok, connected, error)
 
-    def __init__(self, hardware, log_fn=None, parent=None, ignition=None, groups=None):
-        super().__init__("Manual Control Panel", parent)
+    def __init__(self, hardware, log_fn=None, parent=None, ignition=None, groups=None,
+                 chrome=True):
+        """`chrome=False` strips the panel down to bare buttons.
+
+        No outer title, no group headings, no explanatory note, no frame. Used
+        when this panel is embedded inside another one -- the Control Center
+        pins a two-button ignition strip into the corner of the schematic --
+        where a box-inside-a-box repeating the words "Manual Control Panel"
+        is just noise around the only thing that matters, the buttons.
+        """
+        super().__init__("" if not chrome else "Manual Control Panel", parent)
+        self._chrome = chrome
+        if not chrome:
+            self.setFlat(True)
         self._hw = hardware
         self._log = log_fn or (lambda m: None)
         self._ignition = ignition
@@ -138,11 +161,16 @@ class ManualControlPanel(QGroupBox):
 
         root = QVBoxLayout(self)
 
-        note = QLabel("Placeholder layout (grouped by subsystem). A plumbing "
-                      "schematic overlay will replace this.")
-        note.setStyleSheet(f"color: {theme.hint()}; font-style: italic;")
-        note.setWordWrap(True)
-        root.addWidget(note)
+        # The note used to promise a plumbing schematic "will replace this".
+        # It exists now -- gui/schematic_control_panel.py, and it is what the
+        # Control Center shows -- so this grid is no longer a placeholder; it
+        # is the layout the tabs that want buttons deliberately use.
+        if chrome:
+            note = QLabel("Grouped by subsystem. The Control Center shows these "
+                          "same components on the plumbing schematic instead.")
+            note.setStyleSheet(f"color: {theme.hint()}; font-style: italic;")
+            note.setWordWrap(True)
+            root.addWidget(note)
 
         hw_groups = self._hw.by_group()
         present = [g for g in hw_groups if g and g != "system"
@@ -166,8 +194,12 @@ class ManualControlPanel(QGroupBox):
             btn.clicked.connect(lambda _=False, label=c.label: self._toggle(label))
             buttons.append(btn)
             self._buttons[c.label] = btn
-        return _FlowBox(schematic_layout.GROUP_TITLES.get(group, group),
-                        buttons, _BUTTON_SIZE[0])
+        title = schematic_layout.GROUP_TITLES.get(group, group) if self._chrome else ""
+        box = _FlowBox(title, buttons, _BUTTON_SIZE[0],
+                       max_cols=1 if not self._chrome else None)
+        if not self._chrome:
+            box.setFlat(True)
+        return box
 
     def _button_text(self, c):
         relay = getattr(c, "relay_num", None)
@@ -289,11 +321,13 @@ class ManualControlPanel(QGroupBox):
         self._locked = True
         for btn in self._buttons.values():
             btn.setEnabled(False)
-        self.setTitle(f"Manual Control Panel  (LOCKED - {reason})")
+        if self._chrome:
+            self.setTitle(f"Manual Control Panel  (LOCKED - {reason})")
 
     def unlock(self):
         self._locked = False
         for label, btn in self._buttons.items():
             if label not in self._busy:
                 btn.setEnabled(True)
-        self.setTitle("Manual Control Panel")
+        if self._chrome:
+            self.setTitle("Manual Control Panel")

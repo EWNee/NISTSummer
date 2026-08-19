@@ -74,6 +74,14 @@ _DEFAULT_SELECTION = ("mensor",)
 _VALUE_PT = {1: 40, 2: 30, 3: 24, 4: 22}
 _LABEL_PT = {1: 14, 2: 12, 3: 11, 4: 11}
 
+#: Compact decks shrink every tile by this factor. Used in the Control Center,
+#: where the deck shares a narrow column under the Job Queue rather than owning
+#: a column of its own. Every gauge is still shown -- only the type gets
+#: smaller -- because dropping tiles would mean re-selecting a gauge to read it.
+_COMPACT_SCALE = 0.62
+_COMPACT_MIN_VALUE_PT = 15
+_COMPACT_MIN_LABEL_PT = 8
+
 
 class _SensorTile(QGroupBox):
     """One gauge's readout. Font scales with how many tiles share the deck."""
@@ -154,9 +162,12 @@ class _SensorTile(QGroupBox):
 
         self.set_scale(1)
 
-    def set_scale(self, tile_count):
+    def set_scale(self, tile_count, compact=False):
         v = _VALUE_PT.get(tile_count, 20)
         s = _LABEL_PT.get(tile_count, 10)
+        if compact:
+            v = max(_COMPACT_MIN_VALUE_PT, int(v * _COMPACT_SCALE))
+            s = max(_COMPACT_MIN_LABEL_PT, int(s * _COMPACT_SCALE))
         self._value_pt = v
         self._apply_value_style()
         self.avg_rate_label.setStyleSheet(f"font-size: {s}px; color: {theme.hint()};")
@@ -252,8 +263,9 @@ class SensorDeck(QGroupBox):
     value_ready = Signal(object)   # (key, value_or_None_or_"busy")
     trigger_done = Signal(object)  # dict: ok, message, and (if ok) path/summary
 
-    def __init__(self, hub, dpt=None, dpt_recorder=None, parent=None):
+    def __init__(self, hub, dpt=None, dpt_recorder=None, parent=None, compact=False):
         super().__init__("Pressure Monitoring", parent)
+        self._compact = compact
         self._hub = hub
         self._dpt = dpt
         self._recorder = dpt_recorder
@@ -337,7 +349,7 @@ class SensorDeck(QGroupBox):
         cols = 1 if n <= 1 else 2
         for i, key in enumerate(ordered):
             tile = self._tiles[key]
-            tile.set_scale(n)
+            tile.set_scale(n, compact=self._compact)
             self._grid.addWidget(tile, i // cols, i % cols)
 
         self._tile_host.setVisible(n > 0)

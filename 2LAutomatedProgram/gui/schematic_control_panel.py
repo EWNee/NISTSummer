@@ -47,13 +47,19 @@ deliberate choice carried over from the panel this replaces, so that muscle
 memory transfers; the schematic is a different picture of the same controls,
 not a different control scheme.
 
+THE VIEW IS FIXED -- no zoom, no pan, no scrollbars, and no toolbar. The whole
+drawing is always on screen, so what the operator sees is always the whole rig
+rather than possibly a corner of it that somebody scrolled to. Clicking a
+control is the only interaction.
+
 WHAT IS NOT HERE. The drawing is plumbing, so the `ignition` group (HVPS,
 IGT_IGB, DPT) has no symbol on it and cannot be shown. Those controls are NOT
-dropped: main_window pairs this panel with a compact
-ManualControlPanel(groups=["ignition"]) strip so nothing that used to be
-reachable in the Control Center stops being reachable. If you add a component
-to components.yaml that has no symbol in the drawing, bind_actuators() logs it
-loudly rather than letting it vanish.
+dropped: main_window passes a compact ManualControlPanel(groups=["ignition"])
+in as `corner_widget`, pinned to this panel's top-left, so nothing that used to
+be reachable in the Control Center stops being reachable. Passing it in rather
+than building it here keeps this panel from having to know what ignition is.
+If you add a component to components.yaml that has no symbol in the drawing,
+bind_actuators() logs it loudly rather than letting it vanish.
 """
 
 from __future__ import annotations
@@ -76,10 +82,7 @@ from PySide6.QtWidgets import (
     QGraphicsView,
     QGroupBox,
     QHBoxLayout,
-    QLabel,
-    QPushButton,
     QVBoxLayout,
-    QWidget,
 )
 
 from gui import actuation, pnid_flow, pnid_scene, theme
@@ -109,6 +112,9 @@ _FLOW_WIDTH = 9.0
 # Leader line from a displaced button back to its valve.
 _LEADER_WIDTH = 2.0
 
+# Inset of the overlaid corner widget from the view's top-left, in pixels.
+_CORNER_MARGIN = 6
+
 # Offsets tried, in order, when a button collides with one already placed.
 # (0, 0) first so an uncrowded button never moves at all; then straight up and
 # down, which is where the free space usually is on a drawing whose runs are
@@ -129,10 +135,6 @@ _Z_PIPE = 1
 _Z_MARK = 2      # valve bodies, drawn over the pipe run they sit in
 _Z_SYMBOL = 3
 _Z_TEXT = 4
-
-_ZOOM_STEP = 1.15
-_MIN_SCALE = 0.05
-_MAX_SCALE = 8.0
 
 
 class _ClickablePath(QGraphicsPathItem):
@@ -164,66 +166,52 @@ class _ClickablePath(QGraphicsPathItem):
 
 
 class SchematicView(QGraphicsView):
-    """Zoom/pan view that fits the whole drawing by default.
+    """A FIXED view of the whole drawing. No zoom, no pan, no scrollbars.
 
-    The drawing is far wider than any tab, so the default has to be
-    fit-to-window or the operator opens the panel onto a corner of a pipe.
-    Wheel zooms about the cursor; dragging pans; "Fit" restores.
+    The operator asked for a fixed view, and for a wall-mounted control surface
+    that is the right call: a panel that can be scrolled or zoomed can be left
+    showing a corner of one pipe, and the next person to walk up has no way to
+    know they are looking at part of the rig rather than all of it. Always
+    fitting the whole drawing means what is on screen is always the whole
+    plumbing picture.
+
+    Interaction is therefore limited to clicking a control. The wheel is
+    swallowed rather than ignored so it cannot be handed up to a parent scroll
+    area and move the view indirectly.
     """
 
     def __init__(self, scene, parent=None):
         super().__init__(scene, parent)
         self.setRenderHint(QPainter.Antialiasing, True)
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        # Whether the operator has taken control of the zoom. Until they do,
-        # every resize re-fits; afterwards, resizing must not throw away the
-        # view they chose. This is tracked EXPLICITLY rather than inferred by
-        # comparing the current scale against the fit scale: that inference
-        # cannot tell "already fitted" from "fitted against a viewport that did
-        # not have its real size yet", and the second case silently shrinks the
-        # whole drawing to a speck in the middle of the panel.
-        self._user_zoomed = False
+        self.setDragMode(QGraphicsView.NoDrag)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFrameShape(QGraphicsView.NoFrame)
 
     def fit(self):
-        """Scale the whole drawing into view, and hand zoom control back to fit.
+        """Scale the whole drawing into view.
 
-        A degenerate viewport (before first layout) is not fittable -- fitInView
-        against a zero-sized viewport produces a meaningless transform rather
-        than failing, so it has to be refused here.
+        A degenerate viewport (before the first layout pass) is not fittable --
+        fitInView against a zero-sized viewport quietly produces a meaningless
+        transform rather than failing, which once shrank the entire P&ID to a
+        speck in the middle of the panel. So it is refused outright.
         """
         rect = self.scene().itemsBoundingRect()
         viewport = self.viewport()
         if rect.isEmpty() or viewport.width() <= 0 or viewport.height() <= 0:
             return
         self.fitInView(rect, Qt.KeepAspectRatio)
-        self._user_zoomed = False
-
-    def zoom_by(self, factor):
-        """Zoom about the view center, clamped, and mark the zoom as the
-        operator's so later resizes leave it alone."""
-        scale = self.transform().m11() * factor
-        if not _MIN_SCALE <= scale <= _MAX_SCALE:
-            return
-        self.scale(factor, factor)
-        self._user_zoomed = True
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self._user_zoomed:
-            self.fit()
+        self.fit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if not self._user_zoomed:
-            self.fit()
+        self.fit()
 
     def wheelEvent(self, event):
-        self.zoom_by(_ZOOM_STEP if event.angleDelta().y() > 0 else 1 / _ZOOM_STEP)
-        event.accept()
+        event.accept()      # fixed view: never zoom, never scroll
 
 
 class SchematicControlPanel(QGroupBox):
@@ -234,7 +222,15 @@ class SchematicControlPanel(QGroupBox):
     """
 
     def __init__(self, hardware, log_fn=None, parent=None, ignition=None,
-                 controller=None, pnid_path=None):
+                 controller=None, pnid_path=None, corner_widget=None):
+        """`corner_widget` is pinned to the panel's top-left, above the drawing.
+
+        It exists because the ignition group (HVPS, IGT_IGB) is electrical and
+        has no symbol on a plumbing P&ID, yet still has to be reachable from
+        the Control Center. Passing it in rather than building it here keeps
+        this panel from needing to know what ignition is -- it just hosts
+        whatever the window hands it.
+        """
         super().__init__("Manual Control Panel", parent)
         self._hw = hardware
         self._log = log_fn or (lambda m: None)
@@ -256,29 +252,35 @@ class SchematicControlPanel(QGroupBox):
         self._flow_state = pnid_flow.FlowState()
 
         root = QVBoxLayout(self)
-        root.addLayout(self._build_toolbar())
-
         self._scene = QGraphicsScene(self)
         self._build_scene()
         self._view = SchematicView(self._scene, self)
         root.addWidget(self._view, stretch=1)
 
+        # The corner widget OVERLAYS the view rather than taking a row above
+        # it. The drawing is about 1.9:1, so fitted into a tall column it
+        # letterboxes and leaves its own top-left corner empty -- putting the
+        # controls there costs the schematic no height at all, where a row
+        # would have pushed it down and shrunk it. The view is fixed (no zoom,
+        # no pan), so an overlay at a fixed offset can never drift off the
+        # thing it is sitting on.
+        self._corner_widget = corner_widget
+        if corner_widget is not None:
+            corner_widget.setParent(self._view)
+            corner_widget.setStyleSheet(
+                "QGroupBox { border: 0; margin: 0; padding: 0; }")
+            # An overlay has no layout managing it, so it must size itself.
+            # That only works because the embedded panel pins itself to a single
+            # column (ManualControlPanel(chrome=False)); a box that picks its
+            # column count from its own width has no stable answer here, since
+            # its width is whatever it asks for.
+            corner_widget.adjustSize()
+            corner_widget.move(_CORNER_MARGIN, _CORNER_MARGIN)
+            corner_widget.raise_()
+
         self._repaint_states()
 
     # -- construction --------------------------------------------------------
-    def _build_toolbar(self):
-        row = QHBoxLayout()
-        self._status = QLabel("")
-        self._status.setStyleSheet(f"color: {theme.hint()}; font-style: italic;")
-        row.addWidget(self._status, stretch=1)
-        for text, slot in (("Fit", lambda: self._view.fit()),
-                           ("Zoom in", lambda: self._view.zoom_by(_ZOOM_STEP)),
-                           ("Zoom out", lambda: self._view.zoom_by(1 / _ZOOM_STEP))):
-            button = QPushButton(text)
-            button.clicked.connect(slot)
-            row.addWidget(button)
-        return row
-
     @staticmethod
     def _ink_pen(width):
         """Pen for plumbing that is NOT on a state chip.
@@ -520,7 +522,6 @@ class SchematicControlPanel(QGroupBox):
                 pen.setJoinStyle(Qt.RoundJoin)
                 mark.setPen(pen)
                 mark.setToolTip(tooltip)
-        self._status.setText(self._status_text())
 
     def _repaint_flow(self):
         """Recolor pipes that are currently on a source-to-sink path.
@@ -543,27 +544,6 @@ class SchematicControlPanel(QGroupBox):
         flow_pen.setJoinStyle(Qt.RoundJoin)
         for pipe_id, item in self._pipe_items.items():
             item.setPen(flow_pen if pipe_id in flowing else base_pen)
-
-    def _status_text(self):
-        prefix = ("LOCKED - automation running." if self._controller.locked
-                  else f"{len(self._chips)} controls - click a valve or pump to toggle it.")
-        return f"{prefix} {self._flow_summary()} Scroll to zoom, drag to pan."
-
-    def _flow_summary(self):
-        """One phrase for what the chamber is doing, so the highlight is readable
-        without tracing the pipes by eye."""
-        state = self._flow_state
-        if state.chamber_is_source and state.chamber_is_sink:
-            # Worth calling out: something is being pushed in while something
-            # else pulls out. Usually not intended.
-            return "Chamber is BOTH filling and venting."
-        if state.chamber_is_sink:
-            return "Chamber filling."
-        if state.chamber_is_source:
-            return "Chamber venting to vacuum/scrubber."
-        if state.pipes:
-            return "Flow path open (not through the chamber)."
-        return "No flow."
 
     # -- lock / unlock -------------------------------------------------------
     def lock(self, reason="automation running"):

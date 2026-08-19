@@ -1,9 +1,12 @@
 """MainWindow: assembles the automated 2L chamber GUI as a 4-tab layout.
 
-  - Control Center:     the live-experiment cockpit. Manual Control, Job Queue,
-                        Timing, Message Window, Terminal, and the selectable
-                        Pressure Monitoring deck -- everything you watch or
-                        touch while a run is going, on one screen.
+  - Control Center:     the live-experiment cockpit, in three locked columns.
+                        LEFT: Job Queue (with condensed timing at its foot)
+                        above the compact Pressure Monitoring deck. CENTRE: the
+                        Manual Control Panel, drawn as the rig's P&ID, with the
+                        ignition controls pinned top-left. RIGHT: Message
+                        Window and Terminal. Column proportions are fixed by
+                        stretch factor, so nothing reflows as content updates.
   - Equivalence Sweep:  configure the experiment. The (phi x total pressure)
                         grid generator plus the timing overrides that apply to
                         the jobs it queues. Setting steps=1 on both ranges makes
@@ -51,6 +54,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QScrollArea,
+    QSizePolicy,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -76,7 +80,7 @@ from gui.sensor_deck import SensorDeck
 from gui.sweep_builder_panel import SweepBuilderPanel
 from gui.terminal_panel import TerminalPanel
 from gui.timing_overrides_panel import TimingOverridesPanel
-from gui.timing_panel import TimingPanel
+from gui.timing_panel import CompactTimingPanel
 from gui import theme
 
 _TAB_CONTROL_CENTER = 0
@@ -113,21 +117,27 @@ class MainWindow(QMainWindow):
         # -- panels --
         # The Control Center's manual surface is the P&ID itself. It covers the
         # 23 relay-backed PLUMBING components and nothing else, because the
-        # drawing is plumbing -- so it is paired with a compact ignition strip
-        # below (HVPS / IGT_IGB have no symbol on a P&ID and would otherwise
-        # stop being reachable from this tab). Both are locked together in
-        # _set_busy. The Fill Testing and Manual Ignition tabs keep their own
-        # grouped-button ManualControlPanel instances.
-        self.manual_panel = SchematicControlPanel(self.hw, log_fn=self._log,
-                                                  ignition=self.ignition)
+        # drawing is plumbing -- so the ignition strip (HVPS / IGT_IGB, which
+        # have no symbol on a P&ID and would otherwise stop being reachable
+        # from this tab) is handed to it as a corner widget and pinned to its
+        # top-left. Built first because the schematic takes it as an argument.
+        # Both are locked together in _refresh_hw_lock_ui. The Fill Testing and
+        # Manual Ignition tabs keep their own grouped-button instances.
         self.manual_panel_cc_ignition = ManualControlPanel(
-            self.hw, log_fn=self._log, ignition=self.ignition, groups=["ignition"])
+            self.hw, log_fn=self._log, ignition=self.ignition, groups=["ignition"],
+            chrome=False)
+        self.manual_panel = SchematicControlPanel(
+            self.hw, log_fn=self._log, ignition=self.ignition,
+            corner_widget=self.manual_panel_cc_ignition)
         self.terminal = TerminalPanel(self.hw)
-        self.timing_panel = TimingPanel(self.engine)
+        self.timing_panel = CompactTimingPanel(self.engine)
         self.message_window = MessageWindow(self.engine)
         self.sensor_deck = SensorDeck(self.hub, dpt=stack.dpt,
-                                      dpt_recorder=stack.dpt_recorder)
-        self.job_queue = JobQueuePanel(self.engine, stack.timings)
+                                      dpt_recorder=stack.dpt_recorder, compact=True)
+        # Timing lives at the foot of the queue: what is queued and how long
+        # it has been running are one question, not two panels.
+        self.job_queue = JobQueuePanel(self.engine, stack.timings,
+                                      footer_widget=self.timing_panel)
         self.gcv_duty = GcvManualControlPanel(self.hw, self.engine, log_fn=self._log)
         self.gcv_duty.running_changed.connect(self._on_gcv_duty_running_changed)
 
@@ -245,31 +255,58 @@ class MainWindow(QMainWindow):
         self.tabs.currentChanged.connect(self._on_tab_changed)
 
     def _build_control_center_tab(self):
-        """Three columns: what you touch | what's running | what you watch."""
+        """What's running | what you touch | what it's telling you.
+
+        The schematic sits in the CENTRE because it is what the operator looks
+        at and reaches for; the queue and the gauges flank it on the left, and
+        the two text surfaces (messages, terminal) on the right.
+
+        EVERY PROPORTION HERE IS LOCKED. Each column is sized purely by its
+        stretch factor -- see _lock_size -- so nothing shifts when the queue
+        gains a row, a gauge reading changes width, or the terminal logs a long
+        line. On a live rig a panel that reflows under you is a panel you can
+        misclick, and the schematic in particular must not resize while an
+        operator is reaching for a valve. The layout still scales with the
+        window, so a different monitor just makes everything proportionally
+        bigger.
+        """
         page = QWidget()
         root = QHBoxLayout(page)
 
-        left = QVBoxLayout()
+        left = self._column([(self.job_queue, 3), (self.sensor_deck, 2)])
         # NOT wrapped in self._scroll(): the schematic is a QGraphicsView that
-        # already scrolls, zooms and pans itself. Inside a scroll area it would
-        # be sized to its minimum instead of the viewport and end up a sliver.
-        left.addWidget(self.manual_panel, stretch=3)
-        left.addWidget(self.manual_panel_cc_ignition)
-        left.addWidget(self.gcv_duty)
-        root.addLayout(left, stretch=3)
+        # fits itself to its viewport. Inside a scroll area it would be sized
+        # to its minimum instead and end up a sliver.
+        centre = self._column([(self.manual_panel, 1)])
+        right = self._column([(self.message_window, 2), (self.terminal, 3)])
 
-        middle = QVBoxLayout()
-        middle.addWidget(self.job_queue, stretch=2)
-        middle.addWidget(self.timing_panel)
-        middle.addWidget(self.message_window)
-        root.addLayout(middle, stretch=2)
-
-        right = QVBoxLayout()
-        right.addWidget(self.sensor_deck, stretch=3)
-        right.addWidget(self.terminal, stretch=2)
-        root.addLayout(right, stretch=2)
-
+        root.addWidget(left, stretch=3)
+        root.addWidget(centre, stretch=6)
+        root.addWidget(right, stretch=3)
         return page
+
+    @staticmethod
+    def _lock_size(widget):
+        """Make a widget's size depend on its layout share ALONE, never on what
+        is inside it.
+
+        QSizePolicy.Ignored tells Qt to disregard the widget's sizeHint, so a
+        QTreeWidget that just gained rows, or a label whose text got longer,
+        cannot push its neighbours around. Without this, stretch factors only
+        divide the space LEFT OVER after every sizeHint is honoured, which is
+        why panels drift as their contents update.
+        """
+        widget.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        return widget
+
+    def _column(self, weighted_widgets):
+        """A vertical column whose split is fixed by stretch factors only."""
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 0, 0, 0)
+        for widget, stretch in weighted_widgets:
+            layout.addWidget(self._lock_size(widget), stretch=stretch)
+        return self._lock_size(holder)
 
     def _build_manual_ignition_tab(self):
         """Manual Control (ignition group only) + charge-voltage control.
@@ -315,7 +352,11 @@ class MainWindow(QMainWindow):
         root = QHBoxLayout(page)
 
         left = QVBoxLayout()
-        left.addWidget(self._scroll(self.manual_panel_fill))
+        left.addWidget(self._scroll(self.manual_panel_fill), stretch=3)
+        # GCV Manual Control lives here rather than in the Control Center: it
+        # is a closed-loop GCV tool, which is what this whole tab is for, and
+        # it belongs with the other direct-actuation controls.
+        left.addWidget(self.gcv_duty, stretch=2)
         root.addLayout(left, stretch=3)
 
         middle = QVBoxLayout()

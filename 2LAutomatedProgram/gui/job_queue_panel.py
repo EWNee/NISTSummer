@@ -30,6 +30,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -52,7 +53,15 @@ def _fmt_eta(seconds):
 
 
 class JobQueuePanel(QGroupBox):
-    def __init__(self, engine, timings, parent=None):
+    def __init__(self, engine, timings, parent=None, footer_widget=None):
+        """`footer_widget` is placed inside this box, below the halted notice.
+
+        The Control Center puts the condensed timing readout there so timing
+        reads as part of the queue block rather than as a separate panel --
+        what is queued and how long it has been running are one question.
+        Passed in rather than built here so this panel does not have to know
+        anything about timing.
+        """
         super().__init__("Job Queue", parent)
         self._engine = engine
         self._timings = timings
@@ -91,6 +100,13 @@ class JobQueuePanel(QGroupBox):
         self.halted_label.setStyleSheet(f"color: {theme.warning()}; font-weight: bold;")
         self.halted_label.setVisible(False)
         layout.addWidget(self.halted_label)
+
+        if footer_widget is not None:
+            line = QFrame()
+            line.setFrameShape(QFrame.HLine)
+            line.setFrameShadow(QFrame.Sunken)
+            layout.addWidget(line)
+            layout.addWidget(footer_widget)
 
     # -- rebuild from engine queue ------------------------------------------
     def refresh_queue(self):
