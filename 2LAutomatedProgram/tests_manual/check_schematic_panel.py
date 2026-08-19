@@ -31,9 +31,22 @@ What it covers, and why each one is worth a check:
     is the whole reason for modelling pressure rather than open paths.
   - a running mixing pump drives its loop, but only when the loop is actually
     closed: a pump cannot push gas it has no way to draw.
-  - the SENSING LEG rule: SPT lights with the chamber while SPTV is open and
-    stays dark while it is shut, so the operator can see at a glance whether
-    the transducer is really on the vessel.
+  - the SENSING LEG rule: the chamber-to-SPT connection lights whenever SPTV is
+    open -- including on a completely idle rig, which is when the operator is
+    most likely to be asking whether the transducer is really on the vessel --
+    and stays dark while SPTV is shut.
+  - TRAVEL. A motor-ball valve takes ~15 s to move and the relay write returns
+    in milliseconds, so the flow model must be pessimistic at both ends: dark
+    until an open finishes, still lit until a close finishes. The close half is
+    the safety-relevant one, since blanking a path early draws "isolated" over
+    a line that is still carrying gas. Reversal mid-travel is covered too,
+    because the panel deliberately allows it.
+  - ACKNOWLEDGEMENT. A relay write that returns False reached a peer that never
+    confirmed it, so neither the flow path nor the button may claim a position.
+  - DIRECTION, in both the determinate and the indeterminate cases. Gas must
+    run toward the vacuum pump and away from a supply inlet; a recirculating
+    mixing loop and a sensing leg must be left with NO direction rather than a
+    guessed one, since a pulse running the wrong way is worse than no pulse.
   - the ATMOSPHERIC INLET rule, in both directions. It must select CV#9 beside
     VRV (so opening VRV shows air breaking the vacuum) and must select NONE of
     the eight supply-line check valves -- both halves are derived from the
@@ -217,6 +230,22 @@ def check_state_machine():
           actuation.COLORS[State.UNREACHABLE] == actuation.COLORS[State.BUSY])
 
     check("locking blocks toggles", _toggle_is_blocked_when_locked())
+
+    # A finished actuation settles by _on_result, and `connected` decides where
+    # it settles. An unacked write is not a confirmed position, so it must land
+    # on UNREACHABLE (solid yellow) rather than ON -- the same claim the flash
+    # rules refuse to make mid-travel, held after the travel ends.
+    controller = actuation.ActuationController(_hardware())
+    controller._on_result("V1", True, True, "")
+    check("an acknowledged write settles to a known state",
+          controller.state_of("V1") is State.OFF)
+    controller._on_result("V1", True, False, "")
+    check("an UNacknowledged write settles to UNREACHABLE, not ON",
+          controller.state_of("V1") is State.UNREACHABLE,
+          f"got {controller.state_of('V1')}")
+    controller._on_result("V1", True, True, "")
+    check("a later acknowledged write clears it",
+          controller.state_of("V1") is State.OFF)
 
 
 def _toggle_is_blocked_when_locked():
@@ -540,8 +569,9 @@ def check_flow_scenarios(network):
     # -- SPT's sensing leg ---------------------------------------------------
     # No flow ever passes through a gauge, so the strict rules leave this stub
     # dark whatever SPTV is doing. What the operator needs to see is whether
-    # the transducer is coupled to the vessel, so the leg copies the chamber's
-    # highlight -- but only while SPTV is open.
+    # the transducer is coupled to the vessel, and the answer to THAT depends
+    # on SPTV and nothing else -- a gauge sits at chamber pressure the moment
+    # its isolation valve opens, live path or no live path.
     leg = network.sensing_legs[0] if network.sensing_legs else None
 
     state, tags = _flowing(network, ["V2", "HFGV", "GIV"])
@@ -560,10 +590,25 @@ def check_flow_scenarios(network):
     check("the gauge follows the chamber while it is evacuating too",
           {"SPT", "SPTV"} <= tags, f"got {sorted(tags)}")
 
-    # The negative that matters: an idle chamber must not light the gauge
-    # merely because its isolation valve is open.
+    # The case that drove the rule: NOTHING else is open. Nothing is on a live
+    # path, so an earlier version that copied the far side's highlight left the
+    # gauge dark here -- at exactly the moment the operator is most likely to
+    # be asking "am I actually reading the vessel?". The coupling is real
+    # whatever the rest of the rig is doing, so it is drawn whatever the rest
+    # of the rig is doing.
     state, tags = _flowing(network, ["SPTV"])
-    check("SPTV open on a still chamber highlights nothing", not tags,
+    check("SPTV open on a still chamber still shows the gauge on the vessel",
+          {"SPT", "SPTV"} <= tags, f"got {sorted(tags)}")
+    check("and it reaches the chamber's own pipes, not just the stub",
+          leg is not None and {leg.segment, leg.far_segment} <= state.segments,
+          "the chamber must light too -- half a connection is not a connection")
+    check("the chamber is where that connection lands",
+          leg is not None and leg.far_segment == network.chamber)
+    # The negative half. A shut SPTV means the gauge is isolated, and the panel
+    # must say so: no highlight anywhere on the leg.
+    state, tags = _flowing(network, [])
+    check("a shut SPTV on an idle rig leaves the leg dark",
+          not tags and (leg is None or leg.segment not in state.segments),
           f"got {sorted(tags)}")
 
     # -- the vacuum-relief inlet --------------------------------------------
@@ -605,6 +650,243 @@ def check_flow_mixing_loop(network):
           "the loop is not closed, so the pump is not a driver")
 
 
+# -- travel and acknowledgement ----------------------------------------------
+# Long enough that a solve landing "immediately after" the write is reliably
+# inside the window, short enough not to pad the run. The bench uses 15 s.
+_FLOW_TRAVEL_SEC = 0.4
+
+
+class _SkipWaitsContext:
+    """The one RunContext attribute AC._flow_travel_sec looks at."""
+
+    skip_waits = True
+
+
+def _travel_hardware(*, connected=True, travel_sec=_FLOW_TRAVEL_SEC, ctx=None):
+    hardware = Hardware(_FakeBackend(connected),
+                        timings={"global": {"motor_valve_open_sec": travel_sec,
+                                            "motor_valve_close_sec": travel_sec}})
+    if ctx is not None:
+        hardware.bind_context(ctx)
+    return hardware
+
+
+def check_flow_travel(network):
+    """The flow model must follow the BALL, not the relay write.
+
+    Everything here goes through AC._send rather than poking `_elevated`,
+    because the travel window is started by the write and there is nothing to
+    check otherwise.
+    """
+    print("flow travel")
+
+    def carrying(hardware):
+        return {t for t in network.solve(hardware).components
+                if t not in ("BV", "CV", "NV", "HF SCRUBBER")}
+
+    def settle():
+        time.sleep(_FLOW_TRAVEL_SEC + 0.15)
+
+    fill = ("V2", "HFGV", "GIV")
+
+    hardware = _travel_hardware()
+    for label in fill:
+        hardware[label]._send(True)
+    check("a valve mid-open carries nothing yet", not carrying(hardware),
+          f"got {sorted(carrying(hardware))}")
+    check("the commanded latch has ALREADY flipped, which is the whole point",
+          all(hardware[label].is_elevated for label in fill))
+    settle()
+    check("once the open travel elapses the fill path lights",
+          set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
+
+    # The dangerous direction. Blanking here would draw "isolated" over a line
+    # that is still passing gas for another fifteen seconds.
+    hardware["GIV"]._send(False)
+    check("a valve mid-close is still carrying flow", set(fill) <= carrying(hardware),
+          f"got {sorted(carrying(hardware))}")
+    settle()
+    check("and goes dark once the close travel elapses", not carrying(hardware),
+          f"got {sorted(carrying(hardware))}")
+
+    # Reversal, which the panel deliberately allows (see gui/actuation.py). A
+    # part-open ball driven back open never stops passing gas...
+    hardware = _travel_hardware()
+    for label in fill:
+        hardware[label]._send(True)
+    settle()
+    hardware["GIV"]._send(False)
+    hardware["GIV"]._send(True)
+    check("a valve reversed mid-close never stops carrying",
+          set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
+    settle()
+    check("...and is still carrying after the reversal's own travel",
+          set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
+
+    # ...and the mirror image: one reversed mid-open was never credited, and
+    # must not become credited by the abandoned open's deadline passing.
+    hardware = _travel_hardware()
+    for label in ("V2", "HFGV"):
+        hardware[label]._send(True)
+    settle()
+    hardware["GIV"]._send(True)
+    hardware["GIV"]._send(False)
+    check("a valve reversed mid-open carries nothing", not carrying(hardware),
+          f"got {sorted(carrying(hardware))}")
+    settle()
+    check("...and no stale deadline turns it on later", not carrying(hardware),
+          f"got {sorted(carrying(hardware))}")
+
+    # Solenoids and three-ways have no travel, so they must behave as before.
+    hardware = _travel_hardware()
+    check("three-way valves have no travel time to wait out",
+          all(hardware[label].open_delay_sec == 0 for label in ("MP31", "MP32")))
+
+    # A soft/simulated run fast-forwards every wait; a schematic that insisted
+    # on the real window would sit dark through the whole run.
+    hardware = _travel_hardware(ctx=_SkipWaitsContext())
+    for label in fill:
+        hardware[label]._send(True)
+    check("skip_waits mode credits flow immediately", set(fill) <= carrying(hardware),
+          f"got {sorted(carrying(hardware))}")
+
+
+def check_flow_acknowledgement(network):
+    """An unconfirmed write must not draw a confident path."""
+    print("flow acknowledgement")
+
+    def carrying(hardware):
+        return {t for t in network.solve(hardware).components
+                if t not in ("BV", "CV", "NV", "HF SCRUBBER")}
+
+    fill = ("V2", "HFGV", "GIV")
+    hardware = _travel_hardware(connected=False, travel_sec=0.0)
+    backend = hardware["V1"]._backend
+    for label in fill:
+        hardware[label]._send(True)
+    check("an unacknowledged write carries no flow", not carrying(hardware),
+          "the button shows solid yellow 'unconfirmed'; the pipe must agree")
+    check("the commanded latch still flipped, so this is not just is_elevated",
+          all(hardware[label].is_elevated for label in fill))
+
+    backend.connected = True
+    for label in fill:
+        hardware[label]._send(True)
+    check("a later acknowledged write restores the path",
+          set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
+
+    # ONE unconfirmed valve is enough to break the path, and it must be that
+    # valve's own doing rather than a general reset.
+    backend.connected = False
+    hardware["GIV"]._send(True)
+    check("one unacknowledged valve is enough to break the path",
+          not carrying(hardware), f"got {sorted(carrying(hardware))}")
+
+    # A three-way is the case that needs a tri-state answer: `False` there is a
+    # real routing, so an unknown position must contribute NO edge rather than
+    # quietly fall back to the other side.
+    hardware = _travel_hardware(travel_sec=0.0)
+    backend = hardware["V1"]._backend
+    for label in ("MP", "MPIV", "GIV", "MP31", "MP32"):
+        hardware[label]._send(True)
+    check("baseline: the mixing loop runs", {"MP", "MP31", "MP32"} <= carrying(hardware),
+          f"got {sorted(carrying(hardware))}")
+    backend.connected = False
+    hardware["MP31"]._send(True)
+    check("an unacknowledged three-way routes nothing at all",
+          not carrying(hardware),
+          "unknown must not collapse into 'the other side'")
+
+
+# -- direction ---------------------------------------------------------------
+def _pipes_at(network, point):
+    return [p for p in network.scene.pipes if point in (p.start_id, p.end_id)]
+
+
+def _runs_toward(state, pipe, point):
+    """True/False/None: does `pipe` carry gas toward `point`, one of its ends?
+
+    None means the solver declined to commit, which for several pipes here is
+    the right answer and is checked for explicitly.
+    """
+    direction = state.pipe_directions.get(pipe.id)
+    if direction is None:
+        return None
+    # pipe_directions is True for start -> end, so it runs toward whichever end
+    # the direction points at.
+    return direction == (pipe.end_id == point)
+
+
+def check_flow_direction(network):
+    """Which WAY the gas is going, where the drawing determines it."""
+    print("flow direction")
+
+    state, _tags = _flowing(network, ["VP", "MVV", "MPIV"])
+    check("every directed pipe is one of the flowing pipes",
+          set(state.pipe_directions) <= state.pipes,
+          "the renderer only draws directions on pipes it has already lit")
+    check("EVACUATE directs some pipes at all", state.pipe_directions,
+          "a determinate configuration that produced no direction at all")
+
+    # The vacuum pump is the least ambiguous landmark on the rig: gas arrives
+    # on one side and leaves on the other, and if that ever came out reversed
+    # the animation would show the pump blowing into the chamber.
+    vp = next(c for c in network.scene.components if c.tag == "VP")
+    toward = [_runs_toward(state, pipe, point)
+              for point in vp.port_points.values()
+              for pipe in _pipes_at(network, point)]
+    check("both of the pump's pipes are directed",
+          len(toward) == 2 and None not in toward, f"got {toward}")
+    check("gas arrives on one side of the pump and leaves on the other",
+          sorted(toward) == [False, True], f"got {toward}")
+
+    # A supply inlet is the other unambiguous landmark, at the far end. Found
+    # by asking which inlet the FILL lit rather than by name: the drawing calls
+    # it "V2 (CH4)", and binding checks to that string is exactly the tag
+    # collision this file exists to guard against.
+    state, _tags = _flowing(network, ["V2", "HFGV", "GIV"])
+    lit_inlets = [c for c in network.scene.components
+                  if c.category == "Gas Inlet"
+                  and network.segment_of_point[next(iter(c.port_points.values()))]
+                  in state.segments]
+    check("FILL lights exactly one supply inlet", len(lit_inlets) == 1,
+          f"got {[c.tag for c in lit_inlets]}")
+    point = next(iter(lit_inlets[0].port_points.values()))
+    away = [_runs_toward(state, pipe, point) for pipe in _pipes_at(network, point)]
+    check("the open supply's inlet pipe is directed", away and None not in away,
+          f"got {away}")
+    check("gas runs AWAY from the supply inlet", not any(away), f"got {away}")
+
+    # And the far end of the same path: into the vessel on the chamber side,
+    # toward the valve on the manifold side.
+    giv = next(d for d in network.devices if d.tag == "GIV")
+    chamber_port = next(name for name, seg in giv.ports.items() if seg == network.chamber)
+    feed_port = next(name for name in giv.ports if name != chamber_port)
+    into = [_runs_toward(state, pipe, giv.port_points[chamber_port])
+            for pipe in _pipes_at(network, giv.port_points[chamber_port])]
+    up_to = [_runs_toward(state, pipe, giv.port_points[feed_port])
+             for pipe in _pipes_at(network, giv.port_points[feed_port])]
+    check("FILL runs the chamber stub away from GIV, into the vessel",
+          into and not any(into), f"got {into}")
+    check("FILL runs the feed line up to GIV", up_to and all(up_to), f"got {up_to}")
+
+    # -- the cases where there IS no answer, which must stay unanswered ------
+    hardware = _flow_hardware()
+    for label in ("MP", "MPIV", "GIV", "MP31", "MP32"):
+        hardware[label]._elevated = True
+    state = network.solve(hardware)
+    check("the mixing loop is lit", state.pipes)
+    check("...but no pipe in it is given a direction", not state.pipe_directions,
+          f"got {sorted(state.pipe_directions)} -- a closed loop has no net "
+          f"direction, and the pump's outlet/inlet naming is arbitrary")
+
+    state, _tags = _flowing(network, ["SPTV"])
+    leg = network.sensing_legs[0] if network.sensing_legs else None
+    check("the sensing leg is lit", leg is not None and leg.segment in state.segments)
+    check("...but carries no direction, because it carries no gas",
+          not state.pipe_directions, f"got {sorted(state.pipe_directions)}")
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     hardware = _hardware()
@@ -623,6 +905,9 @@ def main():
     check_flow_topology(network)
     check_flow_scenarios(network)
     check_flow_mixing_loop(network)
+    check_flow_travel(network)
+    check_flow_acknowledgement(network)
+    check_flow_direction(network)
 
     print()
     if _failures:

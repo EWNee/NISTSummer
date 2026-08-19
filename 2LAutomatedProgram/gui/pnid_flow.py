@@ -29,6 +29,25 @@ Both can be true at once -- a supply open to the chamber while the vacuum pump
 pulls on it is a real (and usually unintended) condition, and the panel should
 show it rather than pick one story.
 
+WHAT "OPEN" MEANS HERE -- TRAVEL AND ACKS
+
+This module never asks a component `is_elevated`. That flag is the COMMANDED
+latch and flips the instant the relay write returns, roughly fifteen seconds
+before a motor-ball valve has finished turning. Two measured consequences:
+opening lit the whole path 0.15 s after the click, and closing BLANKED it 0.22 s
+into a fifteen-second close -- drawing "isolated" over a line that was still
+carrying gas.
+
+So it asks `passes_flow` / `flow_position` (hardware/components.py) instead,
+which are pessimistic on both edges: a valve carries nothing until its open
+travel has elapsed, and keeps carrying until its close travel has elapsed. It
+also returns None for a valve whose last relay write was never acknowledged,
+and an unknown position contributes NO edge -- a confident cyan path drawn
+through a valve the panel is simultaneously painting solid-yellow "unconfirmed"
+is the two halves of the display contradicting each other. Solenoids and
+three-way valves have zero travel, so for them this is exactly the old
+behaviour plus the ack rule.
+
 DEVICE RULES
 
   gated valves       Motor/Solenoid 2-way: passable only while open.
@@ -79,16 +98,75 @@ stub dark even with SPTV wide open, and the operator cannot tell from the panel
 whether the transducer is actually reading the vessel or is isolated from it.
 
 So: a dead-ended single-port instrument whose leg holds exactly one other port,
-belonging to a gated valve, is a SENSING LEG. While that valve is open the leg
-adopts the highlight of whatever is on the valve's far side (here, the chamber);
-while it is shut the leg stays dark. This is derived from the topology, not from
-the tags "SPT" and "SPTV".
+belonging to a gated valve, is a SENSING LEG. While that valve passes, the leg
+AND the segment on the valve's far side (here, the chamber itself) are
+highlighted; while it is shut both fall back to whatever the flow rules say.
+This is derived from the topology, not from the tags "SPT" and "SPTV".
+
+UNCONDITIONALLY, and that word is load-bearing. An earlier version copied the
+far side's highlight, which meant the gauge only lit when the chamber happened
+to be on somebody else's live path -- so opening SPTV on an idle rig, the one
+moment the operator is most likely to be asking "am I actually reading the
+vessel?", lit nothing at all. But a gauge does not need a flow path to read: the
+instant its isolation valve opens it sits at chamber pressure, and it stays
+there whatever the rest of the rig is doing. The vessel-to-gauge coupling is
+therefore a property of SPTV alone, and is drawn as one.
 
 Be clear about what that highlight claims. It does NOT say gas is moving down
-the leg -- it says the gauge is coupled to a pipe that is on a live path. It is
-a sensing connection drawn in the flow colour because the operator's real
-question ("is SPT reading the vessel right now?") has the same answer either
-way.
+the leg -- it says the gauge is coupled to the vessel. It is a SENSING
+connection drawn in the flow colour because the operator's real question ("is
+SPT reading the vessel right now?") has the same answer either way. It is also
+why sensing legs are the one part of a highlighted drawing that never gets a
+flow DIRECTION: there is no transport to have a direction.
+
+DIRECTION
+
+`FlowState.pipe_directions` says which WAY each flowing pipe runs, so the panel
+can animate it. It is solved in two steps, because a pipe lives INSIDE a segment
+and a segment is a single node to everything above.
+
+STEP ONE, which way each DEVICE passes gas. The obvious test -- "a is downstream
+of a high and b is upstream of a low" -- is the test for whether an edge is live
+at all, and it is true in BOTH orientations for essentially every edge on a live
+path, since everything on such a path is downstream of the high and upstream of
+the low. So each device is judged with ITSELF cut out of the graph: gas runs
+a -> b only if gas can reach `a` and get away from `b` without coming back
+through this same device.
+
+The terminals used for that are the honest ones. The chamber counts as a high
+only when it can actually drain to a sink and as a low only when a source can
+actually reach it (the solver's own `highs`/`lows` have it as both, which is how
+its dual role is resolved and is useless for direction). A running mixing pump
+is left out entirely: it is modelled as a pressure difference so its loop lights
+up, but which of its two ports is called the outlet is arbitrary, so a direction
+read off it would be a coin flip dressed up as an answer.
+
+STEP TWO, which way each PIPE runs, on the graph of scene points inside one
+segment. Each segment collects ENTRY points (where a step-one edge, or a gas
+inlet, delivers gas) and EXIT points (where one takes gas away). Every point
+then gets a potential -- hops from the nearest entry MINUS hops to the nearest
+exit -- which rises along any route across the segment and is flat on anything
+hanging off one, and each pipe is oriented from its lower end to its higher.
+The two RESERVOIR segments at the ends of a path (the vessel being filled or
+emptied, the pump's exhaust run) have gas stopping in them rather than passing
+through, so they use the one-sided form: spread out from the entry, or converge
+on the exit.
+
+Where that leaves a tie, the pipe is OMITTED rather than guessed:
+
+  - a stub or branch hanging off the through-route, at the same potential as
+    the tee it hangs from;
+  - a closed recirculating loop, where step one keeps both orientations because
+    both survive the detour test -- the model knows gas is going round and
+    knows it cannot tell which way round;
+  - a segment step one could not orient at all, such as the manifold while it
+    is being pumped down through one valve: it is a dead volume emptying, not a
+    route, and the drawing does not say which way that goes;
+  - SPT's sensing leg, which is highlighted without carrying anything and is
+    never even considered.
+
+A missing pipe is not an error and the renderer simply leaves it un-animated. A
+pulse confidently running the wrong way would be worse than no pulse.
 
 KNOWN LIMITATION -- PRESSURE IS BINARY
 
@@ -150,11 +228,35 @@ class Device:
     tag: str
     category: str
     ports: dict[str, int]                     # port name -> segment id
+    #: port name -> scene point. The segment says WHICH pipe network a port is
+    #: on; direction also needs to know WHERE on it the gas arrives.
+    port_points: dict[str, str] = field(default_factory=dict)
     common_port: str | None = None            # three-way: the perpendicular one
     mixing_port: str | None = None            # three-way: the mixing-line side
     alternate_port: str | None = None         # three-way: manifold / vacuum side
     flow_from: str | None = None              # check valve: upstream port
     flow_to: str | None = None                # check valve: downstream port
+
+
+@dataclass(frozen=True)
+class Edge:
+    """One passable connection between two segments, in one orientation.
+
+    Carries the scene POINTS as well as the segments because direction work
+    needs to know where on a segment a device is attached, and a tag is not
+    enough to find out afterwards -- BV, CV and NV each name eight or nine
+    different symbols.
+    """
+
+    a: int
+    b: int
+    tag: str
+    a_point: str | None = None
+    b_point: str | None = None
+    #: The symbol this edge came from. Not the tag: BV, CV and NV each name
+    #: eight or nine separate symbols, and the direction work has to be able to
+    #: take ONE device out of the graph at a time.
+    device_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -178,6 +280,12 @@ class FlowState:
 
     segments: set[int] = field(default_factory=set)
     pipes: set[str] = field(default_factory=set)
+    #: pipe id -> True if flow runs from the pipe's start_id toward its end_id,
+    #: False if it runs the other way. Only contains pipes that are flowing.
+    #: A flowing pipe whose direction the topology does not determine is OMITTED
+    #: rather than guessed -- see DIRECTION in the module docstring for the
+    #: three cases where that happens.
+    pipe_directions: dict[str, bool] = field(default_factory=dict)
     #: Device tags on a highlighted path. Mostly "carrying flow", with one
     #: documented exception: an open sensing leg contributes its gauge and its
     #: isolation valve, which are highlighted as SENSING, not as flow.
@@ -199,6 +307,12 @@ class FlowNetwork:
         #: "what else is on this segment?", and a supply bubble sitting on one
         #: must count as an answer.
         self.ports_on_segment: dict[int, list[tuple[pnid_scene.Component, str]]] = {}
+        #: point -> neighbouring points, one level BELOW segments. The pressure
+        #: model collapses a segment to a node; orienting the pipes inside one
+        #: needs the shape it collapsed. See DIRECTION in the module docstring.
+        self.point_links: dict[str, set[str]] = {}
+        #: segment -> the pipes drawn in it, so direction only walks what it must.
+        self.pipes_on_segment: dict[int, list[pnid_scene.Pipe]] = {}
         self.devices: list[Device] = []
         self.sources: set[int] = set()
         self.sinks: set[int] = set()
@@ -223,19 +337,34 @@ class FlowNetwork:
         def union(a, b):
             parent[find(a)] = find(b)
 
+        def link(a, b):
+            self.point_links.setdefault(a, set()).add(b)
+            self.point_links.setdefault(b, set()).add(a)
+
         for pipe in self.scene.pipes:
             union(pipe.start_id, pipe.end_id)
+            link(pipe.start_id, pipe.end_id)
         # Implicit tees, including four of the chamber's six connections --
         # without these, half the rig is unreachable. See pnid_scene.junctions.
         pipe_by_id = {p.id: p for p in self.scene.pipes}
         for point_id, pipe_id in pnid_scene.junctions(self.scene):
-            union(point_id, pipe_by_id[pipe_id].start_id)
+            pipe = pipe_by_id[pipe_id]
+            union(point_id, pipe.start_id)
+            # For CONNECTIVITY one union would do; the point graph wants both
+            # ends, because a tee lands somewhere in the middle of the run and
+            # is genuinely one hop from either end of it. Attaching it to
+            # start_id alone would make everything past the tee look further
+            # from it than it is, and skew the potentials that orient pipes.
+            link(point_id, pipe.start_id)
+            link(point_id, pipe.end_id)
 
         roots = sorted({find(p) for p in self.scene.points})
         index = {root: i for i, root in enumerate(roots)}
         self.segment_of_point = {p: index[find(p)] for p in self.scene.points}
         self.segment_of_pipe = {p.id: self.segment_of_point[p.start_id]
                                 for p in self.scene.pipes}
+        for pipe in self.scene.pipes:
+            self.pipes_on_segment.setdefault(self.segment_of_pipe[pipe.id], []).append(pipe)
 
         for component in self.scene.components:
             for name, point_id in component.port_points.items():
@@ -332,6 +461,8 @@ class FlowNetwork:
                  if point_id in self.segment_of_point}
         if not ports:
             return
+        points = {name: point_id for name, point_id in component.port_points.items()
+                  if name in ports}
 
         if component.category == _SOURCE_CATEGORY:
             self.sources.update(ports.values())
@@ -339,16 +470,16 @@ class FlowNetwork:
         if component.category in _SINK_CATEGORIES:
             self.sinks.update(ports.values())
 
-        device = Device(component.id, component.tag, component.category, ports)
+        device = Device(component.id, component.tag, component.category, ports, points)
         if component.category == _THREE_WAY:
-            device = self._resolve_three_way(component, ports)
+            device = self._resolve_three_way(component, ports, points)
         elif component.category == _CHECK_VALVE and {"portL", "portR"} <= set(ports):
             # portR -> portL: the plumbing's direction, not the arrow's.
             device = Device(component.id, component.tag, component.category, ports,
-                            flow_from="portR", flow_to="portL")
+                            points, flow_from="portR", flow_to="portL")
         self.devices.append(device)
 
-    def _resolve_three_way(self, component, ports):
+    def _resolve_three_way(self, component, ports, points):
         """Identify the common port geometrically and the mixing side topologically.
 
         Neither is read off a port NAME. The common port is whichever one sits
@@ -379,7 +510,7 @@ class FlowNetwork:
         if common is None:
             logger.error("P&ID flow: %s has no perpendicular common port; "
                          "treating it as blocked.", component.tag)
-            return Device(component.id, component.tag, component.category, ports)
+            return Device(component.id, component.tag, component.category, ports, points)
 
         mixing_segments = {seg for d in self.devices if d.category == _MIXING_PUMP
                            for seg in d.ports.values()}
@@ -388,23 +519,35 @@ class FlowNetwork:
         if mixing is None:
             logger.error("P&ID flow: %s has no port reaching the mixing pump; "
                          "cannot tell its states apart.", component.tag)
-            return Device(component.id, component.tag, component.category, ports)
+            return Device(component.id, component.tag, component.category, ports, points)
         alternate = next(p for p in rest if p != mixing)
-        return Device(component.id, component.tag, component.category, ports,
+        return Device(component.id, component.tag, component.category, ports, points,
                       common_port=common, mixing_port=mixing, alternate_port=alternate)
 
     # -- solving -------------------------------------------------------------
     def _edges(self, hardware):
-        """[(from_segment, to_segment, tag)] passable under the current states.
+        """[Edge] passable under the current states.
 
         Undirected devices contribute both orientations, so the reachability
         walks below can stay purely directional.
+
+        Every valve here is asked `passes_flow` / `flow_position`, NEVER
+        `is_elevated` -- see WHAT "OPEN" MEANS HERE in the module docstring.
+        The `None` position (last write unacknowledged) is handled by adding no
+        edge at all, in both the gated and the three-way case. For a three-way
+        that distinction is the reason `flow_position` is tri-state rather than
+        a bool: `False` there means "routed to the alternate port", which is a
+        real, load-bearing connection, so an unknown position must not collapse
+        into it.
         """
         edges = []
 
-        def both_ways(a, b, tag):
-            edges.append((a, b, tag))
-            edges.append((b, a, tag))
+        def both_ways(device, a_name, b_name):
+            a, b = device.ports[a_name], device.ports[b_name]
+            a_point = device.port_points.get(a_name)
+            b_point = device.port_points.get(b_name)
+            edges.append(Edge(a, b, device.tag, a_point, b_point, device.id))
+            edges.append(Edge(b, a, device.tag, b_point, a_point, device.id))
 
         for device in self.devices:
             segments = device.ports
@@ -412,34 +555,44 @@ class FlowNetwork:
                 names = list(segments)
                 for i, a in enumerate(names):
                     for b in names[i + 1:]:
-                        both_ways(segments[a], segments[b], device.tag)
+                        both_ways(device, a, b)
             elif device.category in _GATED:
                 component = hardware.get(device.tag)
-                if component is not None and component.is_elevated and len(segments) >= 2:
+                if component is not None and component.passes_flow and len(segments) >= 2:
                     names = list(segments)
-                    both_ways(segments[names[0]], segments[names[1]], device.tag)
+                    both_ways(device, names[0], names[1])
             elif device.category == _THREE_WAY and device.common_port:
                 component = hardware.get(device.tag)
                 if component is not None:
                     selected = self._three_way_selection(device, component)
                     if selected in segments:
-                        both_ways(segments[device.common_port], segments[selected],
-                                  device.tag)
+                        both_ways(device, device.common_port, selected)
             elif device.category == _CHECK_VALVE and device.flow_from:
-                edges.append((segments[device.flow_from], segments[device.flow_to],
-                              device.tag))
+                edges.append(Edge(segments[device.flow_from], segments[device.flow_to],
+                                  device.tag,
+                                  device.port_points.get(device.flow_from),
+                                  device.port_points.get(device.flow_to),
+                                  device.id))
         return edges
 
     @staticmethod
     def _three_way_selection(device, component):
-        """Which side the valve is routing to right now.
+        """Which side the valve is routing to right now, or None if unknown.
 
         Driven by the STATE NAME rather than by assuming elevated means one
         side: components.yaml calls the mixing-line route
         "mixing_line_to_chamber" on both valves, while the other route differs
         per valve ("manifold_to_chamber" vs "vacuum_to_chamber").
+
+        Reads `flow_position`, not `is_elevated`: an unacknowledged write means
+        we do not know which way the valve is pointing, and answering None
+        keeps the caller from plumbing the rig through a guess. (The three-ways
+        are solenoids with no travel time, so aside from that the two agree.)
         """
-        state = (component.elevated_state if component.is_elevated
+        position = component.flow_position
+        if position is None:
+            return None
+        state = (component.elevated_state if position
                  else component.default_state) or ""
         return device.mixing_port if "mixing" in state.lower() else device.alternate_port
 
@@ -469,13 +622,17 @@ class FlowNetwork:
             if device.category != _MIXING_PUMP or len(device.ports) < 2:
                 continue
             component = hardware.get(device.tag)
-            if component is None or not component.is_elevated:
+            # flow_position, not is_elevated: an unacknowledged write leaves it
+            # None, and a pump we cannot confirm is running must not be trusted
+            # to be driving a loop. Pumps have no travel time, so the two agree
+            # in every other case.
+            if component is None or not component.flow_position:
                 continue
             a, b = (device.ports[name] for name in list(device.ports)[:2])
             detour = {}
-            for start, end, tag in edges:
-                if tag != device.tag:
-                    detour.setdefault(start, set()).add(end)
+            for edge in edges:
+                if edge.tag != device.tag:
+                    detour.setdefault(edge.a, set()).add(edge.b)
             if b in _reach({a}, detour):
                 pairs.append((b, a))
             else:
@@ -487,9 +644,9 @@ class FlowNetwork:
         edges = self._edges(hardware)
         forward: dict[int, set[int]] = {}
         backward: dict[int, set[int]] = {}
-        for a, b, _tag in edges:
-            forward.setdefault(a, set()).add(b)
-            backward.setdefault(b, set()).add(a)
+        for edge in edges:
+            forward.setdefault(edge.a, set()).add(edge.b)
+            backward.setdefault(edge.b, set()).add(edge.a)
 
         highs, lows = set(self.sources), set(self.sinks)
         for high, low in self._pump_driven_pairs(hardware, edges):
@@ -513,16 +670,23 @@ class FlowNetwork:
 
         carrying = from_high & to_low
         # A sensing leg is a dead end, so it can never appear in `to_low` and
-        # would never light on its own. Applied AFTER the walk, as a copy of
-        # the far side's result rather than as an edge: an edge would make the
-        # solver think gas can travel down the stub, which is the one thing a
-        # gauge tapping cannot do. See SENSING LEGS in the module docstring.
+        # would never light on its own. Applied AFTER the walk, and never as an
+        # edge: an edge would make the solver think gas can travel down the
+        # stub, which is the one thing a gauge tapping cannot do.
+        #
+        # The condition is the isolation valve and NOTHING ELSE. A gauge sits
+        # at vessel pressure the moment its valve opens, whether or not the
+        # vessel is on anybody's flow path -- and an idle rig is exactly when
+        # "is SPT actually on the chamber?" gets asked. So BOTH the stub and
+        # the far side (the chamber) are highlighted here, rather than the stub
+        # copying a highlight the chamber may not have. See SENSING LEGS.
         sensing = []
         for leg in self.sensing_legs:
             gate = hardware.get(leg.gate_tag)
-            if gate is not None and gate.is_elevated and leg.far_segment in carrying:
+            if gate is not None and gate.passes_flow:
                 sensing.append(leg)
-        highlighted = carrying | {leg.segment for leg in sensing}
+        highlighted = carrying | {segment for leg in sensing
+                                  for segment in (leg.segment, leg.far_segment)}
 
         # Report the chamber's role from the ORIGINAL terminals, never the
         # augmented ones. Once the fixed point has added the chamber to `lows`
@@ -532,17 +696,182 @@ class FlowNetwork:
                        and self.chamber in _reach(self.sources, forward))
         chamber_drains = (self.chamber is not None
                           and self.chamber in _reach(self.sinks, backward))
+        # The edges on a live path, in either orientation. This is what names a
+        # component as "carrying flow"; it deliberately does NOT decide which
+        # way, because for almost every edge on a live path it holds both ways
+        # round -- see _oriented_edges.
+        live = [edge for edge in edges if edge.a in from_high and edge.b in to_low]
+
+        # Terminals for DIRECTION are the honest ones only. The solver's `highs`
+        # and `lows` have had the chamber added to both (that is how its dual
+        # role is resolved) and a running mixing pump added as a driver, and
+        # neither carries real directional information: the chamber's role is
+        # the chamber_drains/chamber_fed answers just above, and the pump's
+        # outlet/inlet assignment is arbitrary by construction, so a loop must
+        # come out with no direction rather than an invented one.
+        direction_highs = set(self.sources) | ({self.chamber} if chamber_drains else set())
+        direction_lows = set(self.sinks) | ({self.chamber} if chamber_fed else set())
+        oriented = self._oriented_edges(edges, direction_highs, direction_lows)
+
         return FlowState(
             segments=highlighted,
             pipes={pid for pid, seg in self.segment_of_pipe.items()
                    if seg in highlighted},
-            components={tag for a, b, tag in edges
-                        if a in from_high and b in to_low and tag}
+            pipe_directions=self._pipe_directions(carrying, oriented,
+                                                  direction_highs, direction_lows),
+            components={edge.tag for edge in live if edge.tag}
                        | {tag for leg in sensing
                           for tag in (leg.instrument_tag, leg.gate_tag) if tag},
             chamber_is_source=chamber_drains,
             chamber_is_sink=chamber_fed,
         )
+
+    # -- direction -----------------------------------------------------------
+    def _oriented_edges(self, edges, highs, lows):
+        """The subset of `edges` whose direction the topology actually decides.
+
+        THE TRAP this avoids: "a is downstream of a high and b is upstream of a
+        low" -- the test that decides whether an edge is live at all -- is true
+        in BOTH orientations for essentially every edge on a live path, because
+        everything on such a path is downstream of the high AND upstream of the
+        low. Used as a direction test it says "both ways" everywhere, which
+        cancels to nothing.
+
+        So each edge is judged with its OWN device cut out of the graph: gas
+        runs a -> b only if it can reach `a` and get away from `b` without
+        passing back through this very device. That breaks the circularity --
+        an edge can no longer justify its own direction.
+
+        Edges that survive in both orientations are genuinely ambiguous (a ring
+        fed and drained at two points) and both survivors are returned, which
+        cancels to "no direction" one level down. Better than a coin flip.
+        """
+        groups: dict[str, list[Edge]] = {}
+        for edge in edges:
+            groups.setdefault(edge.device_id, []).append(edge)
+        oriented = []
+        for device_id, group in groups.items():
+            forward: dict[int, set[int]] = {}
+            backward: dict[int, set[int]] = {}
+            for edge in edges:
+                if edge.device_id == device_id:
+                    continue
+                forward.setdefault(edge.a, set()).add(edge.b)
+                backward.setdefault(edge.b, set()).add(edge.a)
+            from_high = _reach(highs, forward)
+            to_low = _reach(lows, backward)
+            oriented.extend(edge for edge in group
+                            if edge.a in from_high and edge.b in to_low)
+        return oriented
+
+    def _pipe_directions(self, carrying, oriented, highs, lows) -> dict[str, bool]:
+        """Which way each flowing pipe runs. See DIRECTION in the docstring.
+
+        Only pipes inside `carrying` are considered, which is what keeps an
+        arrow off SPT's sensing leg: that stub is highlighted without
+        transporting anything, so it is not in `carrying` at all.
+        """
+        entries, exits = self._segment_terminals(carrying, oriented)
+        directions: dict[str, bool] = {}
+        for segment in carrying:
+            pipes = self.pipes_on_segment.get(segment)
+            if not pipes:
+                continue
+            potential = self._potentials(segment, entries.get(segment),
+                                         exits.get(segment), highs, lows)
+            if potential is None:
+                continue
+            for pipe in pipes:
+                start = potential.get(pipe.start_id)
+                end = potential.get(pipe.end_id)
+                if start is None or end is None or start == end:
+                    # A tie is a real answer, not a coin to flip: a branch
+                    # hanging off the through-route sits at the same potential
+                    # as the tee it hangs from. Omitted, so the renderer leaves
+                    # the pipe highlighted but un-animated.
+                    continue
+                directions[pipe.id] = start < end
+        return directions
+
+    def _potentials(self, segment, ins, outs, highs, lows):
+        """point -> position along the route through `segment`, or None.
+
+        The ordinary case has gas entering somewhere and leaving somewhere
+        else, and the potential is "hops from the nearest entry minus hops to
+        the nearest exit" -- rising along every route across the segment, flat
+        on everything hanging off one.
+
+        The two one-sided cases are the RESERVOIRS at the ends of the network,
+        which have no port for gas to continue through because they are where
+        it stops. The vessel being filled takes gas in at one port and there is
+        no other; the vacuum pump's exhaust run takes gas from the pump and
+        there is nothing past it. Both have a perfectly good direction (away
+        from the entry, or in toward the exit) and it is worth drawing: the
+        stub joining GIV to the chamber wall is exactly the pipe an operator
+        watches during a fill. Guarded on the segment REALLY being a terminal,
+        so a dead leg that merely failed to get an exit stays undirected.
+        """
+        links = self.point_links
+        if ins and outs:
+            from_entry = _hops(ins, links)
+            to_exit = _hops(outs, links)
+            return {point: distance - to_exit[point]
+                    for point, distance in from_entry.items() if point in to_exit}
+        if ins and segment in lows:
+            return _hops(ins, links)              # spreads out into the reservoir
+        if outs and segment in highs:
+            return {point: -distance for point, distance in _hops(outs, links).items()}
+        return None
+
+    def _segment_terminals(self, carrying, oriented):
+        """(entries, exits): segment -> the points gas arrives at / leaves by.
+
+        Device edges give both ends at once -- an oriented edge a -> b leaves
+        segment a at the device's port there and arrives in b at its port
+        there.
+
+        Single-port terminals give what no edge can: a gas inlet is simply
+        where gas appears on its segment, and it moves nothing through itself,
+        so it never produces an edge to read that off. The <2 ports test is
+        what keeps VP and the scrubber out of this -- they are sinks AND
+        pass-through devices, and their oriented edge already says which of
+        their two sides gas arrives on. Claiming both sides as exits would put
+        an exit on top of the entry and cancel the exhaust run's direction.
+        """
+        entries: dict[int, set[str]] = {}
+        exits: dict[int, set[str]] = {}
+        for edge in oriented:
+            if edge.a_point is not None:
+                exits.setdefault(edge.a, set()).add(edge.a_point)
+            if edge.b_point is not None:
+                entries.setdefault(edge.b, set()).add(edge.b_point)
+        for segment in carrying:
+            for component, name in self.ports_on_segment.get(segment, ()):
+                point = component.port_points.get(name)
+                if point is None or len(component.port_points) >= 2:
+                    continue
+                if component.category == _SOURCE_CATEGORY:
+                    entries.setdefault(segment, set()).add(point)
+                elif component.category in _SINK_CATEGORIES:
+                    exits.setdefault(segment, set()).add(point)
+        return entries, exits
+
+
+def _hops(starts, adjacency):
+    """node -> fewest hops to the nearest of `starts`. Breadth-first."""
+    distance = {node: 0 for node in starts}
+    frontier = list(starts)
+    step = 0
+    while frontier:
+        step += 1
+        nxt = []
+        for node in frontier:
+            for neighbour in adjacency.get(node, ()):
+                if neighbour not in distance:
+                    distance[neighbour] = step
+                    nxt.append(neighbour)
+        frontier = nxt
+    return distance
 
 
 def _reach(starts, adjacency):

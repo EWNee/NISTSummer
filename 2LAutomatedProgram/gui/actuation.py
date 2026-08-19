@@ -25,12 +25,21 @@ THE COLOR RULES, in one place:
   BUSY                SOLID yellow. Reserved for "this state is not confirmed":
                       a write in flight that has not been acked yet, or a write
                       that failed outright.
-  UNREACHABLE         SOLID yellow, same as BUSY and deliberately so. A failed
-                      write means the module never confirmed the command, so
-                      the component is in no known state. Snapping the view
-                      back to ON/OFF would report a position we do not actually
-                      know we are in. It clears only when a later write to the
-                      same label succeeds.
+  UNREACHABLE         SOLID yellow, same as BUSY and deliberately so. An
+                      UNCONFIRMED write means the module never confirmed the
+                      command, so the component is in no known state. Snapping
+                      the view back to ON/OFF would report a position we do not
+                      actually know we are in. It clears only when a later
+                      write to the same label succeeds.
+
+                      Two different failures land here, and both must. A write
+                      that RAISES never reached the module at all. A write that
+                      merely returns False reached a peer that then said
+                      nothing useful (real case: 2LManualProgram's control_gui
+                      acks with `len(response) > 0`). The second used to settle
+                      to solid green once the travel wait finished, which is
+                      the exact claim -- "confirmed, and here is the position"
+                      -- this state exists to avoid making.
 
 That solid-versus-flashing distinction is the whole point: solid yellow always
 means "unconfirmed", flashing yellow always means "confirmed, and moving".
@@ -44,7 +53,9 @@ that is already busy. A motor-ball valve's travel-time wait happens AFTER the
 relay has flipped and `is_elevated` has already updated, so a click mid-travel
 reads the just-commanded direction and reverses it immediately. The relay
 responds at once even though the previous click's thread is still sleeping out
-its bookkeeping.
+its bookkeeping. The FLOW model (hardware/components.py::AC._note_write) knows
+about this and recomputes its travel window from the reversing click, so a
+reversed valve never waits on the deadline of the move it abandoned.
 
 IGT_IGB is the one component that is not actuated through a relay: it has no
 Modbus relay (components.yaml: `relay: null`) and is driven on the NI cDAQ by
@@ -250,12 +261,27 @@ class ActuationController(QObject):
 
     @Slot(str, bool, bool, str)
     def _on_result(self, label, ok, connected, error) -> None:
+        """Settle a finished actuation into a resting colour.
+
+        `connected` is the ack the relay write itself returned, and it is read
+        here rather than only during travel: an unacked write is unconfirmed
+        for good, not just until the travel timer runs out. Without this the
+        solid yellow shown while an unacked valve travelled turned green the
+        moment it stopped, which reads as "confirmed open" -- and is precisely
+        the claim we cannot make. It stays yellow until a later write to the
+        same label comes back acked.
+        """
         self._busy.discard(label)
         self._busy_elevating.pop(label, None)
         self._busy_connected.pop(label, None)
-        if ok:
+        if ok and connected:
             self._unreachable.discard(label)
             self._log(f"{label} -> {self._hw[label].state_label}")
+        elif ok:
+            # The write went out; nothing came back to confirm it. Position
+            # unknown, so stay solid yellow rather than report one.
+            self._unreachable.add(label)
+            self._log(f"{label}: write NOT acknowledged; position unconfirmed.")
         else:
             # Unconfirmed, not known-closed. Stays solid yellow until a later
             # write to this label succeeds.
