@@ -52,6 +52,16 @@ has no net direction, and SPT's sensing leg carries no gas at all -- stay solid
 cyan rather than being given a guessed arrow. A pulse confidently running the
 wrong way would be worse than no pulse at all.
 
+ONE QPainterPath PER PIPE, AND A PIPE IS NOT A DRAWN RUN. gui/pnid_scene.py
+cuts a run that passes through a tee into pieces at that tee, so a line the
+editor drew once can arrive here as two items. Nothing in this file cares:
+pipes are looked up by id, valve marks are placed from a component's own ports,
+and the pulse animation keys off the ids pnid_flow hands back. The one visible
+consequence is that a dash pattern restarts at the seam, exactly as it already
+does at every joint between two separately drawn runs -- and the seam is where
+the two halves are travelling in OPPOSITE directions anyway, which is the whole
+reason the run was cut.
+
 CLICKING ACTUATES IMMEDIATELY, with no confirmation step -- the same semantics
 as the button grid, including reversing a valve mid-travel. That is a
 deliberate choice carried over from the panel this replaces, so that muscle

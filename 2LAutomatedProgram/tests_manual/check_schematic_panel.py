@@ -28,11 +28,18 @@ What it covers, and why each one is worth a check:
     the schematic, on the shared controller, correctly held solid yellow.
     Two views of one rig disagreeing about whether a valve's position is
     even known is what that check exists to stop recurring.
-  - FLOW PATHS. The chamber's connection to GIV/LIPV/N2IV/SPTV exists only as
-    an implicit junction (a feed line resting on the chamber arc without
-    sharing a node), so those four are pinned by name: if the snapping in
-    pnid_scene.junctions regresses, they silently detach from the vessel and
-    every path through them vanishes without any error.
+  - FLOW PATHS. The chamber's connection to GIV/LIPV/N2IV/SPTV exists only
+    because a feed line rests on the chamber arc without sharing a node with
+    it, so those four are pinned by name: if the geometry in pnid_scene
+    regresses, they silently detach from the vessel and every path through them
+    vanishes without any error.
+  - PIPE SPLITTING, and the two things it must not disturb. A drawn run that
+    passes THROUGH a tee gets cut there, because pnid_flow orients a pipe from
+    one of its own ENDPOINTS to the other and a junction the run merely crosses
+    can never turn it round -- which drew the whole line above VRV and VP
+    flowing one way when gas reaches it from both ends. The cut must leave the
+    connectivity partition identical (checked against a `split=False` decode)
+    and the ink identical (checked vertex by vertex, arcs included).
   - the PRESSURE model, on real operating configurations. Two open supplies
     plumbed together must NOT flow -- equal pressure is not flow, and that case
     is the whole reason for modelling pressure rather than open paths.
@@ -98,7 +105,15 @@ from hardware.registry import Hardware              # noqa: E402
 # sync by hand -- if a re-export changes them, that is a real change to the rig
 # and the operator should be told which way it moved.
 _EXPECTED_POINTS = 164
-_EXPECTED_PIPES = 105        # 101 straight runs + 4 arcs
+_EXPECTED_DRAWN_RUNS = 105   # 101 straight runs + 4 arcs, exactly as exported
+# ...of which 4 STRAIGHT runs pass through a tee and are cut there, at 4
+# junctions in all. See check_pipe_splitting: this is a property of the
+# DRAWING, so a re-export that moves a tee onto an endpoint (or off one) should
+# be noticed. Arcs are never cut, whatever they carry -- see
+# pnid_scene.split_at_junctions for why neither kind in this drawing needs it.
+_EXPECTED_SPLIT_RUNS = 4
+_EXPECTED_SPLIT_POINTS = 4
+_EXPECTED_PIPES = _EXPECTED_DRAWN_RUNS + _EXPECTED_SPLIT_POINTS      # 109
 _EXPECTED_COMPONENTS = 59
 _EXPECTED_ACTUATORS = 23
 
@@ -142,6 +157,151 @@ def check_decode(scene):
           all(c.category for c in scene.components))
     check("scene bounds are non-degenerate",
           scene.bounds()[2] > scene.bounds()[0] and scene.bounds()[3] > scene.bounds()[1])
+
+
+def _parents(pipes):
+    """{drawn run id: [its pieces, in order]}. An uncut run has one piece."""
+    groups: dict[str, list] = {}
+    for pipe in pipes:
+        groups.setdefault(pipe.id.split("#")[0], []).append(pipe)
+    return groups
+
+
+def _polyline_length(stroke):
+    return sum(math.dist(a, b) for a, b in zip(stroke.points, stroke.points[1:]))
+
+
+def check_pipe_splitting(scene):
+    """No pipe may pass THROUGH a junction, and cutting it must change nothing else.
+
+    pnid_flow gives every scene POINT a potential and orients each pipe from its
+    lower-potential END to its higher one. A junction landing in the middle of a
+    drawn run is therefore never consulted about that run's direction, and the
+    whole line gets one arrow -- wrong exactly when gas enters from both ends
+    and leaves through the tee, which is what the run above VRV and VP does
+    whenever VP is pulling on it (see check_vp_tee_direction).
+
+    So the decode cuts such runs at their tees. Everything here is about the
+    cut being invisible: same ink, same connectivity, no slivers.
+    """
+    print("pipe splitting")
+    drawn = pnid_scene.load(split=False)
+    check("the export draws 105 runs", len(drawn.pipes) == _EXPECTED_DRAWN_RUNS,
+          f"got {len(drawn.pipes)}")
+    check("splitting leaves 109 pipes", len(scene.pipes) == _EXPECTED_PIPES,
+          f"got {len(scene.pipes)}")
+
+    pieces = _parents(scene.pipes)
+    cut = {run: parts for run, parts in pieces.items() if len(parts) > 1}
+    check("4 straight runs pass through a tee", len(cut) == _EXPECTED_SPLIT_RUNS,
+          f"got {sorted(cut)}")
+    check("...cut at 4 junctions in all",
+          sum(len(parts) - 1 for parts in cut.values()) == _EXPECTED_SPLIT_POINTS,
+          f"got {sum(len(parts) - 1 for parts in cut.values())}")
+    check("an uncut run keeps its id unchanged",
+          all("#" not in pipe.id for run, parts in pieces.items()
+              if len(parts) == 1 for pipe in parts))
+    check("piece ids stay unique", len({p.id for p in scene.pipes}) == len(scene.pipes))
+
+    # ARCS ARE NEVER CUT, on the operator's instruction, and neither kind in
+    # this drawing needs it. The two r=20 semicircles are LINE HOPS -- the
+    # convention for one line crossing another WITHOUT connecting -- and carry
+    # no junction at all. The two r=340 semicircles are the chamber's own wall,
+    # whose interior junctions are the four nozzles where feed lines land;
+    # those connect through junction snapping in pnid_flow, not through a cut,
+    # and a vessel wall has no transport along it to give a direction to.
+    curved = {run for run, parts in cut.items() if any(p.is_arc for p in parts)}
+    check("no arc is ever cut", not curved, f"got {sorted(curved)}")
+    check("all four arcs survive whole",
+          len([p for p in scene.pipes if p.is_arc]) == 4,
+          "the two chamber semicircles and the two line hops")
+
+    # -- no STRAIGHT run passes through a junction any more -------------------
+    by_id = {p.id: p for p in scene.pipes}
+    crossing = []
+    for point_id, pipe_id in pnid_scene.junctions(scene):
+        pipe = by_id[pipe_id]
+        if pipe.is_arc:
+            continue            # deliberately left whole; see above
+        gap = min(math.dist(scene.points[point_id], scene.points[end])
+                  for end in (pipe.start_id, pipe.end_id))
+        if gap > pnid_scene.JUNCTION_TOL:
+            crossing.append((point_id, pipe_id))
+    check("no straight run passes through a junction", not crossing,
+          f"still crossed: {crossing}")
+    check("what junctions() still reports is duplicate points, and it still must",
+          len(pnid_scene.junctions(scene)) > 0,
+          "the export butts runs end to end at two ids on one coordinate; "
+          "those cannot be split without making a zero-length pipe")
+
+    # -- idempotent, and no slivers ------------------------------------------
+    again = pnid_scene.split_at_junctions(scene.pipes, scene.points)
+    check("splitting an already-split scene changes nothing",
+          [p.id for p in again] == [p.id for p in scene.pipes],
+          f"grew to {len(again)}")
+    new = [p for p in scene.pipes if "#" in p.id]
+    shortest = min(math.dist(scene.points[p.start_id], scene.points[p.end_id])
+                   for p in new)
+    check("no piece is near-zero-length", shortest > pnid_scene.JUNCTION_TOL,
+          f"shortest piece is {shortest:g} units")
+
+    # -- the ink is the same -------------------------------------------------
+    original = {p.id: p for p in drawn.pipes}
+    seams = welded = ends_on_points = 0
+    worst_length = worst_radial = 0.0
+    for run, parts in cut.items():
+        parent = original[run]
+        check(f"{run}: the pieces span the whole run",
+              parts[0].start_id == parent.start_id and parts[-1].end_id == parent.end_id,
+              f"{parts[0].start_id}..{parts[-1].end_id} vs "
+              f"{parent.start_id}..{parent.end_id}")
+        for before, after in zip(parts, parts[1:]):
+            seams += 1
+            # EXACT equality, not "close": two nearly-equal vertices leave a
+            # hairline of background showing through at the joint.
+            welded += (before.stroke.end == after.stroke.start
+                       and before.end_id == after.start_id)
+        for piece in parts:
+            ends_on_points += (piece.stroke.start == scene.points[piece.start_id]
+                               and piece.stroke.end == scene.points[piece.end_id])
+        length = sum(_polyline_length(p.stroke) for p in parts)
+        worst_length = max(worst_length,
+                           abs(length - _polyline_length(parent.stroke)))
+        if parent.arc is not None:
+            cx, cy, radius, _start, _sweep = parent.arc
+            check(f"{run}: every piece keeps the parent's circle",
+                  all(p.arc is not None and p.arc[:3] == (cx, cy, radius)
+                      for p in parts),
+                  f"got {[p.arc[:3] if p.arc else None for p in parts]}")
+            check(f"{run}: the pieces' sweeps add up to the parent's",
+                  abs(sum(p.arc[4] for p in parts) - parent.arc[4]) < 1e-9,
+                  f"got {sum(p.arc[4] for p in parts)} vs {parent.arc[4]}")
+            worst_radial = max(worst_radial,
+                               max(abs(math.dist((x, y), (cx, cy)) - radius)
+                                   for p in parts for x, y in p.stroke.points))
+
+    check("every seam is a single shared vertex", welded == seams,
+          f"{seams - welded} of {seams} seams left a gap")
+    check("every piece ends on its own points' coordinates",
+          ends_on_points == sum(len(p) for p in cut.values()))
+    check("the pieces draw the same length of pipe as the run did",
+          worst_length < 0.1, f"worst run differs by {worst_length:g} units")
+    check("no split piece is curved, so no curvature was re-derived",
+          worst_radial == 0.0,
+          "arcs are never cut; see pnid_scene.split_at_junctions")
+
+    # The real invariant now that arcs are left whole: they must come out of a
+    # split scene byte-for-byte identical to an unsplit one. A vessel wall or a
+    # line hop that shifted even slightly would be a rendering regression with
+    # no flow meaning at all.
+    drawn_arcs = {p.id: p for p in pnid_scene.load(split=False).pipes if p.is_arc}
+    split_arcs = {p.id: p for p in scene.pipes if p.is_arc}
+    check("splitting leaves every arc untouched",
+          set(drawn_arcs) == set(split_arcs)
+          and all(split_arcs[i].arc == drawn_arcs[i].arc
+                  and split_arcs[i].stroke.points == drawn_arcs[i].stroke.points
+                  for i in drawn_arcs),
+          f"{sorted(set(drawn_arcs) ^ set(split_arcs))} differ")
 
 
 def check_actuator_cover(scene, hardware):
@@ -1138,12 +1298,152 @@ def check_flow_direction(network):
           not state.pipe_directions, f"got {sorted(state.pipe_directions)}")
 
 
+def check_split_preserves_segments(network):
+    """Cutting a run at its tees must not move ONE point between segments.
+
+    Two pieces meeting at the junction share that point id, so union-find joins
+    them there exactly as the implicit-junction union used to. That is the whole
+    argument for the split being safe, and it is cheap to prove rather than
+    assert: decode the same file with `split=False` and compare the partitions.
+    Only the direction granularity is allowed to change.
+
+    Segment NUMBERS are not compared -- they are an enumeration of union-find
+    roots, and the roots move when the union order does. Membership is the claim.
+    """
+    print("split preserves connectivity")
+    drawn = pnid_flow.FlowNetwork(pnid_scene.load(split=False))
+
+    def partition(net):
+        groups: dict[int, set] = {}
+        for point, segment in net.segment_of_point.items():
+            groups.setdefault(segment, set()).add(point)
+        return sorted(sorted(members) for members in groups.values())
+
+    split_partition, drawn_partition = partition(network), partition(drawn)
+    check("the segment count is unchanged",
+          len(split_partition) == len(drawn_partition),
+          f"{len(drawn_partition)} drawn vs {len(split_partition)} split")
+    check("every segment holds exactly the points it held before",
+          split_partition == drawn_partition,
+          "splitting is only allowed to change direction granularity")
+    check("every pipe still lands in a segment",
+          len(network.segment_of_pipe) == len(network.scene.pipes))
+    check("both pieces of a cut run share their segment",
+          all(len({network.segment_of_pipe[p.id] for p in parts}) == 1
+              for parts in _parents(network.scene.pipes).values()),
+          "a run cannot be cut into two different pipe networks")
+
+
+def _run_above_vp(scene):
+    """(tee point id, [pipes]) for the horizontal run above VRV and VP.
+
+    Derived from the drawing, not named: the run is the horizontal line at the
+    y nearest ABOVE the VRV/VP line that reaches across between them (y grows
+    downward, so "nearest above" is the largest such y), and the tee is the
+    point on it that a non-horizontal branch leaves -- the branch that drops to
+    VP's suction. Both are found the same way whether or not the run has been
+    split, which is what lets the direction check below be run against either.
+    """
+    vp = next(c for c in scene.components if c.tag == "VP")
+    vrv = next(c for c in scene.components if c.tag == "VRV")
+    lo, hi = sorted((vrv.x, vp.x))
+    rows: dict[float, list] = {}
+    for pipe in scene.pipes:
+        a, b = scene.points[pipe.start_id], scene.points[pipe.end_id]
+        if pipe.is_arc or abs(a[1] - b[1]) > 1e-6 or a[1] >= vp.y:
+            continue
+        if max(a[0], b[0]) < lo or min(a[0], b[0]) > hi:
+            continue
+        rows.setdefault(a[1], []).append(pipe)
+    y = max(rows)
+    run = rows[y]
+    on_run = {p.id for p in run}
+    tee = next(point_id for point_id, (x, py) in scene.points.items()
+               if abs(py - y) < 1e-6 and lo < x < hi
+               and any(p.id not in on_run and point_id in (p.start_id, p.end_id)
+                       for p in scene.pipes))
+    return tee, run
+
+
+def check_vp_tee_direction(network):
+    """The operator's report, on the real graph: the run above VRV and VP.
+
+    "when VP is on, flow from the left should be heading right towards the VP,
+    but flow from the right should be heading left towards the VP."
+
+    That is impossible to draw while the run is ONE pipe: pnid_flow orients a
+    pipe from one of its endpoints to the other, so the tee in the middle -- the
+    one that drops to VP -- never gets a say, and the whole 1540-unit line gets
+    a single arrow. Before the split it pointed at x=540 while evacuating and at
+    x=2080 with VP alone; both are AWAY from the tee, i.e. gas drawn running
+    past the vacuum pump's own branch instead of into it.
+
+    The two halves of the operator's sentence are pinned in the two
+    configurations where the solver commits to an answer, plus the invariant
+    that covers all the rest: while VP is pulling on this run, no piece of it is
+    ever animated flowing away from the tee.
+    """
+    print("flow direction at the VP tee")
+    scene = network.scene
+    tee, run = _run_above_vp(scene)
+    tee_x = scene.points[tee][0]
+    check("the run above VRV and VP is cut in two at the tee that drops to VP",
+          len(run) == 2 and all(tee in (p.start_id, p.end_id) for p in run),
+          f"got {[p.id for p in run]}, tee {tee} at x={tee_x}")
+
+    left = min(run, key=lambda p: min(scene.points[p.start_id][0],
+                                      scene.points[p.end_id][0]))
+    right = max(run, key=lambda p: max(scene.points[p.start_id][0],
+                                       scene.points[p.end_id][0]))
+
+    def toward_tee(state, pipe):
+        """True/False/None: is `pipe` animated running at the tee?"""
+        direction = state.pipe_directions.get(pipe.id)
+        if direction is None or pipe.id not in state.pipes:
+            return None
+        head = pipe.end_id if direction else pipe.start_id
+        tail = pipe.start_id if direction else pipe.end_id
+        return abs(scene.points[head][0] - tee_x) < abs(scene.points[tail][0] - tee_x)
+
+    # HALF ONE: gas reaching the run from the LEFT. VP running with everything
+    # else shut leaves this whole run as one pocket emptying into the pump, and
+    # the left-hand piece has to run rightward, at the tee.
+    state, _tags = _flowing(network, ["VP"])
+    check("VP alone lights the whole run above it",
+          all(p.id in state.pipes for p in run), f"got {sorted(state.pipes)}")
+    check("gas from the LEFT heads right, toward the VP tee",
+          toward_tee(state, left) is True,
+          f"got {state.pipe_directions.get(left.id)} for {left.id}")
+
+    # HALF TWO: gas reaching it from the RIGHT. Evacuating drains the chamber
+    # into the left end through MP32 and the manifold into the right end through
+    # MVV, so the right-hand piece has to run leftward, at the same tee.
+    state, _tags = _flowing(network, ["VP", "MVV", "MPIV"])
+    check("EVACUATE lights the whole run above VP",
+          all(p.id in state.pipes for p in run), f"got {sorted(state.pipes)}")
+    check("gas from the RIGHT heads left, toward the VP tee",
+          toward_tee(state, right) is True,
+          f"got {state.pipe_directions.get(right.id)} for {right.id}")
+
+    # ...and the invariant behind both. Sampled over the configurations an
+    # operator actually reaches for rather than proved, but a single arrow
+    # pointing away from a running pump's own branch is the whole bug report.
+    wrong = []
+    for opens in ([], ["MVV"], ["MVV", "MPIV"], ["MPIV"], ["VRV"], ["MVV", "VRV"],
+                  ["MPIV", "MVV", "VRV"], ["MPIV", "PVV"], ["MP32"], ["GIV", "MVV"]):
+        state, _tags = _flowing(network, ["VP", *opens])
+        wrong += [(tuple(opens), p.id) for p in run if toward_tee(state, p) is False]
+    check("no piece of the run ever points away from a running VP", not wrong,
+          f"pointed away in {wrong}")
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     hardware = _hardware()
     scene = pnid_scene.load()
 
     check_decode(scene)
+    check_pipe_splitting(scene)
     check_actuator_cover(scene, hardware)
     check_tag_collision(scene, hardware)
     check_arc_flattening()
@@ -1155,12 +1455,14 @@ def main():
     check_actuation_states(app)
 
     network = pnid_flow.FlowNetwork(scene)
+    check_split_preserves_segments(network)
     check_flow_topology(network)
     check_flow_scenarios(network)
     check_flow_mixing_loop(network)
     check_flow_travel(network)
     check_flow_acknowledgement(network)
     check_flow_direction(network)
+    check_vp_tee_direction(network)
 
     print()
     if _failures:

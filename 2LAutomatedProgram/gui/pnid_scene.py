@@ -50,6 +50,15 @@ exists to be diffed against this module's output.
 
 y increases downward (screen convention), so there is no axis flip anywhere.
 
+PIPES ARE NOT HANDED BACK EXACTLY AS DRAWN, and that is the one place this
+module departs from "if it isn't in the JSON, it isn't drawn". A drawn run that
+passes THROUGH a tee is cut into pieces at that tee, because a run can only be
+oriented from one of its own endpoints to the other and a junction it merely
+crosses could never turn it round. The pieces are the same ink in the same
+place; only the granularity of the pipe LIST changes, and the connectivity
+partition is provably identical. See split_at_junctions, and `decode(split=False)`
+for the pipes exactly as drawn.
+
 Arcs are flattened to polylines here rather than handed to Qt as arc segments.
 That is not laziness: Qt's arcTo() angle convention interacts with the scene's
 y-down axis in a way that is easy to get subtly backwards, whereas the DXF
@@ -256,6 +265,26 @@ def arc_geometry(x1, y1, x2, y2, bulge):
     return (cx, cy, abs(signed_radius), start, theta)
 
 
+def sample_arc(geometry, start_point, end_point) -> Stroke:
+    """Sample arc `geometry` into a polyline with the given exact endpoints.
+
+    The interior vertices are sampled on the circle; the two ends are copied
+    verbatim from the caller, so no rounding can open a visible gap at a joint.
+    That distinction matters for a SPLIT arc (see split_at_junctions): the join
+    is the junction point's own coordinate, which sits a fraction of a unit off
+    the true circle, and using it verbatim is what keeps the arc piece welded to
+    the feed line that lands there.
+    """
+    cx, cy, radius, start, sweep = geometry
+    steps = max(2, int(round(_ARC_SEGMENTS_PER_PI * abs(sweep) / math.pi)))
+    pts = [start_point]
+    for i in range(1, steps):
+        a = start + sweep * (i / steps)
+        pts.append((cx + radius * math.cos(a), cy + radius * math.sin(a)))
+    pts.append(end_point)
+    return Stroke(tuple(pts))
+
+
 def flatten_arc(x1, y1, x2, y2, bulge) -> Stroke | None:
     """Sample a bulge arc into a polyline whose ends are EXACTLY the arc's own
     endpoints (the interior vertices are sampled on the circle, the ends are
@@ -263,26 +292,27 @@ def flatten_arc(x1, y1, x2, y2, bulge) -> Stroke | None:
     geom = arc_geometry(x1, y1, x2, y2, bulge)
     if geom is None:
         return None
-    cx, cy, radius, start, sweep = geom
-    steps = max(2, int(round(_ARC_SEGMENTS_PER_PI * abs(sweep) / math.pi)))
-    pts = [(x1, y1)]
-    for i in range(1, steps):
-        a = start + sweep * (i / steps)
-        pts.append((cx + radius * math.cos(a), cy + radius * math.sin(a)))
-    pts.append((x2, y2))
-    return Stroke(tuple(pts))
+    return sample_arc(geom, (x1, y1), (x2, y2))
 
 
 # -- loading -----------------------------------------------------------------
-def load(path=None) -> PnidScene:
+def load(path=None, *, split=True) -> PnidScene:
     """Decode the P&ID export at `path` (default config/Automated2L.pnid.json)."""
     path = Path(path) if path else DEFAULT_PNID_PATH
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
-    return decode(doc, source_path=path)
+    return decode(doc, source_path=path, split=split)
 
 
-def decode(doc, *, source_path=DEFAULT_PNID_PATH) -> PnidScene:
+def decode(doc, *, source_path=DEFAULT_PNID_PATH, split=True) -> PnidScene:
+    """Decode an export. `split=False` yields the pipes AS DRAWN.
+
+    Nothing in the application passes `split=False`; it exists so
+    check_schematic_panel.py can prove that splitting leaves the connectivity
+    partition byte-for-byte unchanged, which is the one property the split is
+    not allowed to disturb. Drawn runs pass through tees, so a scene decoded
+    that way orients those runs wrongly -- see split_at_junctions.
+    """
     scene = doc["scene"]
     scale = doc.get("componentScale", 1)          # trap 4
     points = {p["id"]: (float(p["x"]), float(p["y"])) for p in scene["points"]}
@@ -301,11 +331,19 @@ def decode(doc, *, source_path=DEFAULT_PNID_PATH) -> PnidScene:
         pipes.append(Pipe(arc["id"], arc["startId"], arc["endId"], stroke, is_arc=True,
                           arc=arc_geometry(a[0], a[1], b[0], b[1], arc["bulge"])))
 
+    # No drawn run may pass THROUGH a tee: a pipe is oriented from one of its
+    # endpoints to the other, so a junction it merely crosses can never turn it
+    # round. See split_at_junctions.
+    drawn = len(pipes)
+    if split:
+        pipes = split_at_junctions(pipes, points)
+
     components = [_decode_component(c, scale) for c in scene.get("components", [])]
 
-    logger.info("Loaded P&ID %s: %d points, %d pipe runs, %d components (%d actuators)",
-                path_name(source_path), len(points), len(pipes), len(components),
-                sum(1 for c in components if c.is_actuator))
+    logger.info("Loaded P&ID %s: %d points, %d drawn runs -> %d pipes, "
+                "%d components (%d actuators)",
+                path_name(source_path), len(points), drawn, len(pipes),
+                len(components), sum(1 for c in components if c.is_actuator))
     return PnidScene(points=points, pipes=pipes, components=components,
                      component_scale=scale, source_path=Path(source_path))
 
@@ -462,7 +500,15 @@ def junctions(scene: PnidScene, tol: float = JUNCTION_TOL) -> list[tuple[str, st
     Returns (point_id, pipe_id) pairs for the caller to union together. This
     function only reports geometry; it does not mutate the scene, so what it
     infers stays visible and checkable (see check_schematic_panel.py, which
-    pins the count and the four chamber joins by name).
+    pins the count).
+
+    WHAT IS LEFT TO REPORT once a scene has been through split_at_junctions:
+    only the joins that could not be expressed as a split. A junction in the
+    MIDDLE of a run becomes an endpoint of two shorter runs and is no longer
+    interior to anything; what remains is the DUPLICATE POINTS, two separate
+    ids at one coordinate where the export butts two runs end to end. Splitting
+    there would mean a zero-length pipe, so those stay implicit unions -- which
+    is why this still runs on a split scene and still matters.
     """
     found: list[tuple[str, str]] = []
     for point_id, position in scene.points.items():
@@ -478,3 +524,189 @@ def junctions(scene: PnidScene, tol: float = JUNCTION_TOL) -> list[tuple[str, st
             if distance is not None and distance <= tol:
                 found.append((point_id, pipe.id))
     return found
+
+
+# -- splitting a run at its tees ---------------------------------------------
+# WHY A PIPE MAY NOT PASS THROUGH A JUNCTION.
+#
+# gui/pnid_flow.py gives every scene POINT a potential and then orients each
+# pipe from its lower-potential end to its higher one. It only ever looks up
+# `pipe.start_id` and `pipe.end_id`, so a junction landing in the MIDDLE of a
+# drawn line never gets a say in that line's direction, and the whole run is
+# drawn flowing one way.
+#
+# That is wrong precisely when gas enters a run from BOTH ends and leaves
+# through a tee in the middle -- which is exactly what the horizontal run above
+# VRV and VP does while the vacuum pump is on: the chamber feeds it from the
+# left through MP32 and the manifold feeds it from the right through MVV, and
+# both should be drawn converging on the drop to VP. Drawn as one line it gets
+# one arrow, and half the run animates backwards.
+#
+# The fix is granularity, not a new rule: make the junction an ENDPOINT of two
+# shorter pipes and each half is oriented on its own by the machinery that
+# already exists. Nothing downstream needs to know it happened.
+#
+# What splitting must NOT change is CONNECTIVITY. Two pieces meeting at the
+# junction share that point id, so union-find puts them in the same segment
+# exactly as the implicit-junction union used to; only the direction granularity
+# moves. check_schematic_panel.py asserts the segment count and membership are
+# untouched.
+#
+# `junctions()` above deliberately still runs afterwards, and still matters:
+# what it reports on a split drawing is the residue this function refuses to
+# act on -- DUPLICATE POINTS, two ids at the same coordinate, which the export
+# uses in nine places where two runs butt end to end. Splitting there would make
+# a zero-length pipe, so they stay implicit unions.
+
+#: A junction closer than this to an end of the run it sits on is that end,
+#: drawn twice. Splitting there would emit a zero-length piece; joining the ids
+#: is `junctions()`'s job instead. Held at the junction tolerance itself: a
+#: point that close to an endpoint would have been snapped to it by any honest
+#: reading of the drawing.
+_MIN_PIECE = JUNCTION_TOL
+
+
+def _arc_fraction(geometry, position, tol):
+    """Where `position` sits along an arc, as a fraction of its sweep, or None.
+
+    Measured against the TRUE circle for the same reason _point_on_arc is: on
+    the 340-unit chamber the flattened chords sag a whole unit inward, so a real
+    junction measured against the polyline looks like a miss.
+    """
+    cx, cy, radius, start, sweep = geometry
+    px, py = position
+    if not sweep or abs(math.hypot(px - cx, py - cy) - radius) > tol:
+        return None
+    delta = (math.atan2(py - cy, px - cx) - start) % (2 * math.pi)
+    if sweep < 0:
+        delta -= 2 * math.pi
+    fraction = delta / sweep
+    return fraction if 0.0 <= fraction <= 1.0 else None
+
+
+def _line_fraction(a, b, position, tol):
+    """Where `position` sits along the segment a->b, as a fraction, or None."""
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    length_sq = dx * dx + dy * dy
+    if length_sq == 0.0:
+        return None
+    fraction = ((position[0] - ax) * dx + (position[1] - ay) * dy) / length_sq
+    if not 0.0 <= fraction <= 1.0:
+        return None
+    foot = (ax + fraction * dx, ay + fraction * dy)
+    if math.hypot(position[0] - foot[0], position[1] - foot[1]) > tol:
+        return None
+    return fraction
+
+
+def _interior_points(pipe, points, tol):
+    """[(fraction, point_id)] for the points that sit strictly INSIDE `pipe`.
+
+    Ordered along the run, with the two guards that keep splitting safe:
+    anything within `_MIN_PIECE` of either end is a duplicate of that end rather
+    than a tee, and two junctions landing on the same spot are counted once --
+    both would otherwise produce a zero-length piece.
+    """
+    head, tail = points[pipe.start_id], points[pipe.end_id]
+    span = (abs(pipe.arc[2] * pipe.arc[4]) if pipe.arc is not None
+            else math.hypot(tail[0] - head[0], tail[1] - head[1]))
+    if span <= 2 * _MIN_PIECE:
+        return []
+    margin = _MIN_PIECE / span
+
+    hits: list[tuple[float, str]] = []
+    for point_id, position in points.items():
+        if point_id in (pipe.start_id, pipe.end_id):
+            continue
+        if pipe.arc is not None:
+            fraction = _arc_fraction(pipe.arc, position, tol)
+        else:
+            fraction = _line_fraction(head, tail, position, tol)
+        if fraction is None or not margin <= fraction <= 1.0 - margin:
+            continue
+        hits.append((fraction, point_id))
+
+    hits.sort()
+    kept: list[tuple[float, str]] = []
+    for fraction, point_id in hits:
+        if kept and (fraction - kept[-1][0]) * span <= _MIN_PIECE:
+            continue          # a duplicate of the junction we already split at
+        kept.append((fraction, point_id))
+    return kept
+
+
+def _split_pipe(pipe, points, interior):
+    """`pipe` cut into len(interior) + 1 pieces, in order along the run.
+
+    Piece ids are the original id with a `#n` suffix, so a pipe that was never
+    split keeps its id exactly and nothing has to be renamed when the drawing is
+    re-exported without that tee.
+
+    Every piece ENDS on the scene coordinates of its own two point ids, never on
+    a recomputed position -- that is what guarantees the seam is a shared vertex
+    rather than two nearly-equal ones with a hairline of background between.
+    For an arc the curvature is carried across by slicing the SWEEP rather than
+    by re-deriving a bulge from the new chord, so each piece bends exactly as the
+    parent did and the pieces still read as one circle.
+    """
+    ids = [pipe.start_id] + [point_id for _f, point_id in interior] + [pipe.end_id]
+    fractions = [0.0] + [f for f, _p in interior] + [1.0]
+    pieces = []
+    for index in range(len(ids) - 1):
+        head_id, tail_id = ids[index], ids[index + 1]
+        head, tail = points[head_id], points[tail_id]
+        if pipe.arc is None:
+            pieces.append(Pipe(f"{pipe.id}#{index}", head_id, tail_id,
+                               Stroke((head, tail))))
+            continue
+        cx, cy, radius, start, sweep = pipe.arc
+        geometry = (cx, cy, radius,
+                    start + sweep * fractions[index],
+                    sweep * (fractions[index + 1] - fractions[index]))
+        pieces.append(Pipe(f"{pipe.id}#{index}", head_id, tail_id,
+                           sample_arc(geometry, head, tail),
+                           is_arc=True, arc=geometry))
+    return pieces
+
+
+def split_at_junctions(pipes, points, tol: float = JUNCTION_TOL) -> list[Pipe]:
+    """`pipes`, with every straight run that passes THROUGH a junction cut there.
+
+    Splitting exists for ONE reason: direction. gui/pnid_flow.py orients a pipe
+    from its lower-potential endpoint to its higher one, so a tee landing in
+    the MIDDLE of a drawn run is never consulted and the whole run gets a
+    single arrow -- wrong whenever gas enters from both ends and leaves through
+    the tee, which is every converging junction on the way to the vacuum pump.
+    Cutting at the junction makes it an endpoint of two independently
+    orientable pieces.
+
+    ARCS ARE DELIBERATELY LEFT WHOLE, on the operator's instruction, and
+    neither kind of arc in this drawing needs cutting:
+
+      the two r=20 semicircles are LINE HOPS -- the drawing convention for one
+      line crossing another WITHOUT connecting. At (540,100) a horizontal run
+      passes straight through while the vertical is broken either side and
+      bridged by the arc. They carry no junctions at all (the crossing has no
+      shared point, which is precisely how the drawing says "no connection"),
+      so they were never candidates and nothing here changes that.
+
+      the two r=340 semicircles are the CHAMBER's own wall. Their interior
+      junctions are the four nozzles where feed lines land on the vessel. Those
+      are real connections, but they do not need a cut to work: connectivity
+      comes from junction snapping in pnid_flow, not from splitting, so the
+      segment graph is identical either way. Direction along a vessel wall is
+      not a claim worth making -- gas arriving at a nozzle enters the CHAMBER,
+      it does not travel around the shell to get there -- so cutting the wall
+      into arcs that each get their own arrow would animate a transport that
+      is not happening.
+
+    Idempotent: a split pipe's junctions are its own endpoints, and endpoints
+    are never interior, so re-running this changes nothing.
+    """
+    result: list[Pipe] = []
+    for pipe in pipes:
+        interior = [] if pipe.arc else _interior_points(pipe, points, tol)
+        result.extend(_split_pipe(pipe, points, interior) if interior else [pipe])
+    return result
