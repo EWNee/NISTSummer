@@ -1287,9 +1287,27 @@ def check_flow_direction(network):
         hardware[label]._elevated = True
     state = network.solve(hardware)
     check("the mixing loop is lit", state.pipes)
-    check("...but no pipe in it is given a direction", not state.pipe_directions,
-          f"got {sorted(state.pipe_directions)} -- a closed loop has no net "
-          f"direction, and the pump's outlet/inlet naming is arbitrary")
+    # It is also DIRECTED, which it did not used to be. The old rule here was
+    # that a closed loop has no net direction because the pump's outlet/inlet
+    # naming is arbitrary. It is not arbitrary -- an inline pump is oriented
+    # suction -> discharge from the symbol's own port order (see
+    # pnid_flow._orient_inline_pumps) -- and a mixing loop that lights every
+    # pipe while animating none of them is exactly what the operator reported
+    # as "no flow showing". The pump MAKES the pressure difference, so the
+    # arrow round the ring is its nameplate.
+    check("...and it is directed, because the pump says which way round",
+          state.pipe_directions,
+          "a lit loop with no arrows is what 'no flow showing' looked like")
+    pump = next(d for d in network.devices if d.tag == "MP")
+    check("MP is oriented suction -> discharge",
+          pump.flow_from is not None and pump.flow_to is not None,
+          "an unoriented pump leaves the ring ambiguous both ways round")
+    out_of = [_runs_toward(state, pipe, pump.port_points[pump.flow_to])
+              for pipe in _pipes_at(network, pump.port_points[pump.flow_to])]
+    into = [_runs_toward(state, pipe, pump.port_points[pump.flow_from])
+            for pipe in _pipes_at(network, pump.port_points[pump.flow_from])]
+    check("gas leaves the discharge", out_of and not any(out_of), f"got {out_of}")
+    check("...and returns to the suction", into and all(into), f"got {into}")
 
     state, _tags = _flowing(network, ["SPTV"])
     leg = network.sensing_legs[0] if network.sensing_legs else None

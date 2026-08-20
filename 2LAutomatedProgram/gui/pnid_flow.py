@@ -310,10 +310,12 @@ judged with ITSELF cut out of the graph: gas runs a -> b only if gas can reach
 `a` at a rank above what `b` can get away to, without coming back through this
 same device.
 
-The ranks used for that are the solve's own, less the pump DRIVERS. A driven
-pump is modelled as a pressure difference so its loop lights up, but which of
-MP's two ports is called the outlet is arbitrary, so a direction read off it
-would be a coin flip dressed up as an answer. VP's discharge is the exception
+The ranks used for that are the solve's own, INCLUDING the pump drivers. A
+driven pump is modelled as a pressure difference so its loop lights up, and
+that difference points: _orient_inline_pumps reads an inline pump's
+suction -> discharge off the symbol's own port order, so the arrow round a
+mixing loop is the pump's nameplate rather than a coin flip. VP's discharge is
+the exception
 and does not go through this test at all: a running pump's direction is a fact
 about the pump, not something to be inferred from the pressures it is working
 against, so _driven_discharge orients that one edge itself.
@@ -634,6 +636,7 @@ class FlowNetwork:
 
         # All three read self.devices, so they run once every symbol is in.
         self._derive_room_vents()
+        self._orient_inline_pumps()
         self._derive_relief_inlets()
         self._derive_sensing_legs()
 
@@ -759,6 +762,63 @@ class FlowNetwork:
                 device.port_points, flow_from=suction_name, flow_to=exhaust_name)
             self.pump_sinks.setdefault(device.ports[suction_name], set()).add(device.tag)
             self.pump_discharge[device.tag] = (device.ports[suction_name], exhaust)
+
+    def _orient_inline_pumps(self):
+        """Give an INLINE pump (one with no room vent) its suction -> discharge
+        direction, the way _derive_room_vents gives a vented one its.
+
+        WHY THIS IS NEEDED. A pump was left bidirectional unless a bare exhaust
+        leg identified its outlet, and the mixing pump has no bare leg -- both
+        its ports are inside the loop. `_pump_driven_pairs` already ranks that
+        loop correctly (the pump's outlet a step above atmosphere, its inlet a
+        step below), so the loop LIGHTS; but with a bidirectional edge through
+        the pump, gas can go round the ring either way, both orientations
+        survive `_pipe_carries`, and they cancel to no arrow anywhere. Running
+        the mixing loop lit eighteen pipes and animated none of them.
+
+        The old reasoning for leaving it alone -- "a closed loop is symmetric,
+        so which side is called the outlet does not change which pipes light
+        up" -- is true of LIGHTING and false of DIRECTION, which is the whole
+        question here. A pump is the least ambiguous thing in the drawing: it
+        is the one component that MAKES the pressure difference, so the arrow
+        round a mixing loop is not a coin flip, it is the pump's own nameplate.
+
+        THE RULE: a pump's first port is its inlet and its second its
+        discharge, which is the symbol's own port order and so survives however
+        the symbol is rotated on the sheet. Two independent things corroborate
+        it in this drawing. VP's suction/exhaust, derived quite separately from
+        which port has a bare leg, comes out as port0 -> port1. And
+        `_pump_driven_pairs` already ranks the second port high and the first
+        low, which is where the mixing loop's pressures were already being put
+        before anything here had an opinion about arrows.
+
+        Cross-checked against geometry rather than trusted: the operator states
+        that MP draws on its LEFT and discharges to its RIGHT, so the inlet
+        should be the port with the smaller x. That is a fact about how this
+        sheet is drawn, not a rule (a pump rotated on some future sheet would
+        break it), so a disagreement is LOGGED rather than obeyed -- it means a
+        re-export has renumbered the ports and the port-order rule above needs
+        re-checking against the drawing.
+        """
+        for index, device in enumerate(self.devices):
+            if device.category not in _PUMPS or len(device.ports) != 2:
+                continue
+            if device.tag in self.pump_discharge:
+                continue            # vented: already oriented by its bare leg
+            inlet, outlet = list(device.ports)[:2]
+            self.devices[index] = Device(
+                device.id, device.tag, device.category, device.ports,
+                device.port_points, flow_from=inlet, flow_to=outlet)
+
+            inlet_point = self.scene.points.get(device.port_points.get(inlet))
+            outlet_point = self.scene.points.get(device.port_points.get(outlet))
+            if inlet_point and outlet_point and inlet_point[0] > outlet_point[0]:
+                logger.error(
+                    "P&ID flow: %s's first port (%s) is drawn to the RIGHT of "
+                    "its second (%s), so port order and the sheet disagree "
+                    "about which side draws. Arrows round its loop may be "
+                    "backwards; re-check the symbol's ports after this export.",
+                    device.tag, inlet, outlet)
 
     def _derive_relief_inlets(self):
         """Find the check valves whose upstream side is the open room.
@@ -1235,13 +1295,20 @@ class FlowNetwork:
         if self.chamber is not None:
             rank_floating(self.chamber, may_source=True, may_sink=True)
 
-        # The inline pump's driver pair. These are the ONLY ranks in the whole
+        # The inline pump's driver pair. These are the only ranks in the whole
         # model that do not describe a pressure anything actually sits at --
-        # they exist to make a closed recirculating loop light up at all -- so
-        # they are also the only ones held back from the direction pass below.
-        # Which of MP's two ports is called the outlet is arbitrary, and an
-        # arrow read off an arbitrary choice is a coin flip dressed up as an
-        # answer.
+        # they exist to make a closed recirculating loop light up at all.
+        #
+        # They are used for DIRECTION too, which they did not used to be. The
+        # old reasoning was that which of MP's two ports is called the outlet
+        # is arbitrary, so an arrow read off it would be a coin flip. It is not
+        # arbitrary: _orient_inline_pumps gives an inline pump its
+        # suction -> discharge direction from the symbol's own port order, and
+        # the pump is the one component in the drawing that MAKES the pressure
+        # difference. Holding these back left the mixing loop lighting eighteen
+        # pipes with no arrow on any of them, because a ring with a
+        # bidirectional pump in it survives the detour test both ways round and
+        # cancels to nothing.
         driven_sources = dict(sources)
         driven_sinks = dict(sinks)
         for high, low in self._pump_driven_pairs(hardware, edges):
@@ -1285,14 +1352,15 @@ class FlowNetwork:
         highlighted = carrying | {segment for leg in sensing
                                   for segment in (leg.segment, leg.far_segment)}
 
-        oriented = self._oriented_edges(edges, sources, sinks,
+        oriented = self._oriented_edges(edges, driven_sources, driven_sinks,
                                         real_sources, real_sinks) + discharge
 
         return FlowState(
             segments=highlighted,
             pipes={pid for pid, seg in self.segment_of_pipe.items()
                    if seg in highlighted},
-            pipe_directions=self._pipe_directions(carrying, oriented, sources, sinks),
+            pipe_directions=self._pipe_directions(carrying, oriented, sources,
+                                                  sinks, lo),
             components={edge.tag for edge in live if edge.tag}
                        | {tag for leg in sensing
                           for tag in (leg.instrument_tag, leg.gate_tag) if tag},
@@ -1347,7 +1415,8 @@ class FlowNetwork:
                             if hi.get(edge.a, _BELOW_ALL) > lo.get(edge.b, _ABOVE_ALL))
         return oriented
 
-    def _pipe_directions(self, carrying, oriented, sources, sinks) -> dict[str, bool]:
+    def _pipe_directions(self, carrying, oriented, sources, sinks,
+                         lo) -> dict[str, bool]:
         """Which way each flowing pipe runs. See DIRECTION in the docstring.
 
         Only pipes inside `carrying` are considered, which is what keeps an
@@ -1365,14 +1434,28 @@ class FlowNetwork:
             if ends is None:
                 continue
             ins, outs = ends
+            # Is this region LOSING gas? A stub hanging off it fills when the
+            # region is gaining and drains when it is losing, and the only
+            # thing that settles which is whether a running pump can be reached
+            # from here: the pump is the lowest rank there is, so anything that
+            # can see it is being emptied no matter what else is also connected.
+            # That is the operator's rule, applied one level down to the stubs.
+            draining = lo.get(segment, _ABOVE_ALL) <= RANK_VACUUM
             for pipe in pipes:
                 forward = self._pipe_carries(pipe, pipe.start_id, pipe.end_id, ins, outs)
                 reverse = self._pipe_carries(pipe, pipe.end_id, pipe.start_id, ins, outs)
                 if forward == reverse:
-                    # Neither way, or both. A branch hanging off the
-                    # through-route has gas on neither side of itself; a pipe
-                    # on a loop inside the segment has it on both. Omitted, so
-                    # the renderer leaves the pipe highlighted but un-animated.
+                    # Neither way, or both. A pipe on a LOOP inside the segment
+                    # has gas on both sides of itself and stays omitted -- gas
+                    # really can go round either way. A BRANCH has it on
+                    # neither, and that is not the same thing: see
+                    # _branch_direction, which is what animates the stub past a
+                    # shut valve instead of leaving it a still cyan line.
+                    if not forward:
+                        branch = self._branch_direction(pipe, ins, outs,
+                                                       draining)
+                        if branch is not None:
+                            directions[pipe.id] = branch
                     continue
                 directions[pipe.id] = forward
         return directions
@@ -1406,6 +1489,69 @@ class FlowNetwork:
         if outs and segment in sources:
             converge = points - outs
             return (converge, outs) if converge else None
+        return None
+
+    def _branch_direction(self, pipe, ins, outs, draining):
+        """Which way a DEAD-END BRANCH runs, or None if it is not one.
+
+        `_pipe_carries` asks whether gas can reach one end and get AWAY from
+        the other, which is the right question for a pipe on the through-route
+        and the wrong one for a stub. A stub's far end is where gas stops:
+        nothing gets away from it, so the test says False both ways round and
+        the pipe was left highlighted but never animated. That is what the
+        operator saw on the run above VRV -- with MVV shut, the section from
+        the tee out to the valve sat still while air came in through the relief
+        inlet and plainly had to be filling it.
+
+        So a branch is oriented by the ONE thing that is true of it: gas
+        arrives at the end that joins the route, and stops at the end that does
+        not.
+
+        `draining` settles which way that goes when the region has both an
+        entry and an exit. A region that can see a RUNNING PUMP is being
+        emptied whatever else is also connected to it -- the pump is the lowest
+        rank there is -- so its stubs drain outward into the route. Any other
+        region is gaining, and its stubs fill. Preferring one blanket answer is
+        wrong both ways round: filling always would point the manifold's dead
+        legs away from the pump during a pump-down, and emptying always would
+        leave the relief inlet apparently sucking air out of the stub it is
+        filling.
+
+        Returns None unless the far end really is reachable only through this
+        pipe. A pipe on a loop never gets here (the caller has already sorted
+        those), and a pipe whose far end has some other way round is part of a
+        route, not a stub.
+        """
+        links = self.point_links
+        start = self.point_node[pipe.start_id]
+        end = self.point_node[pipe.end_id]
+        if start == end:
+            return None             # a zero-length pipe goes nowhere
+        cut = {(start, end), (end, start)}
+
+        def reach(starts):
+            seen = set(starts)
+            stack = list(seen)
+            while stack:
+                node = stack.pop()
+                for nxt in links.get(node, ()):
+                    if nxt not in seen and (node, nxt) not in cut:
+                        seen.add(nxt)
+                        stack.append(nxt)
+            return seen
+
+        from_entries = reach(ins)
+        to_exits = reach(outs)
+        for near, far, forward in ((start, end, True), (end, start, False)):
+            if far in from_entries or far in to_exits:
+                continue            # not a dead end: it has another way round
+            fills = forward if near in from_entries else None
+            drains = (not forward) if near in to_exits else None
+            first, second = ((drains, fills) if draining else (fills, drains))
+            if first is not None:
+                return first
+            if second is not None:
+                return second
         return None
 
     def _pipe_carries(self, pipe, a, b, ins, outs):

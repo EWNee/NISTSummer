@@ -760,22 +760,78 @@ def check_pumps_gate(network):
 
     # -- MP, kept clear of the pressure-DRIVER rule -------------------------
     # This route runs THROUGH the pump and out to the scrubber, so it is only
-    # ever about the gate: the stub past a shut MPIV can empty toward PVV if
-    # and only if the pump itself passes gas. The mixing loop below is the
-    # driver rule, which is a different mechanism and is checked separately so
-    # one cannot quietly cover for the other.
+    # ever about the gate. The mixing loop below is the driver rule, which is a
+    # different mechanism and is checked separately so one cannot quietly cover
+    # for the other.
+    #
+    # It runs BACKWARDS through the pump -- the stub past a shut MPIV is on the
+    # discharge side, so emptying it toward PVV would mean drawing gas in at
+    # MP's outlet and out of its inlet. A pump does not do that, any more than
+    # VP passes room air back down its exhaust (which is the same fault, found
+    # first on VP). So the route is dead whether or not MP is running, and the
+    # pump being ON is not what decides it.
     route = ["PVV", "GIV", "MP31", "MP32"]
     _state, tags = _carrying(network, route)
     check("a stopped MP blocks the route through it",
           not ({"MP", "MP32"} & tags), f"got {sorted(tags)}")
     _state, tags = _carrying(network, route + ["MP"])
-    check("a running MP passes it", {"MP", "MP32"} <= tags, f"got {sorted(tags)}")
+    check("a running MP does NOT pass it backwards either",
+          not ({"MP", "MP32"} & tags), f"got {sorted(tags)}")
+    check("...and MP is oriented suction -> discharge to say so",
+          next(d for d in network.devices if d.tag == "MP").flow_from is not None,
+          "an unoriented pump is bidirectional, which is what let gas run "
+          "backwards through it and left the mixing loop with no arrows")
 
     _state, tags = _carrying(network, ["MP", "MPIV", "GIV", "MP31", "MP32"])
     check("a running MP still DRIVES its mixing loop",
           {"MP", "MP31", "MP32", "MPIV", "GIV"} <= tags, f"got {sorted(tags)}")
     _state, tags = _carrying(network, ["MPIV", "GIV", "MP31", "MP32"])
     check("a stopped MP neither drives nor passes", not tags, f"got {sorted(tags)}")
+
+    # -- the loop must CIRCULATE, not just light -----------------------------
+    # The operator's line-up, by name. Lighting the loop was never the
+    # complaint: eighteen pipes went cyan and every one of them sat still,
+    # because a ring with a bidirectional pump in it survives the detour test
+    # both ways round and cancels to no arrow. The pump is the one component
+    # that MAKES the pressure difference, so the arrow round the ring is its
+    # nameplate -- gas out of the discharge, back in at the suction.
+    hardware = _solver_hardware()
+    for label in ("MP32", "MP31", "GIV", "MPIV", "MP"):
+        hardware[label]._elevated = True
+    state = network.solve(hardware)
+    directed = len(state.pipe_directions)
+    check("the mixing line lights", len(state.pipes) > 0, "nothing lit at all")
+    check("...and it CIRCULATES rather than sitting still", directed > 0,
+          "every pipe lit and none animated is what the operator reported")
+
+    pump = next(d for d in network.devices if d.tag == "MP")
+    inlet = pump.port_points[pump.flow_from]
+    outlet = pump.port_points[pump.flow_to]
+    by_id = {pipe.id: pipe for pipe in network.scene.pipes}
+    at = {"inlet": None, "outlet": None}
+    for pipe_id, forward in state.pipe_directions.items():
+        pipe = by_id.get(pipe_id)
+        if pipe is None:
+            continue
+        head, tail = ((pipe.start_id, pipe.end_id) if forward
+                      else (pipe.end_id, pipe.start_id))
+        if head == outlet:
+            at["outlet"] = "away"
+        if tail == inlet:
+            at["inlet"] = "toward"
+    check("gas leaves the pump's discharge", at["outlet"] == "away",
+          f"got {at['outlet']!r} -- the right-hand port pushes out")
+    check("...and arrives back at its suction", at["inlet"] == "toward",
+          f"got {at['inlet']!r} -- the left-hand port pulls in")
+
+    # The sheet's own geometry, which is what the operator described. Not the
+    # RULE (port order is, so a rotated symbol still works) -- this is the
+    # cross-check that would catch a re-export renumbering the ports.
+    scene_points = network.scene.points
+    check("MP's suction is the port drawn on the LEFT",
+          scene_points[inlet][0] < scene_points[outlet][0],
+          f"suction at x={scene_points[inlet][0]}, "
+          f"discharge at x={scene_points[outlet][0]}")
 
 
 def check_dead_volumes(network):
