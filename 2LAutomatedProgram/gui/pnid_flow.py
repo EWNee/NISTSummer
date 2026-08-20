@@ -3,33 +3,92 @@
 Qt-free on purpose, like gui/pnid_scene.py: this is graph work, and
 tests_manual/check_schematic_panel.py exercises it without a QApplication.
 
-THE MODEL, as specified by the operator:
+PRESSURE IS RANKED, NOT SPLIT IN TWO
 
-  ALWAYS HIGH   the eight gas inlets, and H2O. Supplies are regulated and sit
-                above everything else, so they are only ever sources. So is the
-                ATMOSPHERE behind the vacuum-relief check valve (see below).
-  ALWAYS LOW    the HF scrubber (an open vent -- the chamber can always dump to
-                it whenever PVV is open).
-  LOW WHILE ON  the vacuum pump. A pump that is not running is not a terminal
-                at all: it neither pulls nor passes, so switching VP off has to
-                take the vacuum sink away with it. See PUMPS below.
-  VARIABLE      the chamber, and any DEAD VOLUME (see below). Neither has a
-                pressure of its own; which way it acts falls out of what it is
-                currently connected to.
+This module used to sort every terminal into "high" or "low" and light any path
+from one to the other. That is enough for a bottle versus a vacuum and wrong
+about everything in between, because 1 atm really does sit BETWEEN a regulated
+supply and a running pump. The operator's rule -- "when VP is on, everything
+that can SEE it should be flowing toward it, because it is the lowest pressure
+region" -- cannot even be stated in two classes: a pump and an open vent were
+both merely "low", so a region that could see both had no reason to prefer the
+pump, and the panel drew the chamber venting out of the scrubber while the
+pump was pulling on it.
 
-A pipe is highlighted when it lies on a path between two terminals of
-DIFFERENT pressure, oriented high -> low. Two open supplies plumbed to each
-other are correctly shown as nothing happening -- equal pressure, no flow.
-That is the whole reason for modelling pressure rather than just asking "is
-there an open path": an open path between two equal-pressure points is not
-flow, and drawing it as flow would teach the operator to ignore the colour.
+So terminals carry a RANK, and gas runs from higher rank to lower:
 
-The chamber's dual role is resolved by a small fixed point rather than a
-special case: if the chamber can reach a low terminal, it is allowed to act as
-a source; if a high terminal can reach it, it is allowed to act as a sink.
-Both can be true at once -- a supply open to the chamber while the vacuum pump
-pulls on it is a real (and usually unintended) condition, and the panel should
-show it rather than pick one story.
+  RANK_SUPPLY       the eight gas inlets and H2O. Regulated bottles sit above
+                    everything else in the rig, so they are only ever sources.
+  RANK_ATMOSPHERE   the ROOM, wherever the drawing opens into it: the bare leg
+                    behind the vacuum-relief check valve, the HF scrubber's
+                    vent, and the vacuum pump's exhaust. All three are the same
+                    terminal -- the air in the lab -- and they are found the
+                    same way (see ROOM VENTS).
+  RANK_VACUUM       a RUNNING vacuum pump's suction. The LOWEST rank there is,
+                    which is the operator's rule stated directly. A pump that
+                    is not running is not a terminal at all: it neither pulls
+                    nor passes, so switching VP off has to take the vacuum away
+                    with it. See PUMPS.
+
+Every segment then gets two numbers:
+
+  hi(s)   the HIGHEST rank that can push gas to s
+  lo(s)   the LOWEST rank s can push gas to
+
+and s is carrying flow exactly when hi(s) > lo(s). Two open supplies plumbed to
+each other are still correctly shown as nothing happening -- equal rank, no
+flow -- which is the whole reason for modelling pressure rather than asking "is
+there an open path". An open path between two equal pressures is not flow, and
+drawing it as flow would teach the operator to ignore the colour.
+
+The operator's rule falls out of the arithmetic and is not special-cased
+anywhere: a region that can see a running pump has lo(s) = RANK_VACUUM, which
+is below every other terminal in the drawing, so whatever else that region can
+also see -- a bottle, the scrubber, room air through the relief valve -- ends
+up pointing at the pump.
+
+ABSORPTION: A SINK IS WHERE GAS STOPS
+
+Reachability alone would let a source push its rank straight THROUGH a running
+pump's suction and out the other side, so opening VRV while the pump ran made
+1 atm "reach" the chamber past the very pump that was swallowing it, and the
+chamber's own drain lost its direction to a tie. Gas does not do that: the pump
+takes it. So a walk carrying rank r stops at any segment holding a REAL sink
+below r, and symmetrically a backward walk carrying rank r stops at any segment
+holding a REAL source above r. Pressure falls monotonically along a flow path,
+and this is that fact.
+
+"Real" is load-bearing: only terminals with a pressure of their own (a bottle,
+the room, a running pump) absorb. The derived ranks below are bookkeeping for
+regions that have no pressure of their own, and if they absorbed, a chamber
+being filled AND pumped would cut its own path in half.
+
+REGIONS WITH NO PRESSURE OF THEIR OWN
+
+The chamber and every DEAD VOLUME (see below) have no rank. They get one from
+what they are connected to, by the same two lines in both cases:
+
+  as a SOURCE   lo(s) + 1, just above the lowest thing it can drain into.
+  as a SINK     hi(s) - 1, just below the highest thing that can feed it.
+
+taken from the REAL terminals only, never from another derived rank -- one hop
+from a real terminal is as far as this reaches, so a filling pocket can never
+seed a second pocket "emptying into the one that is filling it".
+
+Both can hold at once. A supply open to the chamber while the vacuum pump pulls
+on it is a real (and usually unintended) condition, and the panel shows it
+rather than picking one story. Note what "lo(s) + 1" buys: a chamber that can
+reach a running pump becomes a source at just above RANK_VACUUM, so it cannot
+push gas out of the scrubber -- and the scrubber, at 1 atm, pushes room air in
+toward the pump instead. That is the operator's rule again, arrived at without
+naming the pump.
+
+The chamber and a dead volume differ in ONE thing, and it is an operator
+decision rather than a fact about the graph: what may fill them. A regulated
+supply fills the CHAMBER (that is a fill, and the operator watches it) but does
+NOT fill a dead volume (it equalises and stops, and drawing it as flow would
+teach the operator to ignore the colour). Only the atmospheric relief inlet
+fills a dead volume; see DEAD VOLUMES.
 
 WHAT "OPEN" MEANS HERE -- TRAVEL AND ACKS
 
@@ -74,14 +133,31 @@ DEVICE RULES
                      credited with nothing. Pumps have no travel time, so the
                      schedule and the commanded latch never disagree.
 
+                     A pump that vents to the room (VP does; see ROOM VENTS) is
+                     also DIRECTIONAL, suction -> exhaust. Under a ranked model
+                     that is not optional: leaving it bidirectional let the
+                     exhaust's 1 atm flow backwards INTO the suction the pump
+                     was holding at RANK_VACUUM, i.e. the drawing claimed gas
+                     ran up the pump's own throat.
+
                      VP is also the vacuum SINK, and the two facts have to move
-                     together: a stopped pump that still registered its ports as
-                     low would draw the whole evacuation path cyan into a pump
-                     that is not running. So the sink is registered only while
-                     the pump is running -- see _active_sinks. MP additionally
-                     acts as a pressure DRIVER while running (see
-                     _pump_driven_pairs); driver and gate agree by construction,
-                     since both ask the same question of the same component.
+                     together: a stopped pump that still registered its suction
+                     as RANK_VACUUM would draw the whole evacuation path cyan
+                     into a pump that is not running. So the sink is registered
+                     only while the pump is running -- see _real_sinks.
+
+                     A running pump DOES WORK, and that is the one place the
+                     rank arithmetic cannot describe: it moves gas from its
+                     suction up to its discharge, against the gradient. Both
+                     pumps get an explicit rule for that and no other.
+                     _pump_driven_pairs gives MP a rank difference across
+                     itself so its recirculating loop lights at all;
+                     _driven_discharge lights VP's exhaust run whenever VP is
+                     running and its suction side is carrying. Gate and driver
+                     agree by construction: both ask `passes_flow` of the same
+                     component, so there is no state in which a loop is lit by a
+                     driver the gas cannot get through, or open through a pump
+                     that is not pushing.
   check valves       Directional, portR -> portL. NOTE that this is the
                      OPPOSITE of the way the symbol's arrow points: the arrow
                      apex is at local +8 (the portR side), but the plumbing
@@ -93,23 +169,50 @@ DEVICE RULES
                      supply lines this is nearly moot -- inlets are never sinks
                      -- but on CV#9 the direction is load-bearing: it is what
                      lets room air in and keeps the rig's gas from going out.
-  atmospheric inlet  A check valve whose UPSTREAM (portR) segment carries no
-                     other component port at all is open to the room, and that
-                     segment becomes a SOURCE at 1 atm. Only CV#9, beside VRV,
-                     is like this: its portR leg has no pipe and no neighbour,
-                     which is the drawing's way of saying "the far side is
-                     air". Opening VRV then shows atmosphere flowing in to
-                     break the vacuum, which is exactly what the valve is for.
-                     Derived, not tagged: every check valve in the drawing is
-                     tagged "CV", so there is no name to key off even if
-                     hardcoding were acceptable. The eight supply check valves
-                     all share their upstream segment with the hand valve
-                     feeding them, so they fail the test and stay inert.
   SPT                A dead-ended instrument leg. It is not a terminal and
                      carries no flow -- a gauge measures, it does not vent --
                      which is also why it is held out of the DEAD VOLUMES rule
                      below: it is a dead end in the topology, but there is
                      nothing in it to pump out. See SENSING LEGS.
+
+ROOM VENTS, AND WHEN AIR COMES BACK IN
+
+Three places in this drawing open into the lab, and all three are found the
+same way: a port sitting ALONE on its segment -- no pipe to anywhere, no other
+symbol -- belonging to a device that opens to the room by its nature. That is
+the bare leg behind check valve CV#9 (the vacuum-relief inlet), the HF
+scrubber's far side, and the vacuum pump's exhaust. Derived, not tagged: all
+nine check valves in the export share the tag "CV", so there is no name to key
+off even if hardcoding were acceptable, and the eight supply check valves all
+share their upstream segment with the hand valve feeding them, so they fail the
+test and stay inert. Restricting it to check valves, scrubbers and pumps is
+what stops a capped stub off some future valve from being read as a hole in the
+rig.
+
+All three are SINKS at RANK_ATMOSPHERE unconditionally: gas above 1 atm leaves
+the rig through them. Air coming back IN is the interesting half, and it is not
+unconditional, because room air only moves if something is pulling it:
+
+  a plain vent (the scrubber, the exhaust) is a source only while the region
+  behind it can reach something BELOW 1 atm -- i.e. a running pump. Pulling on
+  the chamber with PVV open really does drag room air in through the scrubber,
+  and the operator should see that rather than a phantom vent flow.
+
+  the RELIEF INLET is a check valve, and a check valve cracks on a pressure
+  difference. So it opens on the same condition, PLUS one more: a region
+  sealed off from every real terminal is presumed EVACUATED, because that is
+  the only reason anyone opens a relief valve. That second clause is what
+  makes VRV work with the pump already stopped, which is how it is actually
+  used.
+
+The second clause is deliberately narrow, and narrowing it is what retired this
+module's old KNOWN LIMITATION. Modelled as a plain always-on 1 atm source, the
+relief inlet drew air "flowing" toward a chamber a supply was busy filling --
+physically impossible, since the check valve would simply stay shut against it.
+Now the region downstream of the inlet is asked what is holding it: a bottle
+holds it above 1 atm and the valve stays shut; a running pump holds it below
+and the valve opens; the scrubber holds it AT 1 atm and it stays shut; nothing
+at all holds it and it is presumed to have been pumped out.
 
 SENSING LEGS
 
@@ -142,78 +245,83 @@ flow DIRECTION: there is no transport to have a direction.
 
 DEAD VOLUMES
 
-A run that dead-ends at a shut valve has no source on it, so a strict
-source-to-sink model leaves it dark -- and pumping the manifold down through
-MVV, with the chamber shut out of it entirely, drew nothing at all. That is the
-operator's most common use of the vacuum pump, and the panel said nothing was
-happening. It IS happening: a dead volume open to a sink is emptying.
+A run that dead-ends at a shut valve has no terminal on it, so a strict
+terminal-to-terminal model leaves it dark -- and pumping the manifold down
+through MVV, with the chamber shut out of it entirely, drew nothing at all.
+That is the operator's most common use of the vacuum pump, and the panel said
+nothing was happening. It IS happening: a dead volume open to a vacuum is
+emptying.
 
 So a DEAD VOLUME is any segment carrying at least one DEAD END -- a port gas
 cannot leave through, which covers a shut valve, a three-way routed to its
 other side, a check valve facing the wrong way, a stopped pump, a cap and a
 gauge tapping alike. It is derived from the edge list rather than from
 categories, so all of those come out as the same thing and nothing has to be
-tagged. Like the chamber, a dead volume has no pressure of its own:
+tagged.
 
-  emptying   open to a SINK -> it acts as a SOURCE, and the gas runs from the
-             dead end toward the sink. This is the operator's case.
-  filling    open to the ATMOSPHERIC inlet -> it acts as a SINK, and air runs
-             in. This is the whole point of VRV: the relief valve exists to
-             admit room air into a dead volume, and with the pump stopped there
-             is nothing else for that air to run to.
+Like the chamber, a dead volume has no pressure of its own and takes the two
+derived ranks above:
 
-Both halves are guarded, and the guards are what keep this from lighting the
-whole drawing:
+  emptying   it can reach a real sink -> SOURCE at lo(s) + 1, and the gas runs
+             from the dead end toward that sink. This is the operator's case.
+  filling    the relief inlet can reach it -> SINK at hi(s) - 1, and air runs
+             in. This is the whole point of VRV.
 
-  - a segment that is ALREADY a terminal is not a dead volume. The scrubber's
-    vent has a shut PVV on it, and it is a sink, not a pocket emptying into
-    itself.
-  - the chamber is not a dead volume. It has its own fixed point, above.
-  - a SENSING LEG is not a dead volume. A gauge tapping is a dead end in the
-    topology, but nothing is ever transported down it, so pumping on it moves
-    nothing; see SENSING LEGS. This is the one place the two rules would
-    otherwise collide, and the sensing rule wins.
+Emptying wins if somehow both apply: a running pump is the lowest thing in the
+rig, and everything that can see it flows toward it.
+
+The two guards that keep this from lighting the whole drawing:
+
+  - the chamber is not a dead volume, and neither is a real terminal or a
+    SENSING LEG. A gauge tapping is a dead end in the topology, but nothing is
+    ever transported down it, so pumping on it moves nothing; see SENSING LEGS.
+    This is the one place two rules would otherwise collide, and the sensing
+    rule wins.
   - EQUILIBRIUM. A volume coupled to its terminal only through devices the
     software cannot move -- BV, NV, a check valve, the scrubber -- has been
     sitting at that terminal's pressure since the rig was plumbed, so nothing
     is moving in it now. Only a coupling that runs through a COMMANDED device
     (a valve, a three-way, a pump) can have changed, so only that kind counts.
-    Without this, the stub between every supply's check valve and its shut
-    Vn would be drawn as permanently filling.
+    Without this, the stub between every supply's check valve and its shut Vn
+    would be drawn as permanently filling, the shut PVV's scrubber stub would
+    be drawn as permanently emptying, and the inch of pipe between CV#9 and a
+    shut VRV would be drawn as permanently admitting air.
 
-Note which half is which. A REGULATED SUPPLY does not fill a dead volume on
-this panel, because that is the "two open supplies plumbed together" case the
-pressure model exists to refuse: it equalises and stops, and drawing it as flow
-would teach the operator to ignore the colour. The atmospheric inlet gets the
-other answer for the reason set out in KNOWN LIMITATION below -- 1 atm is not
-the same kind of terminal as a bottle at regulator pressure, and it is already
-kept apart from `sources` for exactly that reason.
+Note again which half is which, and that a REGULATED SUPPLY does not fill a
+dead volume: that is the "two open supplies plumbed together" case the pressure
+model exists to refuse. The relief inlet gets the other answer because breaking
+a vacuum into a dead volume is the entire job of the valve it sits behind, and
+because it now has to argue its way open (see ROOM VENTS) instead of being
+believed on sight.
 
 DIRECTION
 
 `FlowState.pipe_directions` says which WAY each flowing pipe runs, so the panel
 can animate it. It is solved in two steps, because a pipe lives INSIDE a segment
-and a segment is a single node to everything above.
+and a segment is a single node to everything above. Nothing here counts pipes or
+knows how many a segment is drawn with; a re-export that splits one run into
+three gets three answers from the same arithmetic.
 
-STEP ONE, which way each DEVICE passes gas. The obvious test -- "a is downstream
-of a high and b is upstream of a low" -- is the test for whether an edge is live
-at all, and it is true in BOTH orientations for essentially every edge on a live
-path, since everything on such a path is downstream of the high and upstream of
-the low. So each device is judged with ITSELF cut out of the graph: gas runs
-a -> b only if gas can reach `a` and get away from `b` without coming back
-through this same device.
+STEP ONE, which way each DEVICE passes gas. The obvious test -- "hi(a) > lo(b)"
+-- is the test for whether an edge is live at all, and it is true in BOTH
+orientations for essentially every edge on a live path, since everything on such
+a path is downstream of the high and upstream of the low. So each device is
+judged with ITSELF cut out of the graph: gas runs a -> b only if gas can reach
+`a` at a rank above what `b` can get away to, without coming back through this
+same device.
 
-The terminals used for that are the honest ones. The chamber counts as a high
-only when it can actually drain to a sink and as a low only when a source can
-actually reach it (the solver's own `highs`/`lows` have it as both, which is how
-its dual role is resolved and is useless for direction). Dead volumes ARE
-included, one-sidedly and on purpose: an emptying one is a high and a filling
-one is a low, never both, so they carry real directional information -- that is
-what points the manifold's pulses from the shut valve at the far end toward the
-pump rather than leaving the run unanimated. A running mixing pump
-is left out entirely: it is modelled as a pressure difference so its loop lights
-up, but which of its two ports is called the outlet is arbitrary, so a direction
-read off it would be a coin flip dressed up as an answer.
+The ranks used for that are the solve's own, less the pump DRIVERS. A driven
+pump is modelled as a pressure difference so its loop lights up, but which of
+MP's two ports is called the outlet is arbitrary, so a direction read off it
+would be a coin flip dressed up as an answer. VP's discharge is the exception
+and does not go through this test at all: a running pump's direction is a fact
+about the pump, not something to be inferred from the pressures it is working
+against, so _driven_discharge orients that one edge itself.
+
+Everything else -- the chamber's two roles, every dead volume's one role -- is
+already conditional on the honest question ("can it actually drain?", "can
+anything actually feed it?"), so no second, separate set of terminals has to be
+built for direction any more.
 
 STEP TWO, which way each PIPE runs, on the graph of scene points inside one
 segment. Each segment collects ENTRY points (where a step-one edge, or a gas
@@ -236,6 +344,10 @@ Where that leaves a tie, the pipe is OMITTED rather than guessed:
   - a closed recirculating loop, where step one keeps both orientations because
     both survive the detour test -- the model knows gas is going round and
     knows it cannot tell which way round;
+  - a genuinely two-sided question, such as a chamber that a bottle is filling
+    while the scrubber vent is open and the pump is pulling: gas may be leaving
+    through the scrubber or air may be coming in through it, and which one
+    depends on a pressure this model does not have;
   - a segment step one could not orient at all, having neither an entry nor an
     exit that survived the detour test;
   - SPT's sensing leg, which is highlighted without carrying anything and is
@@ -244,24 +356,19 @@ Where that leaves a tie, the pipe is OMITTED rather than guessed:
 A missing pipe is not an error and the renderer simply leaves it un-animated. A
 pulse confidently running the wrong way would be worse than no pulse.
 
-KNOWN LIMITATION -- PRESSURE IS BINARY
+COINCIDENT POINTS
 
-There are only two pressures here, high and low. That is enough for supplies
-versus vacuum but not for atmosphere: 1 atm really sits BETWEEN a regulated
-supply and the pump. Modelled as a plain source, the vacuum-relief inlet will
-therefore also draw air "flowing" toward a chamber that a supply is filling,
-which physically would not happen while the chamber is above 1 atm -- the check
-valve would simply stay shut. That needs VRV open during a fill, which is
-already a condition worth looking at, so the false highlight errs toward the
-operator's attention rather than away from it. Fixing it honestly means RANKING
-pressures instead of splitting them in two, and that is deliberately not done
-here.
-
-This is also why `atmospheric_sources` is kept apart from `sources` rather than
-just merged into it, and why the two are treated differently by DEAD VOLUMES: a
-bottle at regulator pressure and the room are not the same kind of terminal,
-and the one rule that has to tell them apart can, because the drawing already
-does.
+Step two runs on a graph of scene points, and four places in this export are
+drawn with TWO point ids at exactly the same coordinate. Taken at face value
+that turns a straight run into a triangle -- the junction snapper reports each
+of the pair as lying on the other's pipe, quite correctly -- and a pipe on a
+triangle is a pipe on a loop, which step two must refuse. One of the four is the
+drop from the vacuum line into VP, i.e. the single pipe an operator watches
+hardest. So points that share a coordinate are collapsed to one NODE for the
+purposes of that graph, and `point_node` records the mapping. It is applied to
+the point graph ONLY, never to the segment partition, which stays settled by
+shared point ids and pnid_scene.junctions; see _derive_point_nodes for why that
+line matters and what is logged if a re-export ever crosses it.
 """
 
 from __future__ import annotations
@@ -284,7 +391,7 @@ _ALWAYS_PASSABLE = frozenset({
 _GATED = frozenset({"Motor 2-Way Valve", "Solenoid 2-Way Valve"})
 #: Pumps gate flow exactly like valves -- off blocks, on passes. See the pumps
 #: entry under DEVICE RULES for why, and for how that squares with VP also
-#: being the vacuum sink and MP also being a pressure driver.
+#: being the vacuum sink and both pumps also being drivers.
 _PUMPS = frozenset({"Mixing Pump", "Vacuum Pump"})
 _THREE_WAY = "Solenoid 3-Way Valve"
 _CHECK_VALVE = "Check Valve"
@@ -299,11 +406,26 @@ _MOVES_GAS = _ALWAYS_PASSABLE | _GATED | _PUMPS | {_THREE_WAY, _CHECK_VALVE}
 #: volume rule leans on. See DEAD VOLUMES.
 _COMMANDED = _GATED | _PUMPS | {_THREE_WAY}
 
-_SOURCE_CATEGORY = "Gas Inlet"          # always high pressure
-#: Low-pressure terminals. The scrubber is unconditional; the vacuum pump is
-#: low only while it is running, which _active_sinks applies.
-_SINK_CATEGORIES = frozenset({"Vacuum Pump", "HF Scrubber"})
+_SOURCE_CATEGORY = "Gas Inlet"          # always RANK_SUPPLY
 _MIXING_PUMP = "Mixing Pump"
+_VACUUM_PUMP = "Vacuum Pump"
+#: Devices that open into the LAB where they have a port to themselves. A
+#: scrubber is a vent stack, a vacuum pump exhausts to the room, and a check
+#: valve with a bare leg is drawing on the room. Nothing else in the drawing is
+#: allowed to be a hole in the rig -- see ROOM VENTS.
+_ROOM_VENT_CATEGORIES = frozenset({"HF Scrubber", _VACUUM_PUMP})
+
+#: The pressure ranking. Gas runs from a higher rank to a lower one; equal
+#: ranks are equilibrium, not flow. Spaced out so the +-1 derived ranks below
+#: can never collide with a real terminal. See the module docstring.
+RANK_SUPPLY = 100          # a regulated bottle
+RANK_ATMOSPHERE = 50       # the room: relief inlet, scrubber vent, VP exhaust
+RANK_VACUUM = 0            # a RUNNING vacuum pump's suction -- the lowest there is
+#: How far inside its neighbours a region with no pressure of its own sits.
+_STEP = 1
+
+_ABOVE_ALL = RANK_SUPPLY + 1000     # stands in for "no source reaches here"
+_BELOW_ALL = RANK_VACUUM - 1000     # stands in for "reaches no sink"
 
 #: Radius above which a scene arc is the chamber rather than a symbol bubble.
 _CHAMBER_MIN_RADIUS = 200.0
@@ -326,8 +448,10 @@ class Device:
     common_port: str | None = None            # three-way: the perpendicular one
     mixing_port: str | None = None            # three-way: the mixing-line side
     alternate_port: str | None = None         # three-way: manifold / vacuum side
-    flow_from: str | None = None              # check valve: upstream port
-    flow_to: str | None = None                # check valve: downstream port
+    #: Upstream/downstream for a device that only passes one way: a check valve
+    #: always, and a pump that vents to the room (suction -> exhaust).
+    flow_from: str | None = None
+    flow_to: str | None = None
 
 
 @dataclass(frozen=True)
@@ -376,7 +500,7 @@ class FlowState:
     #: False if it runs the other way. Only contains pipes that are flowing.
     #: A flowing pipe whose direction the topology does not determine is OMITTED
     #: rather than guessed -- see DIRECTION in the module docstring for the
-    #: three cases where that happens.
+    #: cases where that happens.
     pipe_directions: dict[str, bool] = field(default_factory=dict)
     #: Device tags on a highlighted path. Mostly "carrying flow", with one
     #: documented exception: an open sensing leg contributes its gauge and its
@@ -395,29 +519,52 @@ class FlowNetwork:
         self.segment_of_point: dict[str, int] = {}
         self.segment_of_pipe: dict[str, int] = {}
         #: segment -> [(component, port name)], over EVERY symbol including the
-        #: gas inlets that never become Devices. Both derivations below ask
+        #: gas inlets that never become Devices. Several derivations below ask
         #: "what else is on this segment?", and a supply bubble sitting on one
         #: must count as an answer.
         self.ports_on_segment: dict[int, list[tuple[pnid_scene.Component, str]]] = {}
-        #: point -> neighbouring points, one level BELOW segments. The pressure
-        #: model collapses a segment to a node; orienting the pipes inside one
+        #: point id -> the NODE it belongs to, which is the first point id at
+        #: its coordinate. Four places in this export are drawn with two point
+        #: ids on top of each other; see COINCIDENT POINTS.
+        self.point_node: dict[str, str] = {}
+        #: node -> neighbouring nodes, one level BELOW segments. The ranking
+        #: collapses a segment to a single node; orienting the pipes inside one
         #: needs the shape it collapsed. See DIRECTION in the module docstring.
         self.point_links: dict[str, set[str]] = {}
         #: segment -> the pipes drawn in it, so direction only walks what it must.
         self.pipes_on_segment: dict[int, list[pnid_scene.Pipe]] = {}
+        #: segment -> the scene points in it. The reservoir case in
+        #: _segment_ends needs "everywhere else in this segment".
+        self.points_on_segment: dict[int, set[str]] = {}
         self.devices: list[Device] = []
-        self.sources: set[int] = set()
-        #: Every sink the DRAWING has. Static, so the topology can be checked
-        #: without a hardware state; `_active_sinks` is what solving uses, and
-        #: it drops a pump's ports again whenever that pump is not running.
-        self.sinks: set[int] = set()
-        #: segment -> the pump tags that make it a sink. Only pumps appear
-        #: here: the scrubber is an open vent and is low unconditionally.
+        #: The nine regulated supplies, at RANK_SUPPLY whenever they are open.
+        self.supply_sources: set[int] = set()
+        #: Segments open to the LAB, at RANK_ATMOSPHERE: segment -> the tag of
+        #: the device venting there. See ROOM VENTS.
+        self.room_vents: dict[int, str] = {}
+        #: Vacuum-relief inlets: the bare upstream segment -> the segment the
+        #: check valve discharges into. Also at RANK_ATMOSPHERE, but only while
+        #: the inlet argues its way open; see ROOM VENTS.
+        self.relief_inlets: dict[int, int] = {}
+        #: segment -> the pump tags whose SUCTION it is. Only pumps appear
+        #: here, and only while running -- see _real_sinks.
         self.pump_sinks: dict[int, set[str]] = {}
-        #: The subset of `sources` that is room air rather than bottled gas.
-        #: Kept apart so it can be reported and checked separately; see the
-        #: KNOWN LIMITATION note in the module docstring.
+        #: pump tag -> (suction segment, exhaust segment) for a pump that vents
+        #: to the room. That pump is directional, and is a driver.
+        self.pump_discharge: dict[str, tuple[int, int]] = {}
+        #: Every source the DRAWING has, regulated and atmospheric alike. Static,
+        #: so the topology can be checked without a hardware state.
+        self.sources: set[int] = set()
+        #: The subset of `sources` that is room air rather than bottled gas, and
+        #: specifically the RELIEF inlets. Kept apart because a bottle at
+        #: regulator pressure and the room are not the same terminal, and
+        #: because the relief inlet is the only source that may fill a dead
+        #: volume. Plain room vents are in `room_vents`, not here.
         self.atmospheric_sources: set[int] = set()
+        #: Every sink the DRAWING has: room vents plus every pump suction.
+        #: Static; `_real_sinks` is what solving uses, and it drops a stopped
+        #: pump's suction again.
+        self.sinks: set[int] = set()
         self.sensing_legs: list[SensingLeg] = []
         self.chamber: int | None = None
         self._build()
@@ -435,7 +582,12 @@ class FlowNetwork:
         def union(a, b):
             parent[find(a)] = find(b)
 
+        self._derive_point_nodes()
+
         def link(a, b):
+            a, b = self.point_node[a], self.point_node[b]
+            if a == b:
+                return                  # a zero-length pipe joins a point to itself
             self.point_links.setdefault(a, set()).add(b)
             self.point_links.setdefault(b, set()).add(a)
 
@@ -463,6 +615,8 @@ class FlowNetwork:
                                 for p in self.scene.pipes}
         for pipe in self.scene.pipes:
             self.pipes_on_segment.setdefault(self.segment_of_pipe[pipe.id], []).append(pipe)
+        for point, segment in self.segment_of_point.items():
+            self.points_on_segment.setdefault(segment, set()).add(self.point_node[point])
 
         for component in self.scene.components:
             for name, point_id in component.port_points.items():
@@ -478,12 +632,73 @@ class FlowNetwork:
         for component in self.scene.components:
             self._add_device(component)
 
-        # Both of these read self.devices, so they run once every symbol is in.
-        self._derive_atmospheric_sources()
+        # All three read self.devices, so they run once every symbol is in.
+        self._derive_room_vents()
+        self._derive_relief_inlets()
         self._derive_sensing_legs()
+
+        self.sources = set(self.supply_sources) | set(self.atmospheric_sources)
+        self.sinks = set(self.room_vents) | set(self.pump_sinks)
+        self._warn_split_coincidences()
 
         if self.chamber is None:
             logger.error("P&ID flow: no chamber found; chamber-relative flow is disabled.")
+
+    def _derive_point_nodes(self):
+        """Collapse point ids that sit on top of each other into ONE node.
+
+        COINCIDENT POINTS. Four places in this export are drawn with two point
+        ids at exactly the same coordinate -- the tee where the vacuum line
+        drops to VP is (1840, 640) twice, once as the end of the run coming down
+        and once as the start of the run going on. That is a drafting artefact,
+        not plumbing: it is one place.
+
+        Left as two, the junction snapper faithfully reports each of them as
+        lying ON the other's pipe and links both ends of each, which turns a
+        straight run into a TRIANGLE. Direction then has to refuse both pipes,
+        because a pipe on a loop can be flowed round either way -- and the two
+        it refused were the drop into the vacuum pump itself, the pipe an
+        operator watches hardest during a pump-down. The same artefact costs the
+        H2O leg, the mixing-pump line and the GCV/HFGV leg one pipe each, and
+        turns the export's one zero-length pipe (ln_basemui, whose ends are both
+        at (620, 460)) into a third edge of yet another triangle.
+
+        This is deliberately NOT applied to the segment partition, only to the
+        point graph direction walks. Connectivity is settled by shared point ids
+        and by pnid_scene.junctions, and it stays that way: the drawing uses
+        r=20 semicircles as LINE HOPS to say "these two lines cross without
+        connecting", and anything that starts inferring connection from
+        proximity would tie the manifold's vertical to the two horizontals it
+        merely steps over. Every coincident group in this export is inside a
+        single segment already, so the two views cannot disagree -- and if a
+        re-export ever produces one that is not, that is a real ambiguity in the
+        drawing and it is logged rather than resolved silently.
+        """
+        by_coordinate: dict[tuple[float, float], list[str]] = {}
+        for point_id, position in self.scene.points.items():
+            by_coordinate.setdefault(position, []).append(point_id)
+        for position, group in by_coordinate.items():
+            node = min(group)
+            for point_id in group:
+                self.point_node[point_id] = node
+            if len(group) > 1:
+                logger.info("P&ID flow: %d point ids share %s; treating them as "
+                            "one place for flow direction.", len(group), position)
+
+    def _warn_split_coincidences(self):
+        """Log any coincident group whose members landed in different segments."""
+        seen: dict[str, set[int]] = {}
+        for point_id, node in self.point_node.items():
+            segment = self.segment_of_point.get(point_id)
+            if segment is not None:
+                seen.setdefault(node, set()).add(segment)
+        for node, segments in seen.items():
+            if len(segments) > 1:
+                logger.error("P&ID flow: the point ids at %s are in different "
+                             "segments (%s). The drawing says these lines touch "
+                             "and the connectivity walk says they do not; one of "
+                             "the two is wrong.",
+                             self.scene.points.get(node), sorted(segments))
 
     def _other_ports_on(self, segment, component_id):
         """Everything on `segment` that does not belong to `component_id`."""
@@ -491,14 +706,68 @@ class FlowNetwork:
                 for component, name in self.ports_on_segment.get(segment, ())
                 if component.id != component_id]
 
-    def _derive_atmospheric_sources(self):
+    def _bare_ports(self, device):
+        """[(port name, segment)] for ports with nothing else on their segment.
+
+        "Nothing else" means no other symbol AND, since ports_on_segment covers
+        every symbol in the export, no gas inlet bubble either. A leg like that
+        does not go anywhere in the drawing, which is the drawing's way of
+        saying the far side is the room.
+        """
+        return [(name, segment) for name, segment in device.ports.items()
+                if not self._other_ports_on(segment, device.id)]
+
+    def _derive_room_vents(self):
+        """Find the ports that open into the lab, and make VP directional.
+
+        See ROOM VENTS. The shape being matched is a port alone on its segment,
+        on a device that vents to the room by its nature. That finds the HF
+        scrubber's far side and the vacuum pump's exhaust; the relief inlet's
+        check valve is handled separately by _derive_relief_inlets, because a
+        check valve is directional and has to argue its way open.
+
+        A pump whose exhaust is found here becomes DIRECTIONAL, suction ->
+        exhaust, and its SUCTION -- not both its ports -- is what
+        RANK_VACUUM attaches to. A pump with no bare port is left
+        bidirectional and both its ports stay suction, which is the old
+        behaviour and is loudly logged: under a ranked model it lets 1 atm run
+        backwards up the pump's throat.
+        """
+        for index, device in enumerate(self.devices):
+            if device.category not in _ROOM_VENT_CATEGORIES:
+                continue
+            bare = self._bare_ports(device)
+            for _name, segment in bare:
+                self.room_vents[segment] = device.tag
+                logger.info("P&ID flow: %s (%s) has a bare leg on segment %d; "
+                            "treating it as open to the room at 1 atm.",
+                            device.tag, device.category, segment)
+            if device.category != _VACUUM_PUMP:
+                continue
+            if len(bare) != 1 or len(device.ports) != 2:
+                logger.error("P&ID flow: %s has %d bare port(s) of %d; cannot tell "
+                             "its suction from its exhaust, so it stays "
+                             "bidirectional and both ports stay suction.",
+                             device.tag, len(bare), len(device.ports))
+                for segment in device.ports.values():
+                    self.pump_sinks.setdefault(segment, set()).add(device.tag)
+                continue
+            exhaust_name, exhaust = bare[0]
+            suction_name = next(n for n in device.ports if n != exhaust_name)
+            self.devices[index] = Device(
+                device.id, device.tag, device.category, device.ports,
+                device.port_points, flow_from=suction_name, flow_to=exhaust_name)
+            self.pump_sinks.setdefault(device.ports[suction_name], set()).add(device.tag)
+            self.pump_discharge[device.tag] = (device.ports[suction_name], exhaust)
+
+    def _derive_relief_inlets(self):
         """Find the check valves whose upstream side is the open room.
 
         A check valve is drawn with two ports; CV#9 beside VRV has NOTHING on
         its portR side -- no pipe, no other symbol. That is not a drafting
         omission, it is the vacuum-relief inlet, and what lies beyond it is the
-        room at 1 atm. So that segment is registered as a source, and opening
-        VRV under vacuum lights air coming in to break it.
+        room at 1 atm. Opening VRV under vacuum then lights air coming in to
+        break it.
 
         Derived from "is anything else attached?" rather than from a tag: all
         nine check valves in the export share the tag "CV", so there is no name
@@ -507,6 +776,9 @@ class FlowNetwork:
         feeding them, so they are never selected -- a phantom atmospheric
         source part-way down a gas line would be a genuinely dangerous
         misreading, and check_schematic_panel.py asserts it does not happen.
+
+        Whether the inlet is actually admitting air is a per-solve question,
+        not a topology one; see ROOM VENTS and _real_sources.
         """
         for device in self.devices:
             if device.category != _CHECK_VALVE or not device.flow_from:
@@ -514,10 +786,10 @@ class FlowNetwork:
             upstream = device.ports[device.flow_from]
             if self._other_ports_on(upstream, device.id):
                 continue          # something is plumbed to it: not open air
+            self.relief_inlets[upstream] = device.ports[device.flow_to]
             self.atmospheric_sources.add(upstream)
-            self.sources.add(upstream)
             logger.info("P&ID flow: check valve %s (%s) has a bare upstream leg; "
-                        "treating it as an atmospheric inlet at 1 atm.",
+                        "treating it as a vacuum-relief inlet at 1 atm.",
                         device.tag, device.id)
 
     def _derive_sensing_legs(self):
@@ -533,7 +805,7 @@ class FlowNetwork:
 
         The "exactly one other port" requirement is what keeps this narrow: a
         leg with a second valve or a tee on it is real plumbing, and the
-        ordinary source-to-sink rules already describe it correctly.
+        ordinary rank rules already describe it correctly.
         """
         by_id = {device.id: device for device in self.devices}
         for device in self.devices:
@@ -563,16 +835,8 @@ class FlowNetwork:
                   if name in ports}
 
         if component.category == _SOURCE_CATEGORY:
-            self.sources.update(ports.values())
+            self.supply_sources.update(ports.values())
             return
-        if component.category in _SINK_CATEGORIES:
-            self.sinks.update(ports.values())
-            if component.category in _PUMPS:
-                # Remembered rather than resolved now: whether this is really a
-                # low terminal depends on whether the pump is running, which is
-                # a per-solve question. See _active_sinks.
-                for segment in ports.values():
-                    self.pump_sinks.setdefault(segment, set()).add(component.tag)
 
         device = Device(component.id, component.tag, component.category, ports, points)
         if component.category == _THREE_WAY:
@@ -632,27 +896,29 @@ class FlowNetwork:
     def _edges(self, hardware):
         """[Edge] passable under the current states.
 
-        Undirected devices contribute both orientations, so the reachability
-        walks below can stay purely directional.
+        Bidirectional devices contribute both orientations, so the walks below
+        can stay purely directional. A check valve, and a pump that vents to
+        the room, contribute ONE orientation: they only pass one way.
 
         Every valve AND PUMP here is asked `passes_flow` / `flow_position`,
         NEVER `is_elevated` -- see WHAT "OPEN" MEANS HERE in the module
         docstring. The `None` position (last write unacknowledged) is handled by
         adding no edge at all, in the gated, pump and three-way cases. For a
-        three-way
-        that distinction is the reason `flow_position` is tri-state rather than
-        a bool: `False` there means "routed to the alternate port", which is a
-        real, load-bearing connection, so an unknown position must not collapse
-        into it.
+        three-way that distinction is the reason `flow_position` is tri-state
+        rather than a bool: `False` there means "routed to the alternate port",
+        which is a real, load-bearing connection, so an unknown position must
+        not collapse into it.
         """
         edges = []
 
+        def one_way(device, a_name, b_name):
+            edges.append(Edge(device.ports[a_name], device.ports[b_name], device.tag,
+                              device.port_points.get(a_name),
+                              device.port_points.get(b_name), device.id))
+
         def both_ways(device, a_name, b_name):
-            a, b = device.ports[a_name], device.ports[b_name]
-            a_point = device.port_points.get(a_name)
-            b_point = device.port_points.get(b_name)
-            edges.append(Edge(a, b, device.tag, a_point, b_point, device.id))
-            edges.append(Edge(b, a, device.tag, b_point, a_point, device.id))
+            one_way(device, a_name, b_name)
+            one_way(device, b_name, a_name)
 
         for device in self.devices:
             segments = device.ports
@@ -667,7 +933,11 @@ class FlowNetwork:
                 # including `passes_flow` being False for the unacknowledged
                 # write, whose position we simply do not know.
                 component = hardware.get(device.tag)
-                if component is not None and component.passes_flow and len(segments) >= 2:
+                if component is None or not component.passes_flow or len(segments) < 2:
+                    continue
+                if device.flow_from and device.flow_to:
+                    one_way(device, device.flow_from, device.flow_to)
+                else:
                     names = list(segments)
                     both_ways(device, names[0], names[1])
             elif device.category == _THREE_WAY and device.common_port:
@@ -677,11 +947,7 @@ class FlowNetwork:
                     if selected in segments:
                         both_ways(device, device.common_port, selected)
             elif device.category == _CHECK_VALVE and device.flow_from:
-                edges.append(Edge(segments[device.flow_from], segments[device.flow_to],
-                                  device.tag,
-                                  device.port_points.get(device.flow_from),
-                                  device.port_points.get(device.flow_to),
-                                  device.id))
+                one_way(device, device.flow_from, device.flow_to)
         return edges
 
     @staticmethod
@@ -705,6 +971,62 @@ class FlowNetwork:
                  else component.default_state) or ""
         return device.mixing_port if "mixing" in state.lower() else device.alternate_port
 
+    def _real_sinks(self, hardware):
+        """The terminals gas can leave into: segment -> rank.
+
+        Room vents are unconditional -- a hole in the rig is a hole whatever
+        the relays are doing. A pump suction is RANK_VACUUM only while that
+        pump is RUNNING: a stopped pump is not a low terminal, and leaving its
+        suction in would undo the pump-as-gate rule from the other side. The
+        edge THROUGH the pump would correctly disappear, but the segment it
+        sits on would still be the lowest thing in the drawing, so an
+        evacuation path would light all the way up to a pump that is doing
+        nothing. The gate and the terminal have to switch off together.
+
+        Same `passes_flow` question as everywhere else, so an unacknowledged
+        write takes the vacuum away too -- a vacuum we cannot confirm is not a
+        vacuum we should draw the rig into.
+        """
+        sinks = {segment: RANK_ATMOSPHERE for segment in self.room_vents}
+        for segment, tags in self.pump_sinks.items():
+            if any(self._pump_passes(hardware, tag) for tag in tags):
+                sinks[segment] = RANK_VACUUM
+        return sinks
+
+    def _real_sources(self, forward, backward, sinks):
+        """The terminals gas can arrive from: segment -> rank.
+
+        Supplies are unconditional. Room air is not: it only moves if something
+        is pulling it, so a vent becomes a source only while the region behind
+        it can reach something BELOW 1 atm, and the relief check valve gets one
+        extra clause for the sealed-and-presumed-evacuated case that is the
+        whole reason a relief valve exists. See ROOM VENTS for why that
+        narrowing is the honest fix for what used to be a documented
+        limitation.
+
+        `lo_base`/`hi_base` deliberately ask the question WITHOUT any room air
+        in the answer: a vent cannot be its own justification for opening.
+        """
+        supplies = {segment: RANK_SUPPLY for segment in self.supply_sources}
+        lo_base = _propagate(sinks, backward, supplies, prefer_high=False)
+        hi_base = _propagate(supplies, forward, sinks, prefer_high=True)
+
+        sources = dict(supplies)
+        for segment in self.room_vents:
+            if lo_base.get(segment, _ABOVE_ALL) < RANK_ATMOSPHERE:
+                sources[segment] = RANK_ATMOSPHERE
+        for segment, downstream in self.relief_inlets.items():
+            drawn_on = lo_base.get(downstream, _ABOVE_ALL) < RANK_ATMOSPHERE
+            sealed = downstream not in hi_base and downstream not in lo_base
+            if drawn_on or sealed:
+                sources[segment] = RANK_ATMOSPHERE
+        return sources
+
+    @staticmethod
+    def _pump_passes(hardware, tag):
+        component = hardware.get(tag)
+        return component is not None and component.passes_flow
+
     def _pump_driven_pairs(self, hardware, edges):
         """(high, low) segment pairs created by a RUNNING inline pump.
 
@@ -712,12 +1034,14 @@ class FlowNetwork:
         the same reservoir and a strict terminal-to-terminal model shows
         nothing during mixing -- even though the pump is plainly driving gas
         round it. A running pump IS a pressure difference, so it is modelled as
-        one rather than special-cased: its outlet becomes high and its inlet
-        low, and the loop then solves like any other source-to-sink path.
+        one rather than special-cased: its outlet goes one step above
+        atmosphere and its inlet one step below, and the loop then solves like
+        any other path down the ranking.
 
-        Only inline pumps qualify. VP is already the low terminal whenever it is
-        running (_active_sinks), so giving it a second role would just let it
-        feed itself.
+        Only INLINE pumps qualify -- a pump with no room vent of its own. VP
+        already holds its suction at RANK_VACUUM whenever it is running, and
+        its exhaust is handled by _driven_discharge, so giving it a third role
+        here would just let it feed itself.
 
         This does NOT compete with the pump-as-gate rule in `_edges`; the two
         are the same answer used twice. Both read `flow_position` on the same
@@ -735,20 +1059,21 @@ class FlowNetwork:
         """
         pairs = []
         for device in self.devices:
-            if device.category != _MIXING_PUMP or len(device.ports) < 2:
+            if device.category not in _PUMPS or len(device.ports) < 2:
                 continue
-            component = hardware.get(device.tag)
+            if device.tag in self.pump_discharge:
+                continue          # vents to the room: not an inline pump
             # passes_flow, not is_elevated: an unacknowledged write leaves
             # flow_position None, and a pump we cannot confirm is running must
             # not be trusted to be driving a loop. Pumps have no travel time, so
             # the two agree in every other case. Deliberately the SAME question
             # _edges asks, so the gate and the driver cannot disagree.
-            if component is None or not component.passes_flow:
+            if not self._pump_passes(hardware, device.tag):
                 continue
             a, b = (device.ports[name] for name in list(device.ports)[:2])
             detour = {}
             for edge in edges:
-                if edge.tag != device.tag:
+                if edge.device_id != device.id:
                     detour.setdefault(edge.a, set()).add(edge.b)
             if b in _reach({a}, detour):
                 pairs.append((b, a))
@@ -757,28 +1082,30 @@ class FlowNetwork:
                              "closed; not treating it as a driver.", device.tag)
         return pairs
 
-    def _active_sinks(self, hardware):
-        """The low terminals right now: `self.sinks` less any stopped pump's.
+    def _driven_discharge(self, hardware, edges, carrying):
+        """The edges a running vented pump drives, whatever the ranks say.
 
-        A vacuum pump that is not running is not a low terminal. Leaving its
-        ports in `sinks` would undo the pump-as-gate rule from the other side:
-        the edge THROUGH VP would correctly disappear, but the segment VP sits
-        on would still be low, so an evacuation path would light all the way up
-        to a pump that is doing nothing. The gate and the terminal have to
-        switch off together. Same `passes_flow` question as everywhere else, so
-        an unacknowledged write takes the sink away too -- a vacuum we cannot
-        confirm is not a vacuum we should draw the rig into.
+        This is the one place the ranking cannot describe what is happening,
+        and it is worth being explicit about why. Every other edge in this
+        module carries gas because one end is at a higher pressure than the
+        other. A pump is the opposite: it does WORK, taking gas from its
+        suction at RANK_VACUUM and pushing it out into a room at
+        RANK_ATMOSPHERE, i.e. straight up the gradient. No arrangement of ranks
+        makes that edge live, and if it is not live the exhaust run goes dark
+        during every pump-down -- which is when it is most obviously moving gas.
+
+        So it is stated directly instead: while the pump is running and its
+        suction side is carrying, the exhaust run carries too, in the one
+        direction a pump can push. The guard is what keeps a pump idling
+        against a shut manifold from drawing an exhaust plume out of nothing.
         """
-        sinks = set(self.sinks)
-        for segment, tags in self.pump_sinks.items():
-            if not any(self._pump_passes(hardware, tag) for tag in tags):
-                sinks.discard(segment)
-        return sinks
-
-    @staticmethod
-    def _pump_passes(hardware, tag):
-        component = hardware.get(tag)
-        return component is not None and component.passes_flow
+        driven = []
+        for tag, (suction, exhaust) in self.pump_discharge.items():
+            if not self._pump_passes(hardware, tag) or suction not in carrying:
+                continue
+            driven.extend(edge for edge in edges
+                          if edge.tag == tag and edge.a == suction and edge.b == exhaust)
+        return driven
 
     def _dead_ends(self, edges):
         """Segments holding at least one port gas cannot leave through.
@@ -802,35 +1129,34 @@ class FlowNetwork:
                     break
         return dead
 
-    def _dead_volumes(self, edges, sinks):
+    def _dead_volumes(self, edges, sources, sinks, lo):
         """(emptying, filling): dead volumes acting as a source / as a sink.
 
         See DEAD VOLUMES in the module docstring for the rule and for why the
-        two halves are not symmetric. In short: a pocket of gas open to a sink
-        is being pumped out and the operator wants to watch it happen, while a
-        pocket open to a regulated supply just equalises and stops -- which is
-        the same "two open supplies are not flow" case the pressure model
-        exists to refuse. The atmospheric inlet is the one source that does
-        fill a dead volume on this panel, because breaking a vacuum into one is
-        the entire job of the relief valve it sits behind.
+        two halves are not symmetric. In short: a pocket of gas open to a
+        vacuum is being pumped out and the operator wants to watch it happen,
+        while a pocket open to a regulated supply just equalises and stops --
+        which is the same "two open supplies are not flow" case the ranking
+        exists to refuse. The relief inlet is the one source that does fill a
+        dead volume on this panel, because breaking a vacuum into one is the
+        entire job of the valve it sits behind.
 
-        Computed once, from the FIXED terminals only -- never from the
-        augmented `highs`/`lows` the solver goes on to build. A dead volume
-        seeded by another dead volume would run the far end of a filling pocket
-        backwards ("this stub is emptying into the pocket that is filling it"),
-        and once one of these is wrong there is nothing in the graph to catch
-        it. One hop from a real terminal is as far as this rule reaches.
+        `lo` is the REAL terminals' answer only -- "the lowest rank each
+        segment can reach" over supplies, room vents and a running pump -- never
+        the augmented one the solver goes on to build. A dead volume seeded by
+        another dead volume would run the far end of a filling pocket backwards
+        ("this stub is emptying into the pocket that is filling it"), and once
+        one of these is wrong there is nothing in the graph to catch it. One hop
+        from a real terminal is as far as this rule reaches.
         """
         dead = self._dead_ends(edges)
-        dead -= set(self.sources) | set(sinks) | {self.chamber}
+        dead -= set(sources) | set(sinks) | {self.chamber}
         dead -= {leg.segment for leg in self.sensing_legs}   # a gauge does not vent
         if not dead:
             return set(), set()
 
         commanded = {device.id for device in self.devices
                      if device.category in _COMMANDED}
-        forward: dict[int, set[int]] = {}
-        backward: dict[int, set[int]] = {}
         # The same graph less every device the software can move. Whatever is
         # still connected through THIS has been connected since the rig was
         # plumbed, so it is at that terminal's pressure already and nothing is
@@ -839,15 +1165,21 @@ class FlowNetwork:
         settled_forward: dict[int, set[int]] = {}
         settled_backward: dict[int, set[int]] = {}
         for edge in edges:
-            forward.setdefault(edge.a, set()).add(edge.b)
-            backward.setdefault(edge.b, set()).add(edge.a)
             if edge.device_id not in commanded:
                 settled_forward.setdefault(edge.a, set()).add(edge.b)
                 settled_backward.setdefault(edge.b, set()).add(edge.a)
 
-        emptying = (dead & _reach(sinks, backward)) - _reach(sinks, settled_backward)
-        filling = ((dead & _reach(self.atmospheric_sources, forward))
-                   - _reach(self.sources, settled_forward))
+        relief = {segment for segment in self.relief_inlets if segment in sources}
+        forward: dict[int, set[int]] = {}
+        for edge in edges:
+            forward.setdefault(edge.a, set()).add(edge.b)
+
+        emptying = {segment for segment in dead if segment in lo}
+        emptying -= _reach(set(sinks), settled_backward)
+        filling = (dead & _reach(relief, forward)) - _reach(set(sources), settled_forward)
+        # A running pump is the lowest thing in the rig, so if a pocket can see
+        # one it is emptying toward it, whatever else is also open to it.
+        filling -= emptying
         return emptying, filling
 
     def solve(self, hardware) -> FlowState:
@@ -858,34 +1190,86 @@ class FlowNetwork:
             forward.setdefault(edge.a, set()).add(edge.b)
             backward.setdefault(edge.b, set()).add(edge.a)
 
-        sinks = self._active_sinks(hardware)
-        dead_sources, dead_sinks = self._dead_volumes(edges, sinks)
-        highs = set(self.sources) | dead_sources
-        lows = set(sinks) | dead_sinks
-        for high, low in self._pump_driven_pairs(hardware, edges):
-            highs.add(high)
-            lows.add(low)
-        from_high, to_low = set(), set()
-        for _ in range(4):    # monotone; settles in at most two rounds
-            from_high = _reach(highs, forward)
-            to_low = _reach(lows, backward)
-            grew = False
-            # The chamber earns its role from what it is connected to.
-            if self.chamber is not None:
-                if self.chamber in from_high and self.chamber not in lows:
-                    lows.add(self.chamber)
-                    grew = True
-                if self.chamber in to_low and self.chamber not in highs:
-                    highs.add(self.chamber)
-                    grew = True
-            if not grew:
-                break
+        # STEP 1: the terminals with a pressure of their own.
+        real_sinks = self._real_sinks(hardware)
+        real_sources = self._real_sources(forward, backward, real_sinks)
+        hi0 = _propagate(real_sources, forward, real_sinks, prefer_high=True)
+        lo0 = _propagate(real_sinks, backward, real_sources, prefer_high=False)
 
-        carrying = from_high & to_low
-        # A sensing leg is a dead end, so it can never appear in `to_low` and
-        # would never light on its own. Applied AFTER the walk, and never as an
-        # edge: an edge would make the solver think gas can travel down the
-        # stub, which is the one thing a gauge tapping cannot do.
+        # STEP 2: the regions with no pressure of their own, ranked one step
+        # inside whatever the REAL terminals say about them. Both the chamber
+        # and every dead volume use the same two lines; they differ only in
+        # what is allowed to fill them. See the module docstring.
+        emptying, filling = self._dead_volumes(edges, real_sources, real_sinks, lo0)
+        sources = dict(real_sources)
+        sinks = dict(real_sinks)
+
+        def rank_floating(segment, may_source, may_sink):
+            # ONE-SIDED, and that is the whole content of "no pressure of its
+            # own". A region that a real source feeds AND that can reach a real
+            # sink is already carrying that source's gas to that sink; giving
+            # it a rank of its own on top would let it act as a second, weaker
+            # source pointing back the way the gas came. Filling the chamber
+            # from a bottle while the pump pulled on it did exactly that: the
+            # chamber's "just above the vacuum" source role made HFGV look
+            # orientable in BOTH directions, and the whole manifold lost its
+            # arrows to the tie.
+            if may_source and segment in lo0 and segment not in hi0:
+                sources[segment] = lo0[segment] + _STEP
+            if may_sink and segment in hi0 and segment not in lo0:
+                sinks[segment] = hi0[segment] - _STEP
+
+        for segment in emptying:
+            rank_floating(segment, may_source=True, may_sink=False)
+        for segment in filling:
+            rank_floating(segment, may_source=False, may_sink=True)
+        # Report the chamber's role from the REAL terminals: "is the vessel
+        # draining?" has to keep meaning what it says, and a chamber equalising
+        # into a pocket of stagnant gas is not the chamber venting. Note this
+        # is deliberately NOT the same question as whether the chamber gets a
+        # rank above -- both are reported when both are true, which is how a
+        # supply open to a vessel the pump is pulling on gets shown as the
+        # unintended thing it is.
+        chamber_drains = self.chamber is not None and self.chamber in lo0
+        chamber_fed = self.chamber is not None and self.chamber in hi0
+        if self.chamber is not None:
+            rank_floating(self.chamber, may_source=True, may_sink=True)
+
+        # The inline pump's driver pair. These are the ONLY ranks in the whole
+        # model that do not describe a pressure anything actually sits at --
+        # they exist to make a closed recirculating loop light up at all -- so
+        # they are also the only ones held back from the direction pass below.
+        # Which of MP's two ports is called the outlet is arbitrary, and an
+        # arrow read off an arbitrary choice is a coin flip dressed up as an
+        # answer.
+        driven_sources = dict(sources)
+        driven_sinks = dict(sinks)
+        for high, low in self._pump_driven_pairs(hardware, edges):
+            driven_sources[high] = RANK_ATMOSPHERE + _STEP
+            driven_sinks[low] = RANK_ATMOSPHERE - _STEP
+
+        hi = _propagate(driven_sources, forward, real_sinks, prefer_high=True)
+        lo = _propagate(driven_sinks, backward, real_sources, prefer_high=False)
+        carrying = {segment for segment in set(hi) | set(lo)
+                    if hi.get(segment, _BELOW_ALL) > lo.get(segment, _ABOVE_ALL)}
+
+        # The edges on a live path, in either orientation. This is what names a
+        # component as "carrying flow"; it deliberately does NOT decide which
+        # way, because for almost every edge on a live path it holds both ways
+        # round -- see _oriented_edges.
+        live = [edge for edge in edges
+                if hi.get(edge.a, _BELOW_ALL) > lo.get(edge.b, _ABOVE_ALL)]
+
+        # A running pump pushes gas up the gradient, which is the one thing the
+        # ranking cannot express. See _driven_discharge.
+        discharge = self._driven_discharge(hardware, edges, carrying)
+        carrying |= {edge.b for edge in discharge}
+        live += discharge
+
+        # A sensing leg is a dead end, so it can never reach a sink and would
+        # never light on its own. Applied AFTER the walk, and never as an edge:
+        # an edge would make the solver think gas can travel down the stub,
+        # which is the one thing a gauge tapping cannot do.
         #
         # The condition is the isolation valve and NOTHING ELSE. A gauge sits
         # at vessel pressure the moment its valve opens, whether or not the
@@ -901,48 +1285,14 @@ class FlowNetwork:
         highlighted = carrying | {segment for leg in sensing
                                   for segment in (leg.segment, leg.far_segment)}
 
-        # Report the chamber's role from the ORIGINAL terminals, never the
-        # augmented ones. Once the fixed point has added the chamber to `lows`
-        # it is trivially in `to_low`, so asking the augmented sets whether the
-        # chamber is a source answers "yes" purely because we just said so.
-        chamber_fed = (self.chamber is not None
-                       and self.chamber in _reach(self.sources, forward))
-        # ...and from the REAL terminals, not the dead volumes either: a chamber
-        # equalising into a pocket of stagnant gas is not the chamber venting,
-        # and "is the vessel draining?" has to keep meaning what it says.
-        chamber_drains = (self.chamber is not None
-                          and self.chamber in _reach(sinks, backward))
-        # The edges on a live path, in either orientation. This is what names a
-        # component as "carrying flow"; it deliberately does NOT decide which
-        # way, because for almost every edge on a live path it holds both ways
-        # round -- see _oriented_edges.
-        live = [edge for edge in edges if edge.a in from_high and edge.b in to_low]
-
-        # Terminals for DIRECTION are the honest ones only. The solver's `highs`
-        # and `lows` have had the chamber added to both (that is how its dual
-        # role is resolved) and a running mixing pump added as a driver, and
-        # neither carries real directional information: the chamber's role is
-        # the chamber_drains/chamber_fed answers just above, and the pump's
-        # outlet/inlet assignment is arbitrary by construction, so a loop must
-        # come out with no direction rather than an invented one.
-        #
-        # Dead volumes DO belong here. Each one is a high or a low, never both
-        # (that is the whole content of "emptying" versus "filling"), so unlike
-        # the chamber it says something real about which way its gas is going,
-        # and it is the only thing that can point an evacuating manifold's
-        # pulses away from the shut valve at its far end.
-        direction_highs = (set(self.sources) | dead_sources
-                           | ({self.chamber} if chamber_drains else set()))
-        direction_lows = (set(sinks) | dead_sinks
-                          | ({self.chamber} if chamber_fed else set()))
-        oriented = self._oriented_edges(edges, direction_highs, direction_lows)
+        oriented = self._oriented_edges(edges, sources, sinks,
+                                        real_sources, real_sinks) + discharge
 
         return FlowState(
             segments=highlighted,
             pipes={pid for pid, seg in self.segment_of_pipe.items()
                    if seg in highlighted},
-            pipe_directions=self._pipe_directions(carrying, oriented,
-                                                  direction_highs, direction_lows),
+            pipe_directions=self._pipe_directions(carrying, oriented, sources, sinks),
             components={edge.tag for edge in live if edge.tag}
                        | {tag for leg in sensing
                           for tag in (leg.instrument_tag, leg.gate_tag) if tag},
@@ -951,24 +1301,33 @@ class FlowNetwork:
         )
 
     # -- direction -----------------------------------------------------------
-    def _oriented_edges(self, edges, highs, lows):
+    def _oriented_edges(self, edges, sources, sinks, real_sources, real_sinks):
         """The subset of `edges` whose direction the topology actually decides.
 
-        THE TRAP this avoids: "a is downstream of a high and b is upstream of a
-        low" -- the test that decides whether an edge is live at all -- is true
-        in BOTH orientations for essentially every edge on a live path, because
-        everything on such a path is downstream of the high AND upstream of the
-        low. Used as a direction test it says "both ways" everywhere, which
-        cancels to nothing.
+        THE TRAP this avoids: "hi(a) > lo(b)" -- the test that decides whether
+        an edge is live at all -- is true in BOTH orientations for essentially
+        every edge on a live path, because everything on such a path is
+        downstream of the high AND upstream of the low. Used as a direction
+        test it says "both ways" everywhere, which cancels to nothing.
 
         So each edge is judged with its OWN device cut out of the graph: gas
-        runs a -> b only if it can reach `a` and get away from `b` without
-        passing back through this very device. That breaks the circularity --
-        an edge can no longer justify its own direction.
+        runs a -> b only if it can reach `a` from something higher than
+        anywhere `b` can get away to, without passing back through this very
+        device. That breaks the circularity -- an edge can no longer justify
+        its own direction.
 
         Edges that survive in both orientations are genuinely ambiguous (a ring
-        fed and drained at two points) and both survivors are returned, which
-        cancels to "no direction" one level down. Better than a coin flip.
+        fed and drained at two points, or a vent that gas could be leaving
+        through while air could be coming in) and both survivors are returned,
+        which cancels to "no direction" one level down. Better than a coin flip.
+
+        `real_sources`/`real_sinks` are what may ABSORB, exactly as in `solve`
+        and for the same reason. Handing the augmented ranks to _propagate
+        instead makes a region's own derived rank a wall across itself: the
+        chamber's "just above the scrubber" source role stopped the scrubber's
+        own pull from being seen one segment further back, and a filling
+        manifold's sink role stopped the relief inlet's air from reaching the
+        chamber it was filling. Both went silently undirected.
         """
         groups: dict[str, list[Edge]] = {}
         for edge in edges:
@@ -982,13 +1341,13 @@ class FlowNetwork:
                     continue
                 forward.setdefault(edge.a, set()).add(edge.b)
                 backward.setdefault(edge.b, set()).add(edge.a)
-            from_high = _reach(highs, forward)
-            to_low = _reach(lows, backward)
+            hi = _propagate(sources, forward, real_sinks, prefer_high=True)
+            lo = _propagate(sinks, backward, real_sources, prefer_high=False)
             oriented.extend(edge for edge in group
-                            if edge.a in from_high and edge.b in to_low)
+                            if hi.get(edge.a, _BELOW_ALL) > lo.get(edge.b, _ABOVE_ALL))
         return oriented
 
-    def _pipe_directions(self, carrying, oriented, highs, lows) -> dict[str, bool]:
+    def _pipe_directions(self, carrying, oriented, sources, sinks) -> dict[str, bool]:
         """Which way each flowing pipe runs. See DIRECTION in the docstring.
 
         Only pipes inside `carrying` are considered, which is what keeps an
@@ -1001,51 +1360,107 @@ class FlowNetwork:
             pipes = self.pipes_on_segment.get(segment)
             if not pipes:
                 continue
-            potential = self._potentials(segment, entries.get(segment),
-                                         exits.get(segment), highs, lows)
-            if potential is None:
+            ends = self._segment_ends(segment, entries.get(segment),
+                                      exits.get(segment), sources, sinks)
+            if ends is None:
                 continue
+            ins, outs = ends
             for pipe in pipes:
-                start = potential.get(pipe.start_id)
-                end = potential.get(pipe.end_id)
-                if start is None or end is None or start == end:
-                    # A tie is a real answer, not a coin to flip: a branch
-                    # hanging off the through-route sits at the same potential
-                    # as the tee it hangs from. Omitted, so the renderer leaves
-                    # the pipe highlighted but un-animated.
+                forward = self._pipe_carries(pipe, pipe.start_id, pipe.end_id, ins, outs)
+                reverse = self._pipe_carries(pipe, pipe.end_id, pipe.start_id, ins, outs)
+                if forward == reverse:
+                    # Neither way, or both. A branch hanging off the
+                    # through-route has gas on neither side of itself; a pipe
+                    # on a loop inside the segment has it on both. Omitted, so
+                    # the renderer leaves the pipe highlighted but un-animated.
                     continue
-                directions[pipe.id] = start < end
+                directions[pipe.id] = forward
         return directions
 
-    def _potentials(self, segment, ins, outs, highs, lows):
-        """point -> position along the route through `segment`, or None.
+    def _segment_ends(self, segment, ins, outs, sources, sinks):
+        """(entry points, exit points) to orient this segment against, or None.
 
-        The ordinary case has gas entering somewhere and leaving somewhere
-        else, and the potential is "hops from the nearest entry minus hops to
-        the nearest exit" -- rising along every route across the segment, flat
-        on everything hanging off one.
+        The ordinary case has gas entering at one port and leaving by another,
+        and both sets come straight from the oriented device edges.
 
-        The two one-sided cases are the RESERVOIRS at the ends of the network,
+        The one-sided cases are the RESERVOIRS at the ends of the network,
         which have no port for gas to continue through because they are where
-        it stops. The vessel being filled takes gas in at one port and there is
-        no other; the vacuum pump's exhaust run takes gas from the pump and
-        there is nothing past it. Both have a perfectly good direction (away
-        from the entry, or in toward the exit) and it is worth drawing: the
-        stub joining GIV to the chamber wall is exactly the pipe an operator
-        watches during a fill. Guarded on the segment REALLY being a terminal,
-        so a dead leg that merely failed to get an exit stays undirected.
+        it stops: the vessel being filled takes gas in at one port and there is
+        no other, and the vacuum pump's exhaust run takes gas from the pump and
+        there is nothing past it. Gas spreads out through the whole of one and
+        converges from the whole of the other, so EVERY point that is not an
+        entry counts as somewhere gas ends up (and vice versa). That is worth
+        drawing: the stub joining GIV to the chamber wall is exactly the pipe
+        an operator watches during a fill. Guarded on the segment REALLY having
+        a rank of its own on that side, so a dead leg that merely failed to get
+        an exit stays undirected.
+        """
+        ins = {self.point_node[p] for p in ins or ()}
+        outs = {self.point_node[p] for p in outs or ()}
+        if ins and outs:
+            return ins, outs
+        points = self.points_on_segment.get(segment, set())
+        if ins and segment in sinks:
+            spread = points - ins
+            return (ins, spread) if spread else None
+        if outs and segment in sources:
+            converge = points - outs
+            return (converge, outs) if converge else None
+        return None
+
+    def _pipe_carries(self, pipe, a, b, ins, outs):
+        """Can gas reach `a` and get away from `b` WITHOUT using this pipe?
+
+        The same detour test `_oriented_edges` applies to devices, one level
+        down and applied to a single drawn pipe. It has to be a detour test for
+        the same reason: "gas enters this segment somewhere and leaves it
+        somewhere" is true at both ends of every pipe on the route, so it
+        decides nothing until the pipe under test is taken out of the picture.
+
+        On a pipe that is the only route between its two ends -- which is all
+        but a handful of them -- this is exactly "the gas comes in on one side
+        and goes out on the other", and it is decided by WHICH SIDE of the pipe
+        each port lands on. That is the whole point: it does not measure any
+        distances.
+
+        It used to. Each point got "hops from the nearest entry minus hops to
+        the nearest exit", and that was wrong twice over. It let an entry's
+        distance be measured THROUGH A DOWNSTREAM BRANCH, so at a converging
+        tee -- gas arriving from both ends of a run and leaving down the middle,
+        which is the shape of every pump-down -- the far entry came out closer
+        than the near one and the two halves cancelled to a flat potential and
+        no direction at all. And it counted HOPS, which is a count of how many
+        separate line entities the CAD export happened to cut a straight run
+        into: one leg of that same run is drawn as six short pipes and another
+        as one long one, so the arithmetic was reading the draughtsman's habits
+        as geometry. Neither fault survives a question that only asks which side
+        of the cut something is on.
+
+        A pipe on a LOOP inside its own segment answers True both ways, because
+        removing it leaves both its ends connected to everything. The caller
+        reads that as "no direction", which is the honest answer: gas really can
+        go round either way, and the drawing has a few real loops (the chamber
+        wall is a circle, and GCV parallels HFGV).
         """
         links = self.point_links
-        if ins and outs:
-            from_entry = _hops(ins, links)
-            to_exit = _hops(outs, links)
-            return {point: distance - to_exit[point]
-                    for point, distance in from_entry.items() if point in to_exit}
-        if ins and segment in lows:
-            return _hops(ins, links)              # spreads out into the reservoir
-        if outs and segment in highs:
-            return {point: -distance for point, distance in _hops(outs, links).items()}
-        return None
+        a, b = self.point_node[a], self.point_node[b]
+        start, end = self.point_node[pipe.start_id], self.point_node[pipe.end_id]
+        if start == end:
+            return False        # a zero-length pipe goes nowhere, either way
+        cut = {(start, end), (end, start)}
+
+        def reach(starts):
+            seen = set(starts)
+            stack = list(starts)
+            while stack:
+                node = stack.pop()
+                for nxt in links.get(node, ()):
+                    if nxt not in seen and (node, nxt) not in cut:
+                        seen.add(nxt)
+                        stack.append(nxt)
+            return seen
+
+        return a in reach(ins) and b in reach(outs)
 
     def _segment_terminals(self, carrying, oriented):
         """(entries, exits): segment -> the points gas arrives at / leaves by.
@@ -1054,13 +1469,13 @@ class FlowNetwork:
         segment a at the device's port there and arrives in b at its port
         there.
 
-        Single-port terminals give what no edge can: a gas inlet is simply
-        where gas appears on its segment, and it moves nothing through itself,
-        so it never produces an edge to read that off. The <2 ports test is
-        what keeps VP and the scrubber out of this -- they are sinks AND
-        pass-through devices, and their oriented edge already says which of
-        their two sides gas arrives on. Claiming both sides as exits would put
-        an exit on top of the entry and cancel the exhaust run's direction.
+        A gas inlet gives what no edge can: it is simply where gas appears on
+        its segment, and it moves nothing through itself, so it never produces
+        an edge to read that off. Nothing else needs the same treatment -- the
+        room vents are all attached to a two-port device (a scrubber, a pump, a
+        check valve) whose oriented edge already says which of its sides gas
+        arrives on, and claiming the vent as an exit on top of that would put
+        an exit over the entry and cancel the run's direction.
         """
         entries: dict[int, set[str]] = {}
         exits: dict[int, set[str]] = {}
@@ -1072,30 +1487,45 @@ class FlowNetwork:
         for segment in carrying:
             for component, name in self.ports_on_segment.get(segment, ()):
                 point = component.port_points.get(name)
-                if point is None or len(component.port_points) >= 2:
+                if point is None or component.category != _SOURCE_CATEGORY:
                     continue
-                if component.category == _SOURCE_CATEGORY:
-                    entries.setdefault(segment, set()).add(point)
-                elif component.category in _SINK_CATEGORIES:
-                    exits.setdefault(segment, set()).add(point)
+                entries.setdefault(segment, set()).add(point)
         return entries, exits
 
 
-def _hops(starts, adjacency):
-    """node -> fewest hops to the nearest of `starts`. Breadth-first."""
-    distance = {node: 0 for node in starts}
-    frontier = list(starts)
-    step = 0
-    while frontier:
-        step += 1
-        nxt = []
-        for node in frontier:
-            for neighbour in adjacency.get(node, ()):
-                if neighbour not in distance:
-                    distance[neighbour] = step
-                    nxt.append(neighbour)
-        frontier = nxt
-    return distance
+def _propagate(seeds, adjacency, absorbing, prefer_high):
+    """node -> the best rank that reaches it along `adjacency`.
+
+    "Best" is the highest for a forward walk from sources and the lowest for a
+    backward walk from sinks, which is the only difference between the two
+    directions; `prefer_high` picks which.
+
+    ABSORPTION. A walk carrying rank r does not continue out of a node held at
+    a rank on the far side of r by a REAL terminal: a running pump swallows the
+    gas that reaches it, so 1 atm from the relief inlet cannot go on to "reach"
+    the chamber past it, and a bottle's pressure does not get pulled through
+    from behind. Pressure falls monotonically along a flow path, and this is
+    that fact. See ABSORPTION in the module docstring for why only REAL
+    terminals may absorb.
+    """
+    best: dict[int, int] = {}
+    for rank in sorted(set(seeds.values()), reverse=prefer_high):
+        starts = {node for node, r in seeds.items() if r == rank}
+        seen = set(starts)
+        stack = list(starts)
+        while stack:
+            node = stack.pop()
+            barrier = absorbing.get(node)
+            if barrier is not None and (barrier < rank if prefer_high
+                                        else barrier > rank):
+                continue
+            for nxt in adjacency.get(node, ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        for node in seen:
+            best.setdefault(node, rank)
+    return best
 
 
 def _reach(starts, adjacency):
