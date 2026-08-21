@@ -952,9 +952,17 @@ def check_flow_scenarios(network):
     _state, tags = _flowing(network, ["V2", "V5"])
     check("two open supplies alone do not flow", not tags, f"got {sorted(tags)}")
 
-    _state, tags = _flowing(network, ["V2", "HFGV"])
-    check("a supply dead-ended at a shut GIV does not flow", not tags,
-          f"got {sorted(tags)}")
+    # V1-V8 are the highest pressure in the rig, so a single one of them fills
+    # whatever it reaches -- through HFGV here -- even with GIV shut between
+    # it and the chamber. One source into its own dead end is unambiguous;
+    # see DEAD VOLUMES in gui/pnid_flow.py. The chamber itself must stay
+    # completely uninvolved: GIV shut is exactly where this fill stops.
+    state, tags = _flowing(network, ["V2", "HFGV"])
+    check("a supply dead-ended at a shut GIV fills up to it, and no further",
+          {"V2", "HFGV"} <= tags and "GIV" not in tags, f"got {sorted(tags)}")
+    check("...with the chamber completely uninvolved",
+          network.chamber not in state.segments
+          and not state.chamber_is_source and not state.chamber_is_sink)
 
     state, tags = _flowing(network, ["V2", "HFGV", "GIV"])
     check("FILL lights the supply through to the chamber",
@@ -1088,12 +1096,26 @@ def check_flow_travel(network):
     Everything here goes through AC._send rather than poking `_elevated`,
     because the travel window is started by the write and there is nothing to
     check otherwise.
+
+    Of `fill = (V2, HFGV, GIV)`, only GIV is genuinely travel-aware in this
+    fixture: config/relay_map.yaml retypes V2 and HFGV to `solenoid` (zero
+    travel), which `Hardware`'s default `apply_overrides=True` picks up the
+    same way the real GUI does. So V2 and HFGV are credited the instant they
+    are sent, and -- since a single supply now fills whatever it reaches, see
+    DEAD VOLUMES in gui/pnid_flow.py -- they light their own reach (through to
+    MP31's stub) unconditionally of GIV. `chamber_reached` isolates the one
+    thing this function is actually about: whether GAS HAS REACHED THE
+    CHAMBER, which is gated by GIV alone and is the travel-aware half.
     """
     print("flow travel")
 
     def carrying(hardware):
         return {t for t in network.solve(hardware).components
                 if t not in ("BV", "CV", "NV", "HF SCRUBBER")}
+
+    def chamber_reached(hardware):
+        state = network.solve(hardware)
+        return "GIV" in state.components and network.chamber in state.segments
 
     def settle():
         time.sleep(_FLOW_TRAVEL_SEC + 0.15)
@@ -1103,13 +1125,17 @@ def check_flow_travel(network):
     hardware = _travel_hardware()
     for label in fill:
         hardware[label]._send(True)
-    check("a valve mid-open carries nothing yet", not carrying(hardware),
-          f"got {sorted(carrying(hardware))}")
+    check("V2 and HFGV, both zero-travel here, carry immediately",
+          {"V2", "HFGV"} <= carrying(hardware), f"got {sorted(carrying(hardware))}")
+    check("...but GIV's own travel keeps the CHAMBER unreached so far",
+          not chamber_reached(hardware))
     check("the commanded latch has ALREADY flipped, which is the whole point",
           all(hardware[label].is_elevated for label in fill))
     settle()
-    check("once the open travel elapses the fill path lights",
-          set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
+    check("once GIV's open travel elapses the chamber is reached",
+          chamber_reached(hardware))
+    check("...and the whole fill path is carrying", set(fill) <= carrying(hardware),
+          f"got {sorted(carrying(hardware))}")
 
     # The dangerous direction. Blanking here would draw "isolated" over a line
     # that is still passing gas for another fifteen seconds.
@@ -1117,8 +1143,10 @@ def check_flow_travel(network):
     check("a valve mid-close is still carrying flow", set(fill) <= carrying(hardware),
           f"got {sorted(carrying(hardware))}")
     settle()
-    check("and goes dark once the close travel elapses", not carrying(hardware),
-          f"got {sorted(carrying(hardware))}")
+    check("the CHAMBER goes dark once GIV's close travel elapses",
+          not chamber_reached(hardware))
+    check("...though V2 and HFGV still carry on their own reach",
+          {"V2", "HFGV"} <= carrying(hardware), f"got {sorted(carrying(hardware))}")
 
     # Reversal, which the panel deliberately allows (see gui/actuation.py). A
     # part-open ball driven back open never stops passing gas...
@@ -1135,18 +1163,21 @@ def check_flow_travel(network):
           set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
 
     # ...and the mirror image: one reversed mid-open was never credited, and
-    # must not become credited by the abandoned open's deadline passing.
+    # must not become credited by the abandoned open's deadline passing. V2
+    # and HFGV are open and settled throughout -- that is real, not the thing
+    # under test -- so the assertion is narrowed to the chamber, which is the
+    # one connection GIV's own travel actually gates.
     hardware = _travel_hardware()
     for label in ("V2", "HFGV"):
         hardware[label]._send(True)
     settle()
     hardware["GIV"]._send(True)
     hardware["GIV"]._send(False)
-    check("a valve reversed mid-open carries nothing", not carrying(hardware),
-          f"got {sorted(carrying(hardware))}")
+    check("a valve reversed mid-open never reaches the chamber",
+          not chamber_reached(hardware))
     settle()
-    check("...and no stale deadline turns it on later", not carrying(hardware),
-          f"got {sorted(carrying(hardware))}")
+    check("...and no stale deadline turns it on later",
+          not chamber_reached(hardware))
 
     # Solenoids and three-ways have no travel, so they must behave as before.
     hardware = _travel_hardware()
@@ -1170,6 +1201,10 @@ def check_flow_acknowledgement(network):
         return {t for t in network.solve(hardware).components
                 if t not in ("BV", "CV", "NV", "HF SCRUBBER")}
 
+    def chamber_reached(hardware):
+        state = network.solve(hardware)
+        return "GIV" in state.components and network.chamber in state.segments
+
     fill = ("V2", "HFGV", "GIV")
     hardware = _travel_hardware(connected=False, travel_sec=0.0)
     backend = hardware["V1"]._backend
@@ -1187,11 +1222,17 @@ def check_flow_acknowledgement(network):
           set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
 
     # ONE unconfirmed valve is enough to break the path, and it must be that
-    # valve's own doing rather than a general reset.
+    # valve's own doing rather than a general reset. V2 and HFGV are left as
+    # they were -- acked and open -- so they carry on their OWN reach exactly
+    # as they would with GIV out of the picture entirely (see DEAD VOLUMES);
+    # what GIV's own unacked write must break is specifically the CHAMBER
+    # connection, which is the one thing that is actually GIV's doing.
     backend.connected = False
     hardware["GIV"]._send(True)
-    check("one unacknowledged valve is enough to break the path",
-          not carrying(hardware), f"got {sorted(carrying(hardware))}")
+    check("one unacknowledged valve breaks its OWN connection to the chamber",
+          not chamber_reached(hardware))
+    check("...without resetting what V2 and HFGV were already carrying",
+          {"V2", "HFGV"} <= carrying(hardware), f"got {sorted(carrying(hardware))}")
 
     # A three-way is the case that needs a tri-state answer: `False` there is a
     # real routing, so an unknown position must contribute NO edge rather than

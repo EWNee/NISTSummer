@@ -83,12 +83,15 @@ push gas out of the scrubber -- and the scrubber, at 1 atm, pushes room air in
 toward the pump instead. That is the operator's rule again, arrived at without
 naming the pump.
 
-The chamber and a dead volume differ in ONE thing, and it is an operator
-decision rather than a fact about the graph: what may fill them. A regulated
-supply fills the CHAMBER (that is a fill, and the operator watches it) but does
-NOT fill a dead volume (it equalises and stops, and drawing it as flow would
-teach the operator to ignore the colour). Only the atmospheric relief inlet
-fills a dead volume; see DEAD VOLUMES.
+The chamber and a dead volume are filled the same way: by ANY real source that
+can reach them, a regulated supply included. That used to be one of the few
+differences between them -- a supply filled the chamber but not a dead volume,
+on the reasoning that the dead volume "equalises and stops" -- but a manifold
+with V1-V8 open and nothing further open is not equalising with anything, it
+is being fed by the highest pressure in the rig with nowhere else to go, and
+refusing to show that left every supply valve looking closed while it was
+plainly delivering gas. See DEAD VOLUMES for the guard that keeps this from
+also lighting a supply's own upstream plumbing.
 
 WHAT "OPEN" MEANS HERE -- TRAVEL AND ACKS
 
@@ -264,8 +267,12 @@ derived ranks above:
 
   emptying   it can reach a real sink -> SOURCE at lo(s) + 1, and the gas runs
              from the dead end toward that sink. This is the operator's case.
-  filling    the relief inlet can reach it -> SINK at hi(s) - 1, and air runs
-             in. This is the whole point of VRV.
+  filling    ANY real source can reach it -> SINK at hi(s) - 1, and gas runs
+             in from wherever that source is. A regulated bottle counts the
+             same as the relief inlet: V1-V8 are the highest pressure in the
+             rig, so a manifold with one open and nothing further open is
+             manifestly gaining gas, the same way an evacuated run is
+             manifestly losing it to the pump.
 
 Emptying wins if somehow both apply: a running pump is the lowest thing in the
 rig, and everything that can see it flows toward it.
@@ -287,12 +294,25 @@ The two guards that keep this from lighting the whole drawing:
     be drawn as permanently emptying, and the inch of pipe between CV#9 and a
     shut VRV would be drawn as permanently admitting air.
 
-Note again which half is which, and that a REGULATED SUPPLY does not fill a
-dead volume: that is the "two open supplies plumbed together" case the pressure
-model exists to refuse. The relief inlet gets the other answer because breaking
-a vacuum into a dead volume is the entire job of the valve it sits behind, and
-because it now has to argue its way open (see ROOM VENTS) instead of being
-believed on sight.
+A REGULATED SUPPLY fills a dead volume the same way the relief inlet does --
+both are just members of `sources` by the time this rule runs (see
+_real_sources). What the ranking still refuses is TWO sources reaching the
+SAME pocket and disagreeing about it, which is a different shape of problem
+and is handled where it actually lives, at the check valve: the relief inlet
+now has to argue its way open (see ROOM VENTS) rather than being believed on
+sight, so it cannot force air backward into a bottle's own run. A single
+supply filling its own dead-ended downstream, with nothing else reaching that
+pocket, was never that case -- gas comes from exactly one place, and refusing
+to show it left V1-V8 looking closed while they were plainly delivering gas
+to the manifold.
+
+The EQUILIBRIUM guard is what keeps this from lighting a supply's own
+upstream plumbing: everything between the bottle and its OWN commanded valve
+has been at bottle pressure since the rig was plumbed and is excluded on that
+basis, whether or not some other valve happens to tap the same stretch
+further upstream (V6's own hand-valve run and N2IV's feed off it are the same
+segment for exactly this reason, and neither lights merely because V6 is
+open -- only the manifold on the far side of V6's own solenoid does).
 
 DIRECTION
 
@@ -1189,17 +1209,63 @@ class FlowNetwork:
                     break
         return dead
 
-    def _dead_volumes(self, edges, sources, sinks, lo):
+    def _settled_reach(self, edges, sources, sinks):
+        """(settled-from-source, settled-from-sink) segment sets: everywhere a
+        real terminal reaches through UNCOMMANDED devices alone -- BV, NV, a
+        check valve, the scrubber -- and so has sat at that terminal's own
+        pressure since the rig was plumbed, whatever else is open right now.
+
+        Used twice, for the same reason both times: something that has always
+        been at a terminal's pressure is not NEWLY doing anything, so it must
+        not be credited as a fresh fill or drain merely because some unrelated
+        commanded valve elsewhere made its SEGMENT carry. See _dead_volumes for
+        the case this exists to catch on the terminal's own segment, and
+        _branch_direction for the case one hop further out on a dead-end
+        branch (a supply's own hand-valve stretch, tapped by some other valve
+        entirely, must not appear to be actively filling toward that valve
+        merely because a THIRD valve, downstream of the supply's own solenoid,
+        opened and made the containing segment carry).
+        """
+        commanded = {device.id for device in self.devices
+                     if device.category in _COMMANDED}
+        settled_forward: dict[int, set[int]] = {}
+        settled_backward: dict[int, set[int]] = {}
+        for edge in edges:
+            if edge.device_id not in commanded:
+                settled_forward.setdefault(edge.a, set()).add(edge.b)
+                settled_backward.setdefault(edge.b, set()).add(edge.a)
+        return (_reach(set(sources), settled_forward),
+                _reach(set(sinks), settled_backward))
+
+    def _dead_volumes(self, edges, sources, sinks, lo, settled_from_source,
+                      settled_from_sink):
         """(emptying, filling): dead volumes acting as a source / as a sink.
 
-        See DEAD VOLUMES in the module docstring for the rule and for why the
-        two halves are not symmetric. In short: a pocket of gas open to a
-        vacuum is being pumped out and the operator wants to watch it happen,
-        while a pocket open to a regulated supply just equalises and stops --
-        which is the same "two open supplies are not flow" case the ranking
-        exists to refuse. The relief inlet is the one source that does fill a
-        dead volume on this panel, because breaking a vacuum into one is the
-        entire job of the valve it sits behind.
+        See DEAD VOLUMES in the module docstring for the emptying rule. Filling
+        is now symmetric with it: ANY real source -- a regulated bottle same as
+        the relief inlet -- fills a dead volume it can reach, because a bottle
+        is the highest pressure in the rig and a dead-ended manifold with a
+        supply valve open is manifestly gaining gas, not sitting in some
+        equilibrium the ranking is refusing to render.
+
+        That is NOT the "two open supplies plumbed together" case the ranking
+        exists to refuse -- that case is TWO sources reaching the SAME pocket
+        and disagreeing about it (the CH4 run being drawn as if the relief
+        valve could force air backward through a check valve holding regulator
+        pressure), which is a check valve's own physics, handled at the check
+        valve (see ROOM VENTS) and unaffected by this. A single supply filling
+        its own dead-ended downstream, with nothing else reaching that pocket,
+        is not ambiguous at all -- gas comes from exactly one place.
+
+        The EQUILIBRIUM guard below is what keeps this from over-firing on a
+        supply's own upstream plumbing. V6's hand valve and check valve sit
+        between the bottle and V6's OWN solenoid, and N2IV taps that same
+        stretch a T-junction upstream of V6 entirely -- so that stretch has
+        been at bottle pressure since the rig was plumbed, filling being open
+        or shut has never touched it, and the guard (reachable from a source
+        through UNCOMMANDED devices alone) correctly leaves it unlit. Only the
+        segment on the far side of the COMMANDED valve -- the manifold V6
+        actually gates -- is new when V6 opens, and only that lights.
 
         `lo` is the REAL terminals' answer only -- "the lowest rank each
         segment can reach" over supplies, room vents and a running pump -- never
@@ -1215,28 +1281,36 @@ class FlowNetwork:
         if not dead:
             return set(), set()
 
-        commanded = {device.id for device in self.devices
-                     if device.category in _COMMANDED}
-        # The same graph less every device the software can move. Whatever is
-        # still connected through THIS has been connected since the rig was
-        # plumbed, so it is at that terminal's pressure already and nothing is
-        # moving in it -- the EQUILIBRIUM guard. Without it the stub between
-        # each supply's check valve and its shut Vn reads as forever filling.
-        settled_forward: dict[int, set[int]] = {}
-        settled_backward: dict[int, set[int]] = {}
-        for edge in edges:
-            if edge.device_id not in commanded:
-                settled_forward.setdefault(edge.a, set()).add(edge.b)
-                settled_backward.setdefault(edge.b, set()).add(edge.a)
-
-        relief = {segment for segment in self.relief_inlets if segment in sources}
+        # EQUILIBRIUM guard: without it the stub between each supply's check
+        # valve and its shut Vn reads as forever filling. See _settled_reach.
         forward: dict[int, set[int]] = {}
         for edge in edges:
             forward.setdefault(edge.a, set()).add(edge.b)
 
         emptying = {segment for segment in dead if segment in lo}
-        emptying -= _reach(set(sinks), settled_backward)
-        filling = (dead & _reach(relief, forward)) - _reach(set(sources), settled_forward)
+        emptying -= settled_from_sink
+        # ANY real source fills, not just the relief inlet -- see the docstring
+        # above. The relief inlet used to be singled out here; it needs no
+        # special mention any more, because it is simply one more member of
+        # `sources` once it has cracked open (see _real_sources).
+        filling = (dead & _reach(set(sources), forward)) - settled_from_source
+        # ...UNLESS more than one DISTINCT source newly reaches the same dead
+        # volume. The ranking gives every regulated supply the same rank, so
+        # two of them opened into one otherwise-closed pocket are, by the
+        # model's own information, pushing equally hard from both sides --
+        # exactly the "two sources disagreeing about one pocket" shape the
+        # ranking exists to refuse (see the module docstring), just with two
+        # real bottles playing the parts fault #2 found a bottle and the
+        # relief inlet playing. One source filling its own dead end is
+        # unambiguous; two is a coin flip dressed up as an answer, so it is
+        # refused the same way _oriented_edges refuses one.
+        ambiguous = set()
+        for segment in filling:
+            reached_by = {src for src in sources
+                          if segment in _reach({src}, forward)}
+            if len(reached_by) > 1:
+                ambiguous.add(segment)
+        filling -= ambiguous
         # A running pump is the lowest thing in the rig, so if a pocket can see
         # one it is emptying toward it, whatever else is also open to it.
         filling -= emptying
@@ -1260,7 +1334,10 @@ class FlowNetwork:
         # inside whatever the REAL terminals say about them. Both the chamber
         # and every dead volume use the same two lines; they differ only in
         # what is allowed to fill them. See the module docstring.
-        emptying, filling = self._dead_volumes(edges, real_sources, real_sinks, lo0)
+        settled_from_source, settled_from_sink = self._settled_reach(
+            edges, real_sources, real_sinks)
+        emptying, filling = self._dead_volumes(edges, real_sources, real_sinks, lo0,
+                                               settled_from_source, settled_from_sink)
         sources = dict(real_sources)
         sinks = dict(real_sinks)
 
@@ -1360,7 +1437,8 @@ class FlowNetwork:
             pipes={pid for pid, seg in self.segment_of_pipe.items()
                    if seg in highlighted},
             pipe_directions=self._pipe_directions(carrying, oriented, sources,
-                                                  sinks, lo),
+                                                  sinks, lo, settled_from_source,
+                                                  settled_from_sink),
             components={edge.tag for edge in live if edge.tag}
                        | {tag for leg in sensing
                           for tag in (leg.instrument_tag, leg.gate_tag) if tag},
@@ -1415,13 +1493,26 @@ class FlowNetwork:
                             if hi.get(edge.a, _BELOW_ALL) > lo.get(edge.b, _ABOVE_ALL))
         return oriented
 
-    def _pipe_directions(self, carrying, oriented, sources, sinks,
-                         lo) -> dict[str, bool]:
+    def _pipe_directions(self, carrying, oriented, sources, sinks, lo,
+                         settled_from_source, settled_from_sink) -> dict[str, bool]:
         """Which way each flowing pipe runs. See DIRECTION in the docstring.
 
         Only pipes inside `carrying` are considered, which is what keeps an
         arrow off SPT's sensing leg: that stub is highlighted without
         transporting anything, so it is not in `carrying` at all.
+
+        `settled_from_source`/`settled_from_sink` are the SAME equilibrium
+        exclusion `_dead_volumes` uses on a terminal's own segment, applied
+        here one hop further out: a segment can become `carrying` because a
+        COMMANDED valve somewhere on it just opened, while its OWN entry is
+        still just a supply's permanently-open hand valve. The ordinary
+        through-route pipes in that segment are unaffected -- gas genuinely is
+        newly moving through them toward whatever the commanded valve just
+        opened onto -- but a DEAD-END BRANCH off that same settled entry (V6's
+        own hand-valve run, tapped by N2IV entirely upstream of V6's solenoid)
+        has been sitting at that entry's pressure since the rig was plumbed and
+        must not be drawn as freshly filling merely because the segment it
+        happens to share now carries elsewhere.
         """
         entries, exits = self._segment_terminals(carrying, oriented)
         directions: dict[str, bool] = {}
@@ -1441,6 +1532,12 @@ class FlowNetwork:
             # can see it is being emptied no matter what else is also connected.
             # That is the operator's rule, applied one level down to the stubs.
             draining = lo.get(segment, _ABOVE_ALL) <= RANK_VACUUM
+            # EQUILIBRIUM, one hop out from _dead_volumes: a branch may only
+            # claim to be freshly filling/draining if this segment is not
+            # ALREADY settled at that terminal's pressure regardless of what
+            # just opened. See the docstring above.
+            may_fill = segment not in settled_from_source
+            may_drain = segment not in settled_from_sink
             for pipe in pipes:
                 forward = self._pipe_carries(pipe, pipe.start_id, pipe.end_id, ins, outs)
                 reverse = self._pipe_carries(pipe, pipe.end_id, pipe.start_id, ins, outs)
@@ -1452,8 +1549,8 @@ class FlowNetwork:
                     # _branch_direction, which is what animates the stub past a
                     # shut valve instead of leaving it a still cyan line.
                     if not forward:
-                        branch = self._branch_direction(pipe, ins, outs,
-                                                       draining)
+                        branch = self._branch_direction(pipe, ins, outs, draining,
+                                                       may_fill, may_drain)
                         if branch is not None:
                             directions[pipe.id] = branch
                     continue
@@ -1491,8 +1588,14 @@ class FlowNetwork:
             return (converge, outs) if converge else None
         return None
 
-    def _branch_direction(self, pipe, ins, outs, draining):
+    def _branch_direction(self, pipe, ins, outs, draining, may_fill, may_drain):
         """Which way a DEAD-END BRANCH runs, or None if it is not one.
+
+        `may_fill`/`may_drain` veto a claim this segment's OWN entry cannot
+        support: see the EQUILIBRIUM note in _pipe_directions. A branch whose
+        segment is settled from the source can still get a DRAIN answer (and
+        vice versa) -- the veto is per-direction, not all-or-nothing, because
+        a segment can be settled from one terminal and live from the other.
 
         `_pipe_carries` asks whether gas can reach one end and get AWAY from
         the other, which is the right question for a pipe on the through-route
@@ -1545,13 +1648,31 @@ class FlowNetwork:
         for near, far, forward in ((start, end, True), (end, start, False)):
             if far in from_entries or far in to_exits:
                 continue            # not a dead end: it has another way round
-            fills = forward if near in from_entries else None
-            drains = (not forward) if near in to_exits else None
-            first, second = ((drains, fills) if draining else (fills, drains))
-            if first is not None:
-                return first
-            if second is not None:
-                return second
+            reaches_entries = near in from_entries
+            reaches_exits = near in to_exits
+            if reaches_entries and reaches_exits:
+                # The ordinary shape for an interior point of a two-sided
+                # segment -- ins and outs are opposite ends of the SAME route,
+                # so any point between them reaches both, whether or not it is
+                # actually where a branch happens to sit. That is what makes
+                # this genuinely ambiguous rather than merely unresolved, and
+                # `draining` is domain knowledge, not a fallback: it says which
+                # of the two stories this rig actually tells. A veto on that
+                # preferred story does NOT hand the branch to the other one --
+                # the other one was only structurally present because this
+                # point sits on an ordinary route, not because anything is
+                # independently filling or draining through it. Falling back
+                # was exactly the fault: a supply's own settled header (fills
+                # vetoed) fell back to reading as DRAINING toward a manifold
+                # that opened somewhere else on the same segment, animating a
+                # dead branch as though gas were leaving it.
+                if draining:
+                    return (not forward) if may_drain else None
+                return forward if may_fill else None
+            if reaches_entries:
+                return forward if may_fill else None
+            if reaches_exits:
+                return (not forward) if may_drain else None
         return None
 
     def _pipe_carries(self, pipe, a, b, ins, outs):

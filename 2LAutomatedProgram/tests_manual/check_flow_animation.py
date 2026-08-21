@@ -941,6 +941,85 @@ def check_dead_volumes(network):
           f"got {sorted(state.components)}")
 
 
+def check_supplies_fill_the_manifold(network):
+    """V1-V8 are the highest pressure in the rig: opening one fills whatever
+    it reaches, whether or not anything downstream can drain it.
+
+    Stated by the operator, verbatim: "when V1-V8 are on, they should show
+    flow to the manifold even if they can't see the chamber or VP... there is
+    always flow from them when V1-V8 are open."
+
+    This used to be refused on purpose -- a regulated supply filling a dead
+    volume was treated as the same "two open supplies plumbed together"
+    ambiguity that the relief-inlet rule exists to avoid -- but a single
+    supply with nothing else reaching its dead end is not ambiguous at all;
+    gas comes from exactly one place. See DEAD VOLUMES in gui/pnid_flow.py.
+    """
+    print("supplies fill the manifold")
+
+    # The shared header every V1-V8 dead-ends into with nothing else open --
+    # the segment ALL eight of them have in common on their downstream port.
+    manifold = next(seg for seg in _device(network, "V6").ports.values()
+                    if seg in _device(network, "V1").ports.values())
+
+    for tag in ("V6", "V1"):
+        state, tags = _carrying(network, [tag])
+        check(f"{tag} alone lights the manifold, with nothing else open",
+              tag in tags and manifold in state.segments,
+              f"got {sorted(tags)}, segments {sorted(state.segments)}")
+
+    # Two DIFFERENT supplies into the SAME otherwise-closed manifold is the
+    # one case still refused, and deliberately so: the ranking gives every
+    # regulated bottle the SAME rank, so with nothing downstream to drain it,
+    # the model has no principled way to say which one is "pushing" -- the
+    # same ambiguity fault #2 found between a bottle and the relief inlet,
+    # just with two real bottles playing both parts this time.
+    state, tags = _carrying(network, ["V2", "V5"])
+    check("two DIFFERENT supplies into one shut manifold is still refused",
+          not tags, f"got {sorted(tags)} -- ambiguous, neither should be credited")
+
+    # THE OPERATOR'S SECOND CASE: V6's own upstream hand-valve/check-valve run
+    # is tapped by N2IV, entirely upstream of V6's own solenoid. That stretch
+    # has sat at bottle pressure since the rig was plumbed regardless of V6,
+    # so opening V6 (which makes the manifold on the FAR side of V6's solenoid
+    # a legitimate new destination) must not paint N2IV's shut tap as though
+    # gas were freshly arriving there.
+    n2iv = _device(network, "N2IV")
+    tap = n2iv.port_points["rPort"]
+    state, _tags = _carrying(network, ["V6"])
+    tap_pipes = [p for p in network.scene.pipes
+                if p.start_id == tap or p.end_id == tap]
+    check("N2IV's own dead-end tap is still lit (V6's header reaches it)",
+          all(network.segment_of_pipe.get(p.id) in state.segments
+              for p in tap_pipes))
+    check("...but not given a direction toward the shut valve",
+          all(p.id not in state.pipe_directions for p in tap_pipes),
+          f"got directions {[state.pipe_directions.get(p.id) for p in tap_pipes]}")
+
+    # Open N2IV too, and gas legitimately continues through it toward the
+    # chamber -- the tap is no longer a dead end at all.
+    state, tags = _carrying(network, ["V6", "N2IV"])
+    check("opening N2IV too lets V6's gas continue into the chamber",
+          "N2IV" in tags and network.chamber in state.segments,
+          f"got {sorted(tags)}")
+    # N2IV's OWN port is not quite ON the chamber's true wall (that is the
+    # snapping tolerance the whole schematic is built on) -- the short stub
+    # from here runs to the nearest point that IS. So "into the vessel" means
+    # gas LEAVING this port, not arriving at it.
+    chamber_port = n2iv.port_points["lPort"]
+    at_chamber = [p for p in network.scene.pipes
+                 if p.start_id == chamber_port or p.end_id == chamber_port]
+    into_chamber = []
+    for pipe in at_chamber:
+        forward = state.pipe_directions.get(pipe.id)
+        if forward is None:
+            continue
+        tail = pipe.start_id if forward else pipe.end_id
+        into_chamber.append(tail == chamber_port)
+    check("...heading INTO the vessel, not away from it",
+          into_chamber and all(into_chamber), f"got {into_chamber}")
+
+
 # -- THE OPERATOR'S RULE -----------------------------------------------------
 #
 # Stated by the operator, verbatim: "when the VP is on, everything that can
@@ -1170,17 +1249,32 @@ def check_relief_inlet(network):
           "VRV" in tags and "CV" in state.components, f"got {sorted(tags)}")
 
     # THE CASE THIS RULE EXISTS FOR, and the module's old KNOWN LIMITATION.
-    # Modelled as an always-on 1 atm source, the inlet lit air "flowing" into a
-    # manifold a regulated bottle was pushing into -- through a check valve that
-    # physically cannot open against it -- and dragged the whole supply line
-    # into the highlight with it. 1 atm is BELOW a bottle, so nothing moves.
+    # Modelled as an always-on 1 atm source, the inlet used to light air
+    # "flowing" into a manifold a regulated bottle was pushing into -- through
+    # a check valve that physically cannot open against it. 1 atm is BELOW a
+    # bottle, so nothing moves THROUGH that check valve, ever.
+    #
+    # A regulated supply now fills a dead volume it reaches (see DEAD VOLUMES),
+    # so V2 legitimately lights its own supply line and, through the now-open
+    # MVV and VRV, the manifold and the run right up to the relief check
+    # valve's own downstream face -- that is the operator's rule working
+    # exactly as asked. "CV" is not a useful tag to gate on here: it is shared
+    # by NINE physical devices (all eight supply check valves and the relief
+    # inlet's), and V2's OWN upstream check valve is now legitimately part of
+    # the lit path. What must still never happen is the ONE thing fault #2 was
+    # about: gas reaching the ROOM side of the relief check valve, i.e. the
+    # check valve itself cracking open backward. That is `relief_segment` --
+    # the KEY of relief_inlets, the room-facing side -- and 1 atm's own
+    # crack condition in `_real_sources`, not a components-tag proxy for it.
     state, tags = _carrying(network, ["V2", "MVV", "VRV"])
-    check("a bottle holding the line above 1 atm keeps the relief valve shut",
-          "CV" not in state.components and "VRV" not in tags,
-          f"got {sorted(tags)} / {sorted(state.components)}")
-    check("...and the supply line it used to drag in stays dark",
-          not (set(supply_line) & state.segments) and relief_segment not in state.segments,
-          f"lit: {sorted(set(supply_line) & state.segments)}")
+    check("VRV and the supply line legitimately carry the bottle's fill",
+          "VRV" in tags and set(supply_line) & state.segments,
+          f"got {sorted(tags)}, supply segments lit: "
+          f"{sorted(set(supply_line) & state.segments)}")
+    check("...but the relief check valve still never cracks open backward",
+          relief_segment not in state.segments,
+          f"segment {relief_segment} (the room side) lit -- gas forced the "
+          f"check valve open against a bottle, which is fault #2 again")
 
     # The room cannot blow through the rig into the room. If the line is already
     # open to the lab through the scrubber it is AT 1 atm, not below it.
@@ -1511,6 +1605,7 @@ def main():
     check_ranking(network)
     check_pumps_gate(network)
     check_dead_volumes(network)
+    check_supplies_fill_the_manifold(network)
     check_operators_rule(network)
     check_relief_inlet(network)
     check_room_vent_draw(network)
