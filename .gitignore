@@ -12,3 +12,6 @@
 # doing unilaterally.
 __pycache__/
 *.py[cod]
+
+# macOS Finder cruft
+.DS_Store
