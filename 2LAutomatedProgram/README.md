@@ -4,6 +4,28 @@ Automated procedure engine + GUI for the 2-liter combustion chamber. Runs the
 subprocesses defined in `ProcedureV3.docx` (July 27, 2026) against the real
 relay/valve hardware and static pressure gauges.
 
+## Dependencies
+
+```
+pip install PySide6 pyyaml matplotlib
+```
+
+- `PySide6` — GUI
+- `pyyaml` — config files (`components.yaml`, `timings.yaml`, etc.)
+- `matplotlib` — Ignition Energy tab: faceted heatmaps + 3-D view
+
+`--simulate` mode needs nothing beyond these three. Real-hardware runs also
+need the drivers used by `2LManualProgram`:
+
+```
+pip install pyserial opencv-python numpy nidaqmx
+```
+
+- `pyserial` — Baratron / Mensor gauges
+- `opencv-python` + `numpy` — Omega camera OCR gauge
+- `nidaqmx` — DPT on the NI cDAQ (also needs NI-DAQmx itself installed
+  separately — the pip package is only the Python binding)
+
 The **dynamic pressure transducer (DPT) is live** — see below. The **spark
 trigger** is still a placeholder (`hardware/hvps_ignition_stub.py`): the HVPS
 on/off relay is real, but firing and the voltage/current readback raise
@@ -1131,6 +1153,11 @@ python -m tests_manual.check_ignition                    # energy lookup + setpo
 python -m tests_manual.check_fill_control                # fill controllers, plant, hardware-lock safety
 python -m tests_manual.check_theme                        # dark-mode contrast, no hardcoded colors
 python -m tests_manual.check_mixing_volume               # mixing-line dead volume: arithmetic, cycles, safety, CSV
+python -m tests_manual.check_close_many                  # close_many(): concurrent valve close on abort/cleanup
+python -m tests_manual.check_manual_actuation            # one state machine per window: no unconfirmed-position claims
+python -m tests_manual.check_queued_tests                # Fill Test / Mixing Volume tabs as jobs on the engine's queue
+python -m tests_manual.check_schematic_panel             # P&ID decode + schematic control panel, offscreen Qt
+python -m tests_manual.check_flow_animation              # direction-of-flow pulses on the schematic panel
 python -m tests_manual.run_appendix_simulated <name> --simulate
 python -m tests_manual.run_master_phase_simulated        # full engine run, headless
 ```
