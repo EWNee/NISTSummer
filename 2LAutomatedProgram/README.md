@@ -26,6 +26,14 @@ pip install pyserial opencv-python numpy nidaqmx
 - `nidaqmx` — DPT on the NI cDAQ (also needs NI-DAQmx itself installed
   separately — the pip package is only the Python binding)
 
+`pyserial`/`opencv-python`/`numpy` are never imported by name anywhere in this
+codebase — `hardware/sensors.py` reaches sideways into
+`2LManualProgram/Pressure Sensors/baritronMensorClasses.py` for the real gauge
+drivers, lazily, only when `SensorHub` builds a real (non-simulated) gauge.
+`nidaqmx` is likewise lazy-imported in `hardware/dpt.py` /
+`hardware/hvps_ignition_stub.py`, wrapped in `try/except ImportError`, so
+neither group is touched by `--simulate` even though both are listed here.
+
 The **dynamic pressure transducer (DPT) is live** — see below. The **spark
 trigger** is still a placeholder (`hardware/hvps_ignition_stub.py`): the HVPS
 on/off relay is real, but firing and the voltage/current readback raise
