@@ -33,7 +33,6 @@ from core.fill_test_runner import ABSOLUTE_PRESSURE_CEILING_TORR      # noqa: E4
 from core.mixing_volume_runner import (                               # noqa: E402
     MixingVolumeConfig,
     MixingVolumeRunner,
-    format_lab_note,
     resolve_active_fill_scheme,
 )
 from hardware.registry import Hardware                                # noqa: E402
@@ -390,8 +389,6 @@ def main():
     assert stored_sw.target_torr is None, \
         "a sweep has no single target; it must not claim one"
     assert "swept" in stored_sw.note and "150" in stored_sw.note
-    note_sw = format_lab_note(r_sw, cfg_sw)
-    assert "swept" in note_sw and "Per-pressure means" in note_sw
     assert_all_closed(hw_sw, "sweep run")
     print("OK  pressure sweep runs 3 targets x 2 cycles grouped in order, each "
           "filling to its own target, and the ratio is flat across pressure "
@@ -615,11 +612,6 @@ def main():
     assert_all_closed(hw13, "simulate run")
     print("OK  a --simulate run completes and displays, but writes neither the "
           "CSV history nor the stored factor")
-
-    # -- the lab-notes summary is built headlessly ---------------------------
-    note = format_lab_note(r3, cfg3)
-    assert "V_line/V_chamber" in note and "cycle 1" in note
-    print("OK  lab-notes summary renders without any GUI")
 
     tmpdir.cleanup()
     print("\nOK -- mixing-line volume arithmetic, cycle loop, safety exits, CSV "

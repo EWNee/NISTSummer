@@ -88,7 +88,6 @@ Eight tabs (`gui/main_window.py`), following the shape of a session:
 - **Ignition Energy** — the condition → ignition-energy map: browse and edit
   records, ask what energy a given condition needs, and log measured MIEs; see
   below.
-- **Lab Notes** — a persistent freeform notebook; see below.
 - **Mixing Volume** — measure how big the mixing line's dead volume is
   relative to the chamber, and store the overfill factor that follows from
   it; see below.
@@ -235,15 +234,6 @@ it, use the two buttons at the top of the same collapsible section:
   can't silently undo the permanent change the next time you queue.
 - **"Open timings.yaml"** — a shortcut to open the raw file in your default
   editor, for anyone who'd rather hand-edit the YAML directly.
-
-## Lab Notes
-
-The Lab Notes tab is a plain freeform notebook — recipes that worked, minimum-
-ignition-energy findings, anything worth writing down — saved to
-`2LAutomatedProgram/lab_notes.md`. It autosaves ~2 seconds after you stop
-typing, and unconditionally on tab-switch-away and app close, so it isn't
-relying on you to remember to save. "Insert Timestamp" drops in a
-`## YYYY-MM-DD HH:MM` header to keep entries organized chronologically.
 
 ## Equivalence-ratio / pressure sweeps
 
@@ -1069,9 +1059,6 @@ pumpdown reached.
   column simply left blank, rather than having every new value shifted one
   place along under the old header.
 - **On-screen table** of this session's cycles.
-- **Lab notes**: a summary block is appended to `lab_notes.md` through the Lab
-  Notes panel (not behind its back — that panel rewrites the whole file on
-  save).
 - **The factor itself**: `data/mixing_volume.json` — the mean, the spread, and
   the provenance (when, at what target, over how many cycles, with which fill
   scheme), written only from cycles that produced a usable ratio.

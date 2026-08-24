@@ -897,53 +897,6 @@ def record_result(result, config, *, csv_path=None, store_path=None,
         _log(f"Could not persist the mixing-volume factor: {e}")
 
 
-def format_lab_note(result: MixingVolumeResult, config: MixingVolumeConfig) -> str:
-    """A single readable block for lab_notes.md. Deliberately built here rather
-    than in the GUI panel so a headless caller writes the same note."""
-    targets = config.targets
-    target_text = (", ".join(f"{t:g}" for t in targets) + " Torr (swept)"
-                   if len(targets) > 1 else f"{config.target_pressure_torr:g} Torr")
-    lines = [f"### Mixing line volume test ({mixing_volume.utc_timestamp()})",
-             f"Fill: {config.supply_valve} to {target_text} "
-             f"using {result.fill_scheme or 'unknown scheme'}; "
-             f"mix {config.mix_duration_sec:g}s x {config.cycles} cycle(s)"
-             + (" at each pressure" if len(targets) > 1 else "") + "; "
-             f"chamber and mixing line evacuated (Appendix D) at the start of "
-             f"every cycle, manifold purged (Appendix H) before the first fill."]
-    by_target = result.ratios_by_target()
-    if len(by_target) > 1:
-        lines.append("Per-pressure means (these should agree -- the ratio is a "
-                     "volume ratio and cannot depend on fill pressure):")
-        for target, group in sorted(by_target.items()):
-            lines.append(f"  {target:g} Torr: {sum(group) / len(group):.4f} "
-                         f"over {len(group)} cycle(s)")
-    if result.start_vacuum_torr is not None:
-        lines.append(f"Starting vacuum (cycle 1): {result.start_vacuum_torr:g} Torr.")
-    for c in result.cycles:
-        ratio = c.volume_ratio
-        lines.append(
-            f"  cycle {c.index}"
-            + (f" @ {c.target_torr:g} Torr" if len(targets) > 1 else "")
-            + f": {c.p_before_torr:.4g} -> {c.p_after_torr:.4g} Torr "
-            f"(drop {c.delta_torr:.4g}), "
-            + (f"V_line/V_chamber = {ratio:.4f}" if ratio is not None
-               else "no usable ratio"))
-    v = result.volume_ratio
-    if v is not None:
-        spread = (result.factor.spread_text() if result.factor is not None
-                  else f"{len(result.usable_cycles)} valid cycle(s)")
-        lines.append(f"**V_line/V_chamber = {v:.4f}** (overfill factor "
-                     f"{v + 1.0:.4f}x), mean of {spread}; stored as the current "
-                     "best-known value.")
-    else:
-        lines.append("No valid dead-volume measurement in this run; the stored "
-                     "factor is unchanged.")
-    if result.stopped_reason != "complete":
-        lines.append(f"Stopped: {result.stopped_reason}"
-                     + (f" -- {result.error_message}" if result.error_message else ""))
-    return "\n".join(lines)
-
-
 def _r(value, digits=4):
     """CSV-friendly rounding that leaves None alone (append_rows writes '')."""
     if value is None:

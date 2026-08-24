@@ -23,7 +23,6 @@
                         hardware/hvps_ignition_stub.py.
   - Ignition Energy:    the condition -> ignition-energy map the sweep reads
                         from, plus a lookup query and manual MIE entry.
-  - Lab Notes:          persistent freeform notebook.
   - Mixing Volume:      measure the mixing line's dead volume relative to the
                         chamber (fill, mix, compare) and persist the overfill
                         factor a future fill scheme will use; see
@@ -47,8 +46,6 @@ Terminal and Relay Map lock; aborting a sub-process unlocks them.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -68,7 +65,6 @@ from gui.gcv_manual_control_panel import GcvManualControlPanel
 from gui.ignition_energy_panel import IgnitionEnergyPanel
 from gui.ignition_voltage_panel import IgnitionVoltagePanel
 from gui.job_queue_panel import JobQueuePanel
-from gui.lab_notes_panel import LabNotesPanel
 from gui.main_window_support import build_engine_stack
 from gui.manual_control_panel import ManualControlPanel
 from gui.schematic_control_panel import SchematicControlPanel
@@ -90,11 +86,7 @@ _TAB_PROCEDURES = 2
 _TAB_FILL_TESTING = 3
 _TAB_MANUAL_IGNITION = 4
 _TAB_IGNITION_ENERGY = 5
-_TAB_LAB_NOTES = 6
-_TAB_MIXING_VOLUME = 7
-
-_ROOT = Path(__file__).resolve().parent.parent
-_LAB_NOTES_PATH = _ROOT / "lab_notes.md"
+_TAB_MIXING_VOLUME = 6
 
 
 class MainWindow(QMainWindow):
@@ -230,12 +222,6 @@ class MainWindow(QMainWindow):
         self.fill_test.attach_chart(self.fill_test_chart)
         self.fill_test.running_changed.connect(self._on_fill_test_running_changed)
 
-        self.lab_notes = LabNotesPanel(_LAB_NOTES_PATH, log_fn=self._log)
-
-        # Its result summary goes into the same lab notebook a human would
-        # write it in, THROUGH the panel (see LabNotesPanel.append_entry -- the
-        # panel rewrites the whole file on save, so appending to the file
-        # directly would be overwritten).
         self.mixing_volume = MixingVolumePanel(self.hw, self.engine,
                                                simulate=self.simulate,
                                                log_fn=self._log)
@@ -243,7 +229,6 @@ class MainWindow(QMainWindow):
         # Same arrangement as the Fill Testing tab: the chart is owned here and
         # the panel borrows its figure to save the run alongside its settings.
         self.mixing_volume.attach_chart(self.mixing_volume_chart)
-        self.mixing_volume.note_ready.connect(self.lab_notes.append_entry)
         self.mixing_volume.running_changed.connect(self._on_mixing_volume_running_changed)
 
         self._build_tabs()
@@ -270,7 +255,6 @@ class MainWindow(QMainWindow):
         # stops meaning anything and the figure ends up tiny. This tab manages
         # its own vertical space instead.
         self.tabs.addTab(self.ignition_energy, "Ignition Energy")
-        self.tabs.addTab(self.lab_notes, "Lab Notes")
         mixing_tab = QWidget()
         mixing_row = QHBoxLayout(mixing_tab)
         mixing_row.addWidget(self._scroll(self.mixing_volume), stretch=3)
@@ -395,10 +379,6 @@ class MainWindow(QMainWindow):
         return page
 
     def _on_tab_changed(self, index):
-        # Flush lab notes on every tab switch (no-op if nothing's unsaved) --
-        # don't rely solely on the debounce timer for data as easy to lose as
-        # handwritten lab findings.
-        self.lab_notes.flush()
         if index == _TAB_PROCEDURES:
             # Startup's line-bleed list comes from the sweep; re-read it so the
             # label can't show a valve set the sweep has since moved off.
@@ -488,10 +468,6 @@ class MainWindow(QMainWindow):
 
     # -- shutdown ------------------------------------------------------------
     def closeEvent(self, event):
-        try:
-            self.lab_notes.flush()
-        except Exception:
-            pass
         try:
             self.engine.shutdown()
         except Exception:

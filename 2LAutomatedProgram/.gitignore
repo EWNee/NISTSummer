@@ -1,7 +1,6 @@
 __pycache__/
 *.pyc
 logs/
-lab_notes.md
 .hardware.lock
 # Captured DPT pressure traces (data/dpt/*.csv) -- raw run output.
 data/*

@@ -51,10 +51,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import mixing_volume, run_artifacts
-from core.mixing_volume_runner import (
-    MixingVolumeConfig,
-    format_lab_note,
-)
+from core.mixing_volume_runner import MixingVolumeConfig
 from procedures.mixing_volume_job import (
     MixingVolumeRecorder,
     build_mixing_volume_job,
@@ -84,7 +81,6 @@ class MixingVolumePanel(QWidget):
     run_started = Signal()
     run_finished = Signal(object)       # MixingVolumeResult
     running_changed = Signal(bool)      # for MainWindow to lock manual control etc.
-    note_ready = Signal(str)            # a lab_notes.md summary block
 
     def __init__(self, hw, engine, *, simulate=False, log_fn=None, parent=None):
         super().__init__(parent)
@@ -602,8 +598,6 @@ class MixingVolumePanel(QWidget):
         self._log("Mixing volume test: " + "; ".join(lines))
         self.refresh_stored_factor()
 
-        if result.cycles:
-            self.note_ready.emit(format_lab_note(result, self._config))
         if result.stopped_reason in ("error", "ceiling_breach"):
             QMessageBox.warning(self, "Mixing volume test stopped",
                                 result.error_message or headline)
