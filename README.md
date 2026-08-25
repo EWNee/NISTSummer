@@ -30,15 +30,15 @@ either of two independent programs. **They must never run at the same time**
 | **Primary** | [`2LAutomatedProgram/`](2LAutomatedProgram/) | The current, actively developed program. Runs ProcedureV3's subprocesses end-to-end (startup, fill, ignite, purge, shutdown) through a queued job engine, with a full PySide6 GUI or headless/scripted mode. **This is what "the experiment" means going forward.** |
 | Legacy / manual | [`2LManualProgram/`](2LManualProgram/) | An older, manually-operated control GUI for the same rig, built by a previous collaborator (Michael Donnelly, now departed). Not under active development, but still load-bearing: it shares gauge-driver code and a DPT calibration constant with the automated program, and its `.hardware.lock` file is the one the automated program checks (see below). Its own documentation is [`DonnellyReadME.txt`](DonnellyReadME.txt) at repo root. |
 
-**⚠️ Known safety gap, not just a docs note:** `2LAutomatedProgram`'s
-real-hardware mode acquires an OS-level lock (`2LManualProgram/.hardware.lock`)
-before touching relays, meant to stop both programs driving hardware at
-once. `2LManualProgram/control_gui.py` **does not acquire that lock** —
-despite the lock module's own docstring describing both apps as
-participating — so nothing currently stops someone from opening both at the
-same time and corrupting relay state. Until that's fixed in code, treat "one
-at a time" as an operator discipline, not something the software enforces.
-Full detail: [`docs/handoff/2LManualProgram.md`](docs/handoff/2LManualProgram.md#6-the-hardwarelock-file).
+**Mutual exclusion is enforced by both sides.** Both programs acquire the
+same OS-level lock (`2LManualProgram/.hardware.lock`) before touching real
+relays — `2LAutomatedProgram/hardware/instance_lock.py` on one side,
+`2LManualProgram/GUI/hardware_lock.py` on the other. Whichever one starts
+second is refused with a clear "hardware in use" message instead of
+silently fighting the first for control. (This was a real gap until
+2026-08-25 — `control_gui.py` didn't acquire the lock at all — see
+[`docs/handoff/2LManualProgram.md`](docs/handoff/2LManualProgram.md#6-the-hardwarelock-file)
+for the history if you're curious.)
 
 ## Repository layout
 

@@ -41,48 +41,51 @@ documentation and is now stale in places (see §8).
 
 ## 2. `GUI/control_gui.py` — the manual control window
 
-Single-file PySide6 (Qt) application, ~750 lines. Entry point:
-`if __name__ == "__main__"` at the bottom (control_gui.py:743-748) builds a
-`QApplication`, forces a light Qt palette (`_apply_light_palette`,
-control_gui.py:45-61 — done because Windows dark mode leaves the
-hardcoded light-background text colors unreadable), constructs
-`MainWindow`, and runs the event loop.
+Single-file PySide6 (Qt) application, ~770 lines. Entry point:
+`if __name__ == "__main__"` at the bottom (control_gui.py:752-769) first
+acquires `2LManualProgram/GUI/hardware_lock.py`'s `HardwareLock`, refusing
+to start (via `QMessageBox.critical`) if `2LAutomatedProgram` already holds
+it (see §6 for the full story), then builds a `QApplication`, forces a
+light Qt palette (`_apply_light_palette`, control_gui.py:54-70 — done
+because Windows dark mode leaves the hardcoded light-background text colors
+unreadable), constructs `MainWindow`, runs the event loop, and releases the
+lock in a `finally` around `app.exec()`.
 
 **What it lets an operator do:**
 - **Relay control (32 relays)** via the `RelayPanel` class
-  (control_gui.py:225-294): a grid of 32 buttons (`NUM_RELAYS = 32`,
-  control_gui.py:82), one per relay, laid out 8 columns × 4 rows. Clicking
+  (control_gui.py:234-303): a grid of 32 buttons (`NUM_RELAYS = 32`,
+  control_gui.py:91), one per relay, laid out 8 columns × 4 rows. Clicking
   a button toggles that relay; buttons turn green while ON
   (`ON_STYLE`), gray when OFF (`OFF_STYLE`), yellow while a command is
-  in flight (`BUSY_STYLE`) (control_gui.py:196-198).
+  in flight (`BUSY_STYLE`) (control_gui.py:205-207).
 - **Typed command line** (`MainWindow._process_command`,
-  control_gui.py:676-708): `e<N>` energize, `d<N>` de-energize, `t<N>`
+  control_gui.py:685-717): `e<N>` energize, `d<N>` de-energize, `t<N>`
   toggle, `clr` de-energize all, `help`/`?` for instructions. Regex
-  `r"([edt])(\d{1,2})"` (control_gui.py:691) parses the command; relay
+  `r"([edt])(\d{1,2})"` (control_gui.py:700) parses the command; relay
   numbers are validated to 1-32.
 - **Live pressure-gauge panels** (`SensorPanel` / `OmegaSensorPanel`
-  classes, control_gui.py:297-575) for three gauges: Baritron, Mensor
+  classes, control_gui.py:306-584) for three gauges: Baritron, Mensor
   CPT6100, and OMEGA (camera-OCR). Each has a "Sensor connected"
   checkbox that starts/stops a background polling thread
-  (`_poll_loop`, control_gui.py:402-429), a reading label, a rate-of-change
+  (`_poll_loop`, control_gui.py:411-438), a reading label, a rate-of-change
   label (Torr/s, or Torr/hr for OMEGA since it polls slowly), and a
   status label. The OMEGA panel additionally has "Calibrate..." and
   "Edit Calibration..." buttons that invoke the calibration routines
   from `baritronMensorClasses.py` in a background thread
   (`OmegaSensorPanel._run_calibration`/`_calibration_worker`,
-  control_gui.py:526-564).
+  control_gui.py:535-573).
 - **Scrolling log** (`QPlainTextEdit`) that timestamps every action
-  (`MainWindow.log`, control_gui.py:664-666).
+  (`MainWindow.log`, control_gui.py:673-675).
 - **Automatic watchdog pulse**: relay 32 is wired as a controller
   watchdog that must be toggled at least once a minute or the relay
-  controller locks out all commands (comment at control_gui.py:85-87).
-  `MainWindow._watchdog_loop` (control_gui.py:655-662) runs on a daemon
+  controller locks out all commands (comment at control_gui.py:94-96).
+  `MainWindow._watchdog_loop` (control_gui.py:664-671) runs on a daemon
   thread from startup, pulsing relay 32 ON for `WATCHDOG_ON_SEC = 0.25`s
   then OFF for `WATCHDOG_OFF_SEC = 44.75`s, forever, until
   `_watchdog_stop` is set in `closeEvent`.
-- **Clean shutdown**: `MainWindow.closeEvent` (control_gui.py:714-720)
+- **Clean shutdown**: `MainWindow.closeEvent` (control_gui.py:723-729)
   stops the watchdog, stops all sensor polling, then calls
-  `_deenergize_all_relays_sync` (control_gui.py:722-740), a **blocking**
+  `_deenergize_all_relays_sync` (control_gui.py:731-749), a **blocking**
   de-energize-everything pass (must be synchronous because daemon
   threads get killed outright on interpreter exit) that skips the rest
   of a module's relays after one failure so the window doesn't appear
@@ -91,17 +94,17 @@ hardcoded light-background text colors unreadable), constructs
 
 **Threading model:** every relay button click and every typed command
 spawns a new daemon `threading.Thread` (`RelayPanel._set_relay`,
-control_gui.py:254-259). A module-level `_relay_lock =
-threading.Lock()` (control_gui.py:107) serializes all relay Modbus
+control_gui.py:263-268). A module-level `_relay_lock =
+threading.Lock()` (control_gui.py:116) serializes all relay Modbus
 transactions across every caller (buttons, typed commands, watchdog
 pulses) — the comment there explains this restores the "one relay
 transaction in flight at a time" guarantee that the original
 `Modbus/modbus.py` CLI had implicitly (only one `input()` call
-in flight). A `_connections` dict (control_gui.py:114) keeps one
+in flight). A `_connections` dict (control_gui.py:123) keeps one
 persistent TCP socket per module IP, reused across commands (unlike
 `Modbus/modbus.py`, which opens/closes a socket per command); on any
 transaction failure the connection is dropped and retried once fresh
-(`control_relay`, control_gui.py:160-190). Each `SensorPanel` runs its
+(`control_relay`, control_gui.py:169-199). Each `SensorPanel` runs its
 own poll loop on its own thread, guarded by a `threading.Event` stop
 flag (`stop_event`). Background threads report back to the Qt (GUI)
 thread exclusively via **Signals/Slots** (`relay_result`, `value_ready`,
@@ -110,7 +113,7 @@ delivery onto the GUI thread since the receiving `QObject`s live there;
 this is the file's documented cross-thread-UI-update pattern
 (module docstring, control_gui.py:10-13).
 
-**Hardcoded device config** (control_gui.py:77-90):
+**Hardcoded device config** (control_gui.py:86-99):
 ```
 MOD_1_IP = "192.168.1.201"
 MOD_2_IP = "192.168.1.202"
@@ -122,7 +125,7 @@ Relays 1-16 go to Module 1 (`192.168.1.201`), relays 17-32 go to Module 2
 identical to the hardcoded values in `Modbus/modbus.py` and
 `Modbus/diagnose_modules.py`.
 
-**`RELAY_LABELS`** (control_gui.py:201-222) maps relay number (1-32) →
+**`RELAY_LABELS`** (control_gui.py:210-231) maps relay number (1-32) →
 descriptive name, used only for button text (`{relay_num}\n{label}`):
 ```
 1: V1 (CO2 or R1)   9: MPIV            29: HV PSU
@@ -173,7 +176,7 @@ deliberately tracked, not accidental breakage.
   `TURN TOGGLE 2`, `EXIT`/`QUIT`. Per Donnelly's own README, "this has
   been replaced by the gui with regards to how the modbus is
   controlled" — kept only as a reference for the wire protocol.
-  `control_gui.py`'s `control_relay`/`_fc05` (control_gui.py:93-190) is
+  `control_gui.py`'s `control_relay`/`_fc05` (control_gui.py:102-199) is
   an adapted copy of this logic (persistent connections + a lock,
   no TOGGLE support, run on background threads instead of blocking on
   `input()`).
@@ -391,7 +394,7 @@ Full directory listing (excluding `__pycache__`):
   This script directly uses `Modbus/modbus.py`, **not** the connection-
   pooled/locked version in `control_gui.py` — running it at the same
   time as `control_gui.py` risks the same kind of overlapping-connection
-  issue `control_gui.py`'s own comments warn about (control_gui.py:104-106).
+  issue `control_gui.py`'s own comments warn about (control_gui.py:113-115).
 
 - **`runGages.py`** — the original, simplest smoke-test script that
   first proved the classes in `baritronMensorClasses.py` could be
@@ -408,64 +411,64 @@ Full directory listing (excluding `__pycache__`):
 ## 6. The `.hardware.lock` file
 
 `2LManualProgram/.hardware.lock` (repo root path:
-`2LManualProgram/.hardware.lock`) currently contains the single line
-`locked` — a leftover from a prior process holding an OS-level advisory
-lock on it, not a live indicator (advisory locks aren't reflected in
-file *contents*; the "locked" text is inert).
+`2LManualProgram/.hardware.lock`) holds an OS-level advisory byte-range
+lock while either program has real hardware open — its text contents are
+inert (advisory locks aren't reflected in file *contents*), the file just
+needs to exist for both sides to lock a byte range of it.
 
-**Important finding: `control_gui.py` does not actually take this
-lock.** A full-text search of `2LManualProgram/` for the string `lock`
-turns up only the `.hardware.lock` file itself and the *unrelated*
-in-process `_relay_lock = threading.Lock()` in `control_gui.py`
-(control_gui.py:107) and similar `threading.Lock` usage in
+**Fixed 2026-08-25 — until then `control_gui.py` did not actually take
+this lock.** A full-text search of `2LManualProgram/` used to turn up
+only the `.hardware.lock` file itself and the *unrelated* in-process
+`_relay_lock = threading.Lock()` in `control_gui.py` (control_gui.py:116)
+and similar `threading.Lock` usage in
 `baritronMensorClasses.py`/`wallaceTiernanGauge.py` (their own internal
-serial/camera-access synchronization). **No file under
-`2LManualProgram/` opens, `msvcrt.locking`s, `fcntl.flock`s, or in any
-way acquires `2LManualProgram/.hardware.lock`.**
+serial/camera-access synchronization) — nothing under `2LManualProgram/`
+opened, `msvcrt.locking`'d, `fcntl.flock`'d, or in any way acquired
+`2LManualProgram/.hardware.lock`, even though
+`2LAutomatedProgram/hardware/instance_lock.py`'s own module docstring and
+`2LAutomatedProgram/README.md` both stated as fact that it did. The
+*design intent* was always mutual exclusion between the two programs via
+this shared file; only the automated side actually implemented its half.
 
-This contradicts `2LAutomatedProgram/README.md`, which states as fact:
-> "Only one program may drive the hardware at a time — `main.py` and
-> `2LManualProgram/control_gui.py` take the same OS lock
-> (`2LManualProgram/.hardware.lock`)." (README.md:148-149)
+**This is now fixed.** `2LManualProgram/GUI/hardware_lock.py` is a new,
+small, standalone module — a copy of `instance_lock.py`'s `HardwareLock`/
+`HardwareBusyError` classes and locking mechanism (same file path, same
+`msvcrt`/`fcntl` byte-range approach), kept standalone rather than
+imported from `2LAutomatedProgram` so this program still runs with
+nothing from `2LAutomatedProgram` on disk. `control_gui.py`'s
+`if __name__ == "__main__":` block now acquires this lock right after
+constructing `QApplication` (mirroring `2LAutomatedProgram/main.py`'s
+exact pattern: acquire → `QMessageBox.critical` + exit on
+`HardwareBusyError` → build and show the window → release in a `finally`
+around `app.exec()`). Importing `control_gui` as a module — which
+`2LAutomatedProgram/hardware/relay_link.py` does, to reuse
+`control_relay()` — does **not** touch the lock; only running
+`control_gui.py` as a script (`if __name__ == "__main__":`) does, which
+is what avoids the automated program self-deadlocking against its own
+lock when its real-hardware relay backend imports `control_gui`.
 
-and in the dependency section:
-> "`2LManualProgram/GUI/control_gui.py` take the same OS lock..."
-> (README.md paraphrase near line 149; see also the module docstring of
-> `2LAutomatedProgram/hardware/instance_lock.py`)
-
-What is actually true, verified in `2LAutomatedProgram/hardware/instance_lock.py`:
+Verified in `2LAutomatedProgram/hardware/instance_lock.py`:
 - `_LOCK_PATH = Path(__file__).resolve().parent.parent.parent /
   "2LManualProgram" / ".hardware.lock"` (instance_lock.py:21) — the
   automated program computes the lock path by walking up from its own
   `hardware/` directory, so it always points at
   `2LManualProgram/.hardware.lock` regardless of what's actually in
-  that directory.
+  that directory. `2LManualProgram/GUI/hardware_lock.py` computes the
+  same absolute path from the other direction (one parent up from
+  `GUI/`), so both sides lock the identical file.
 - `HardwareLock.acquire()` (instance_lock.py:39-52) opens that path in
   `"a+"` mode and takes an OS byte-range lock (`msvcrt` on Windows,
   `fcntl.flock` on POSIX — `_os_lock`, instance_lock.py:65+), raising
-  `HardwareBusyError` with the message "The relay hardware is already
-  in use by another program (**2LManualProgram** or another copy of
-  this app). Close it first." if the lock is already held.
-  `main.py` acquires this lock unless run with `--simulate`
-  (`main.py:34`, `main.py:23`).
+  `HardwareBusyError` with a "hardware already in use" message if the
+  lock is already held. `main.py` acquires this lock unless run with
+  `--simulate` (`main.py:34`, `main.py:23`); `control_gui.py` acquires it
+  unconditionally (it has no simulate mode).
 
-**Conclusion for future sessions:** the *design intent* is clearly
-mutual exclusion between the two programs via this shared file, and the
-automated side (`2LAutomatedProgram/main.py` /
-`hardware/instance_lock.py`) correctly implements its half of that
-contract. But **as the code stands, `2LManualProgram/GUI/control_gui.py`
-does not participate** — it never opens or locks
-`.hardware.lock`, so nothing stops an operator from running
-`control_gui.py` and `2LAutomatedProgram/main.py` (non-simulated)
-against the same hardware simultaneously. `2LAutomatedProgram/README.md`'s
-claim that both programs "take the same OS lock" is **currently false as
-written and should be treated as aspirational/stale documentation**, not
-verified behavior. If a future session is asked to "fix" the shared-lock
-behavior, the fix belongs in `2LManualProgram/GUI/control_gui.py`
-(e.g., open+lock `../.hardware.lock` relative to the GUI file at
-startup, mirroring `HardwareLock`'s `msvcrt`/`fcntl` logic, and release
-it in `closeEvent`) — nothing currently there needs to be preserved for
-this, since no lock-related code exists to break.
+**For future sessions:** if you ever change the locking mechanism on one
+side, change it on the other too — `instance_lock.py` and
+`hardware_lock.py` are two independent copies of the same protocol by
+design (see the standalone-import rationale above), and they only work
+as a pair if both agree on how the lock is taken.
 
 ## 7. Cross-repo connections (summary — read this before touching either program)
 
@@ -479,16 +482,17 @@ code path actually runs, e.g. non-`--simulate` mode).
      as three parents up from that file, landing in `2LManualProgram/`.
    - `2LAutomatedProgram/main.py` acquires an OS lock on this file
      before driving live hardware (`main.py`, `HardwareLock().acquire()`).
-   - **As documented in §6, `2LManualProgram/control_gui.py` does NOT
-     acquire this lock** despite `2LAutomatedProgram/README.md` claiming
-     it does. Do not assume mutual exclusion is actually enforced from
-     the manual side.
+   - **As of 2026-08-25 (see §6), `2LManualProgram/GUI/control_gui.py`
+     also acquires this lock**, via the standalone
+     `2LManualProgram/GUI/hardware_lock.py` module — mutual exclusion is
+     now actually enforced from both sides, not just documented.
    - If you rename/move `2LManualProgram/`, or delete the lock file,
      `2LAutomatedProgram/hardware/instance_lock.py`'s `_LOCK_PATH` breaks
      (it will just create a new empty file at the computed path, so this
-     fails soft, not hard — but silently defeats the locking's purpose
-     if the path no longer matches where an actual manual GUI, if ever
-     fixed, would look).
+     fails soft, not hard — but silently defeats the locking's purpose if
+     the path no longer matches where `2LManualProgram/GUI/hardware_lock.py`
+     looks). If you move one side's lock path computation, move the
+     other's the same way.
 
 2. **Shared DPT calibration constant — 10.22 mV/psi**
    - Lives in `2LManualProgram/DAQ/dynOverTime.py:3`
@@ -540,7 +544,7 @@ code path actually runs, e.g. non-`--simulate` mode).
      is first read (not at import time / not in `--simulate`).
 
 4. **Stale `RELAY_LABELS`**
-   - `2LManualProgram/GUI/control_gui.py:201-222` defines the relay
+   - `2LManualProgram/GUI/control_gui.py:210-231` defines the relay
      number → name map for ProcedureV2-era wiring (relay 3 = `V3`, no
      entries for 17-28/29-32 minus the ones listed).
    - ProcedureV3 (current) moved relay 3 to `LCV`, added `GCV` (17),
@@ -558,11 +562,10 @@ code path actually runs, e.g. non-`--simulate` mode).
 
 ## 8. Known issues / stale bits for future cleanup
 
-- **`.hardware.lock` is not actually shared in practice** (§6) —
-  `2LAutomatedProgram/README.md` documents mutual exclusion that
-  `2LManualProgram/GUI/control_gui.py` does not implement. This is the
-  single most important discrepancy in this document: a future session
-  should not assume running both programs simultaneously is prevented.
+- ~~`.hardware.lock` is not actually shared in practice~~ **Fixed
+  2026-08-25** (§6) — `2LManualProgram/GUI/control_gui.py` now acquires
+  the same lock via the new `2LManualProgram/GUI/hardware_lock.py`
+  module. Mutual exclusion is enforced from both sides; no longer a gap.
 - **`RELAY_LABELS` in `control_gui.py` is stale for ProcedureV3** (§2,
   §7.4) — deliberately tracked via `smoke_check_components_yaml`, not
   yet reconciled.
@@ -628,7 +631,7 @@ code path actually runs, e.g. non-`--simulate` mode).
   unpooled, per-command-socket `control_relay` directly, so running it
   concurrently with `control_gui.py` risks the same overlapping-
   connection backlog issue `control_gui.py`'s own code comments warn
-  about (control_gui.py:104-106). Not observed to fail, just an
+  about (control_gui.py:113-115). Not observed to fail, just an
   unreconciled inconsistency between the two relay-control code paths.
 - **`_archive/2LManualProgram/DAQ/oldDaq.py`** exists as previously-
   archived scratch code, out of scope for this document (per the task

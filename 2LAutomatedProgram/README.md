@@ -73,21 +73,16 @@ matter once you're plugging into the actual rig:
   though they're listed as dependencies — see *Dependencies* under "How it
   works" for why.)
 
-- **⚠️ Never run this program's real-hardware mode and `2LManualProgram`'s
-  `control_gui.py` at the same time — and don't assume anything stops you.**
-  Both control the same physical relays, and both driving them at once can
-  corrupt relay state. This program (`python main.py`, without `--simulate`)
-  *does* try to protect against that: it acquires an OS-level lock file
-  (`2LManualProgram/.hardware.lock`, see `hardware/instance_lock.py`) before
-  touching hardware, and if a second copy of *this* program starts while the
-  first still holds it, the second one is refused with a clear "hardware
-  busy" message. **But `2LManualProgram/control_gui.py` never acquires that
-  same lock**, despite the lock module's own docstring saying both apps are
-  meant to. So starting the manual program while this one is running real
-  hardware is not currently blocked by anything — you, the operator, are the
-  only thing enforcing "one at a time." Treat this as a known gap, not a
-  safety net: check by eye that the other program isn't already open before
-  going to real hardware.
+- **Only one program can talk to the hardware at a time.** This program's
+  real-hardware mode (`python main.py`, without `--simulate`) and
+  `2LManualProgram`'s `control_gui.py` both control the same relays, so both
+  acquire the same OS-level lock file (`2LManualProgram/.hardware.lock`) at
+  startup — `hardware/instance_lock.py` on this side,
+  `2LManualProgram/GUI/hardware_lock.py` on the manual program's side —
+  and refuse to run together: whichever one you start second will tell you
+  the hardware is busy rather than silently fighting the first for control.
+  If you get that message, make sure the other program isn't already
+  running (or didn't crash without releasing the lock).
 
 Once real hardware is wired up, launch normally with:
 
@@ -238,10 +233,9 @@ python run_headless.py --phase startup_sequence --simulate
 python run_headless.py --simulate --gas V6=20 --gas V5=100 --liquid 5 --trials 1
 ```
 
-Without `--simulate` it drives real hardware and takes the same `main.py`
-lock against a second copy of this program (see the warning under Setup,
-above, about `2LManualProgram` **not** being covered by that same
-protection); prompts auto-acknowledge in headless mode so a run completes
+Without `--simulate` it drives real hardware and takes the same shared
+hardware lock as `main.py` (see Setup, above); prompts auto-acknowledge in
+headless mode so a run completes
 unattended, so use the GUI instead whenever a run needs a human watching.
 
 ## Procedures tab

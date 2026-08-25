@@ -10,6 +10,14 @@ directly from "Pressure Sensors/baritronMensorClasses.py".
 Cross-thread UI updates use Qt signals/slots: background threads emit
 signals, and Qt automatically queues delivery onto the GUI thread since the
 receiving objects live there.
+
+Running this file directly (python control_gui.py) acquires the same shared
+hardware lock 2LAutomatedProgram/main.py does (see hardware_lock.py) before
+opening the window, and refuses to start if the automated program already
+holds it -- both drive the same relay modules and must never run at once.
+Importing this module (as 2LAutomatedProgram/hardware/relay_link.py does, to
+reuse control_relay()) does NOT touch the lock; only running it as a script
+does.
 """
 
 import datetime
@@ -31,6 +39,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
@@ -743,6 +752,18 @@ class MainWindow(QMainWindow):
 if __name__ == "__main__":
     app = QApplication(sys.argv)
     _apply_light_palette(app)
+
+    from hardware_lock import HardwareLock, HardwareBusyError
+
+    try:
+        lock = HardwareLock().acquire()
+    except HardwareBusyError as e:
+        QMessageBox.critical(None, "Hardware in use", str(e))
+        sys.exit(1)
+
     window = MainWindow()
     window.show()
-    sys.exit(app.exec())
+    try:
+        sys.exit(app.exec())
+    finally:
+        lock.release()
