@@ -5,90 +5,38 @@ subprocesses defined in `ProcedureV3.docx` (July 27, 2026) against the real
 relay/valve hardware and static pressure gauges.
 
 This README has two parts: **Setup** gets the program running on a new
-machine, no experience assumed. **How it works** is the technical reference —
+machine. **How it works** is the technical reference —
 architecture, GUI, and the reasoning behind the design.
 
 # Setup
 
-If you've never used a terminal before, don't worry — every command below is
-copy-pasteable. "Open a terminal in this folder" means: find the
-`2LAutomatedProgram` folder in File Explorer, then either right-click inside
-it and choose "Open in Terminal" (Windows 11) / "Open PowerShell window here",
-or open a terminal/PowerShell window and type `cd` followed by a space and the
-full path to the folder, then press Enter.
+Requires Python 3.10+ (get it from [python.org/downloads](https://www.python.org/downloads/) — on
+Windows, tick "Add python.exe to PATH" during install). This program's folder
+(`2LAutomatedProgram`) needs to stay side by side with `2LManualProgram` in
+the `NISTSummer` repo — it reaches into that folder for a couple of things.
 
-1. **Install Python.** Download a recent Python 3 (3.10 or newer is safe —
-   this project doesn't pin an exact version) from
-   [python.org/downloads](https://www.python.org/downloads/). Run the
-   installer, and on Windows **make sure to tick "Add python.exe to PATH"**
-   on the first install screen — without that, the `python` command below
-   won't be found. Once it's installed, open a terminal (anywhere) and run
-   `python --version` to confirm it prints something like `Python 3.12.x`.
-
-2. **Get the repo.** If you don't already have this repository on your
-   computer, clone it with `git clone <repo URL>`, or download it as a ZIP
-   from GitHub and extract it. Either way you should end up with a
-   `NISTSummer` folder that contains `2LAutomatedProgram` (this program) and
-   `2LManualProgram` (a separate, related program — see below) side by side.
-   They need to stay side by side; the automated program reaches into the
-   manual program's folder for a couple of things.
-
-3. **Open a terminal in the `2LAutomatedProgram` folder** (see the note
-   above), and install the required packages by running:
+1. Open a terminal in the `2LAutomatedProgram` folder (right-click it in File
+   Explorer → "Open in Terminal").
+2. Install all packages in one line:
 
    ```
-   pip install PySide6 pyyaml matplotlib
+   pip install PySide6 pyyaml matplotlib pyserial opencv-python numpy nidaqmx
    ```
 
-   That's everything needed to run the program in simulated mode (no real
-   hardware attached) — `PySide6` draws the GUI, `pyyaml` reads the config
-   files, and `matplotlib` draws the charts on the Ignition Energy tab.
-
-4. **Run it for the first time, in simulate mode**, still in that same
-   terminal:
+   (`nidaqmx` also needs the NI-DAQmx driver installed separately for real
+   hardware — the pip package is just the Python binding. Everything else
+   after `matplotlib` is only used on real hardware and is skipped entirely
+   in `--simulate` mode.)
+3. Run it:
 
    ```
    python main.py --simulate
    ```
 
-   This opens the GUI against fake relays and sensors — nothing needs to be
-   plugged in, and there's no wait for real hardware timing. If a window
-   opens and you can click around the tabs, setup is done.
-
-## Running against real hardware
-
-Everything above gets you a working, clickable simulation. Two more things
-matter once you're plugging into the actual rig:
-
-- **Extra packages.** Real gauges and the DAQ need drivers this project
-  borrows from `2LManualProgram`:
-
-  ```
-  pip install pyserial opencv-python numpy nidaqmx
-  ```
-
-  `nidaqmx` additionally needs NI-DAQmx itself installed on the machine — the
-  `pip install` only adds the Python side of it, not the National Instruments
-  driver. (`--simulate` mode never touches any of these four packages, even
-  though they're listed as dependencies — see *Dependencies* under "How it
-  works" for why.)
-
-- **Only one program can talk to the hardware at a time.** This program's
-  real-hardware mode (`python main.py`, without `--simulate`) and
-  `2LManualProgram`'s `control_gui.py` both control the same relays, so both
-  acquire the same OS-level lock file (`2LManualProgram/.hardware.lock`) at
-  startup — `hardware/instance_lock.py` on this side,
-  `2LManualProgram/GUI/hardware_lock.py` on the manual program's side —
-  and refuse to run together: whichever one you start second will tell you
-  the hardware is busy rather than silently fighting the first for control.
-  If you get that message, make sure the other program isn't already
-  running (or didn't crash without releasing the lock).
-
-Once real hardware is wired up, launch normally with:
-
-```
-python main.py
-```
+   Drop `--simulate` once real hardware is wired up. Only one program
+   (this one or `2LManualProgram`'s `control_gui.py`) can hold the hardware
+   at a time — whichever starts second is told the hardware is busy rather
+   than fighting the first for control.
 
 For everything else — what each tab does, how the procedure and its config
 files fit together, and the reasoning behind it all — see **How it works**
