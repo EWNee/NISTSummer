@@ -107,28 +107,76 @@ the mismatch as warnings so it stays visible until reconciled.
 
 ## GUI layout
 
-Eight tabs (`gui/main_window.py`), following the shape of a session:
+Seven tabs (`gui/main_window.py`), following the shape of a session:
 
-- **Control Center** — the live-experiment cockpit. Manual Control, Job
-  Queue, Timing, Message Window, Terminal, and the Pressure Monitoring deck,
-  in three columns: *what you touch | what's running | what you watch*.
-  Everything you need while a run is going, without switching tabs.
-- **Equivalence Sweep** — configure the experiment: the (φ × total pressure)
-  grid generator plus the timing overrides that apply to the jobs it queues.
-  **Set both ranges to steps = 1 and this is your single-recipe form.**
+- **Control Center** — the live-experiment cockpit, in three fixed-width
+  columns. **Left:** the Job Queue (with the compact timing readout at its
+  foot) above the Pressure Monitoring deck — *what's running and what the
+  chamber is doing*. **Centre:** the Manual Control Panel drawn as the rig's
+  actual P&ID (`gui/schematic_control_panel.py`) — every relay-backed valve
+  and pump is a clickable, state-colored button sitting where it lives in
+  the plumbing, live gas-flow routes are highlighted with direction-of-flow
+  pulses, and the ignition strip (HVPS / IGT_IGB) is pinned to its top-left
+  corner. **Right:** the Message Window (errors and operator prompts) above
+  the Terminal (the scrolling log, plus typed commands). Everything you need
+  while a run is going, without switching tabs; the column proportions are
+  locked so nothing reflows under a reaching hand.
+- **Equivalence Sweep** — configure the experiment: fuel/oxidizer/water
+  composition, the (φ × total pressure) grid generator, and the timing
+  overrides that apply to the jobs it queues. **Set both ranges to
+  steps = 1 and this is your single-recipe form.** Preview Grid shows every
+  point's partial pressures and looked-up ignition energy; Queue turns the
+  rows into jobs.
 - **Procedures** — start-of-session and end-of-session sequences as one
   click each, the individual appendices grouped by when you'd use them, and
   the Relay Map (collapsed) for rig wiring.
 - **Fill Testing** — tune and compare GCV fill-control schemes against a live
-  SPT trace; a second Manual Control Panel, test configuration, and the
+  SPT trace; a second Manual Control Panel plus the standalone GCV Manual
+  Control (duty jog / pulse-characterization sweep,
+  `gui/gcv_manual_control_panel.py`), the test configuration, and the
   chart. Also where you promote a tuned scheme into the **active fill
   scheme** every real fill (Appendix F/G) then uses. See below.
+- **Manual Ignition** — the ignition group of the Manual Control Panel
+  (HVPS, DPT, IGT_IGB) plus charge-voltage control
+  (`gui/ignition_voltage_panel.py`): set a target voltage, flick HVPS, flick
+  IGT_IGB to fire. Energizing IGT_IGB arms the DPT capture with the same
+  15 ms head start as an automated shot.
 - **Ignition Energy** — the condition → ignition-energy map: browse and edit
   records, ask what energy a given condition needs, and log measured MIEs;
   see below.
 - **Mixing Volume** — measure how big the mixing line's dead volume is
   relative to the chamber, and store the overfill factor that follows from
   it; see below.
+
+### The user workflow, tab by tab
+
+The tab order is the session order — configure on the Sweep tab, queue from
+the Sweep and Procedures tabs, watch everything from Control Center:
+
+1. **Configure the experiment first** (Equivalence Sweep). Pick fuels and
+   fractions, set the φ and pressure ranges, adjust any timing overrides,
+   and press **Preview Grid**. Configuring the sweep first matters even
+   before anything is queued: the Startup Sequence's line-bleed list is
+   derived from the sweep's active gas valves.
+2. **Queue the Startup Sequence** (Procedures tab) — one click. Switch to
+   Control Center to watch it run.
+3. **Queue the experiments** (back on Equivalence Sweep) — **Queue** turns
+   each previewed grid point into one job per trial. Jobs run in order as
+   the hardware frees up.
+4. **Watch and intervene from Control Center.** The Job Queue shows each
+   job's steps and ETAs; the Pressure deck shows whichever gauges you've
+   toggled on; the Message Window raises errors and the prompts that need
+   an operator answer; the P&ID shows every valve's live state and where
+   gas is flowing. Manual controls lock automatically while automation
+   holds the hardware and unlock when it finishes or is aborted.
+5. **Queue the End Sequence** (Procedures tab) when the day is done.
+
+The remaining tabs are used *between* experiments rather than during them:
+Fill Testing to tune how doses are delivered, Ignition Energy to plan and
+record MIE data, Mixing Volume to characterise the rig, Manual Ignition to
+exercise the ignition circuit by hand. All of their hardware-touching runs
+go through the same job queue / hardware lock as automation, so nothing on
+those tabs can fight a running experiment for the valves.
 
 ### Pressure Monitoring deck
 
@@ -1235,6 +1283,64 @@ brighter colors under a dark palette, and scans every `gui/*.py` file for
 the two patterns that caused the original bug (a bare hardcoded color, or
 a `background-color` with no paired `color:`) so neither can silently
 return.
+
+## Testing & development features (candidates for removal or revision in the final product)
+
+Several parts of the program exist to bring the rig up, characterise it, or
+develop against it without hardware. They are working features today, but
+each is a candidate to be removed, hidden, or slimmed down once the system
+is finalized. Listed here so nobody has to rediscover which parts are
+scaffolding:
+
+- **`--simulate` mode** and everything behind it: `SimulatedRelayBackend`,
+  the static injected sensor readings, and the synthetic first-order-lag
+  fill plant (`core/fill_plant_sim.py`) with its config box on the Fill
+  Testing tab (the box only appears in `--simulate`). Worth keeping for
+  training and off-rig development, but the final product could hide or
+  drop it.
+- **Fill Testing tab.** A tuning scratchpad: once a fill scheme is settled
+  and promoted, day-to-day operation only needs the *active fill scheme*
+  readout (and maybe Clear). The tab could shrink to that, or go entirely —
+  `config/fill_scheme.yaml`, `core/fill_control.py` and
+  `core.sensing.dose_to_pressure` must stay, since every real Appendix F/G
+  fill runs through them. The eight competing control schemes could likewise
+  be pruned to the winner (plus bang-bang as the fallback).
+- **GCV Manual Control panel** (`gui/gcv_manual_control_panel.py`) on the
+  Fill Testing tab — the duty jog and the pulse-characterization sweep are
+  bench-characterization tools that answered "does duty meter flow at all?".
+  Once the valve is characterised, this panel has done its job.
+- **Mixing Volume tab.** A rig-characterization measurement, not a
+  per-session activity: once the overfill factor is measured and stored
+  (`data/mixing_volume.json`), the tab is only needed again after a plumbing
+  change. The read-back seam (`core/mixing_volume.py`) stays either way.
+- **Manual Ignition tab.** Primarily a bring-up surface for the ignition
+  circuit while `hardware/hvps_ignition_stub.py` is still a stub. Once the
+  real HVPS firing/readback lands and automated shots work end to end, this
+  tab may reduce to a diagnostics view or fold into Control Center.
+- **The ignition stub itself** (`hardware/hvps_ignition_stub.py`) — the
+  spark trigger and voltage/current readback are placeholders raising
+  `NotImplementedError`; replacing them with the real driver is required,
+  not optional, for the final product.
+- **Placeholder data that must be replaced, not shipped:** the seeded
+  (`original`) records and the capacitor list in
+  `config/ignition_energy.json` — until the capacitor bank matches the real
+  hardware, every recommended voltage is fiction — and the `V3`/`V7`/`V8`
+  valves seeded onto relays 19–21 (procedure says "N/A"; move them in the
+  Relay Map once wired).
+- **"Run MIE Test…"** on the Ignition Energy tab — a visible stub; the
+  automated bracketing subprocess behind it is future work. Either implement
+  or remove the button.
+- **DPT tile's Trigger button** — an on-demand capture for bench-testing the
+  sensor chain without a shot. Harmless, but a testing affordance.
+- **`run_headless.py`** — the no-GUI harness for scripted/CI-style runs.
+  Prompts auto-acknowledge there, so it should not survive into an
+  operator-facing product unchanged.
+- **`tests_manual/`** — the whole check suite (see Verifying, below). Keep
+  it in the repo, but it's developer tooling, not part of the operator
+  install.
+- **Terminal typed commands** (Control Center) — direct hardware commands
+  from a text box are a debugging convenience; a final product may want them
+  disabled or permission-gated.
 
 ## Verifying
 
