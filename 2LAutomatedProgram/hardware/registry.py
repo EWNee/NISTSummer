@@ -89,6 +89,12 @@ class Hardware:
         self._load(Path(config_path) if config_path else _DEFAULT_CONFIG)
         if apply_overrides:
             self._apply_overrides()
+        # The new branch has no live default. Reject an invalid manual YAML
+        # assignment before it could drive the watchdog or another device.
+        assignments = self.relay_assignments()
+        if (low_relay := assignments.get("LFGV")) is not None:
+            relay_map.validate({label: relay for label, relay in assignments.items()
+                                if relay == low_relay})
 
     def _load(self, config_path: Path):
         with open(config_path) as f:
@@ -117,7 +123,7 @@ class Hardware:
     def _apply_valve_delay(self, component):
         """Set open_delay_sec/close_delay_sec from valve_type + timings.yaml.
 
-        Motor-ball valves take real time to travel; solenoids (GCV, LCV) don't.
+        Motor-ball valves take real time to travel; solenoids (MFGV, LCV) don't.
         Re-run whenever valve_type changes (load, override, live reassignment)
         so the two never drift apart."""
         if not self._timings or getattr(component, "valve_type", None) != "motor_ball":
@@ -241,7 +247,7 @@ class Hardware:
         cleanup in the app (FillTestRunner, FillTestJobRunner,
         PulseCharacterizationJobRunner, MixingVolumeRunner) used to do this as
         a plain sequential loop, `.default()` then the next. That is fine for
-        solenoids (GCV, LCV: no travel-time wait) but SPTV/GIV/the supply
+        solenoids (MFGV, LCV: no travel-time wait) but SPTV/GIV/the supply
         valves/etc. are motor-ball valves that each block for a REAL
         motor_valve_close_sec (config/timings.yaml, currently 15s) while they
         physically swing shut -- see hardware/components.py::AC._actuation_wait.

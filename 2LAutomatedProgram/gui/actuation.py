@@ -53,7 +53,7 @@ The relay path splits into "write, get an ack" and "then wait out the travel",
 so the stretch between them is provably "acked and still moving". The cDAQ
 ignition path (IGT_IGB) is one indivisible call with no ack channel and no
 travel afterwards, so it is solid yellow until it returns and then settles --
-correctly, not as a bug to be fixed by flashing it. Solenoids (GCV, LCV, VRV,
+correctly, not as a bug to be fixed by flashing it. Solenoids (MFGV, LCV, VRV,
 and anything the Relay Map tab has retyped away from motor_ball) have a real
 ack but zero travel, so they simply have no window to flash in either.
 
@@ -170,6 +170,7 @@ class ActuationController(QObject):
         self._log = log_fn or (lambda m: None)
         self._ignition = ignition
 
+        self._pending: set[int] = set()  # includes superseded moves still in flight
         self._busy: set[str] = set()
         self._busy_elevating: dict[str, bool] = {}   # label -> True if opening
         self._busy_connected: dict[str, bool] = {}   # label -> write acked yet?
@@ -209,6 +210,10 @@ class ActuationController(QObject):
             return State.MANUAL
         return State.ON if component.is_elevated else State.OFF
 
+    @property
+    def is_running(self) -> bool:
+        return bool(self._pending)
+
     def is_busy(self, label) -> bool:
         return label in self._busy
 
@@ -217,6 +222,11 @@ class ActuationController(QObject):
         """True for IGT_IGB-shaped components: a placeholder actuator with no
         relay, so it is driven through IgnitionSystem rather than a relay write."""
         return isinstance(component, PlaceholderActuator) and component.relay_num is None
+
+    def is_configured(self, label) -> bool:
+        component = self._hw[label]
+        return (isinstance(component, ManualAC) or component.relay_num is not None
+                or self._needs_ignition_system(component))
 
     def toggle(self, label) -> None:
         """Command the opposite of whatever is currently commanded.
@@ -235,12 +245,16 @@ class ActuationController(QObject):
             self.changed.emit()
             return
 
+        if not self.is_configured(label):
+            self._log(f"{label}: no assigned relay. Configure it in the Relay Map.")
+            return
         if self._needs_ignition_system(component) and self._ignition is None:
             self._log(f"{label}: no ignition system wired to this panel.")
             return
 
         desired = not component.is_elevated
         self._gen_seq += 1
+        self._pending.add(self._gen_seq)
         self._busy.add(label)
         self._busy_elevating[label] = desired
         self._busy_connected.pop(label, None)   # unknown until the write is acked
@@ -317,6 +331,7 @@ class ActuationController(QObject):
         arrives after the bookkeeping was already cleared) is not superseded --
         there is nothing newer for it to lose to -- so it settles normally.
         """
+        self._pending.discard(gen)
         current = self._busy_gen.get(label)
         if current is not None and current != gen:
             # Log only: state belongs to the newer write, whose own result will

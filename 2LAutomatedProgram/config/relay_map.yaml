@@ -5,9 +5,4 @@
 # Delete this file (or press "Reset to Procedure Defaults") to go back
 # to exactly what the procedure specifies.
 relays:
-  V1: 2
-  V2: 1
-valve_types:
-  HFGV: solenoid
-  V2: solenoid
-  VRV: solenoid
+  LFGV: 22

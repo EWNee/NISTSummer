@@ -104,8 +104,8 @@ from hardware.registry import Hardware              # noqa: E402
 # The drawing as exported on 8/18/2026. These are not magic numbers to keep in
 # sync by hand -- if a re-export changes them, that is a real change to the rig
 # and the operator should be told which way it moved.
-_EXPECTED_POINTS = 164
-_EXPECTED_DRAWN_RUNS = 105   # 101 straight runs + 4 arcs, exactly as exported
+_EXPECTED_POINTS = 168
+_EXPECTED_DRAWN_RUNS = 109   # 105 straight runs + 4 arcs
 # ...of which 4 STRAIGHT runs pass through a tee and are cut there, at 4
 # junctions in all. See check_pipe_splitting: this is a property of the
 # DRAWING, so a re-export that moves a tee onto an endpoint (or off one) should
@@ -113,9 +113,9 @@ _EXPECTED_DRAWN_RUNS = 105   # 101 straight runs + 4 arcs, exactly as exported
 # pnid_scene.split_at_junctions for why neither kind in this drawing needs it.
 _EXPECTED_SPLIT_RUNS = 4
 _EXPECTED_SPLIT_POINTS = 4
-_EXPECTED_PIPES = _EXPECTED_DRAWN_RUNS + _EXPECTED_SPLIT_POINTS      # 109
-_EXPECTED_COMPONENTS = 59
-_EXPECTED_ACTUATORS = 23
+_EXPECTED_PIPES = _EXPECTED_DRAWN_RUNS + _EXPECTED_SPLIT_POINTS
+_EXPECTED_COMPONENTS = 60
+_EXPECTED_ACTUATORS = 24
 
 _failures: list[str] = []
 
@@ -186,9 +186,9 @@ def check_pipe_splitting(scene):
     """
     print("pipe splitting")
     drawn = pnid_scene.load(split=False)
-    check("the export draws 105 runs", len(drawn.pipes) == _EXPECTED_DRAWN_RUNS,
+    check(f"the export draws {_EXPECTED_DRAWN_RUNS} runs", len(drawn.pipes) == _EXPECTED_DRAWN_RUNS,
           f"got {len(drawn.pipes)}")
-    check("splitting leaves 109 pipes", len(scene.pipes) == _EXPECTED_PIPES,
+    check(f"splitting leaves {_EXPECTED_PIPES} pipes", len(scene.pipes) == _EXPECTED_PIPES,
           f"got {len(scene.pipes)}")
 
     pieces = _parents(scene.pipes)
@@ -591,8 +591,12 @@ def check_button_grid():
           not any(b.isEnabled() for b in grid._buttons.values()))
     schematic.unlock()
     repaint()
-    check("unlocking re-enables them",
-          all(b.isEnabled() for b in grid._buttons.values()))
+    check("unlocking re-enables configured buttons only",
+          all(b.isEnabled() == controller.is_configured(label)
+              for label, b in grid._buttons.items()))
+    check("unassigned LFGV cannot be actuated from either control",
+          not grid._buttons["LFGV"].isEnabled()
+          and "No assigned relay" in schematic._chips["LFGV"].toolTip())
 
 
 # -- flashing, end to end ----------------------------------------------------
@@ -1098,7 +1102,7 @@ def check_flow_travel(network):
     check otherwise.
 
     Of `fill = (V2, HFGV, GIV)`, only GIV is genuinely travel-aware in this
-    fixture: config/relay_map.yaml retypes V2 and HFGV to `solenoid` (zero
+    fixture: V2 and HFGV are both configured as `solenoid` (zero
     travel), which `Hardware`'s default `apply_overrides=True` picks up the
     same way the real GUI does. So V2 and HFGV are credited the instant they
     are sent, and -- since a single supply now fills whatever it reaches, see

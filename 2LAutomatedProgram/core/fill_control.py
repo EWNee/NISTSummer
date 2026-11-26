@@ -9,17 +9,17 @@ the Fill Testing tab and press "Use this scheme for all fills", which persists
 the scheme name and its parameter values (core/fill_scheme_prefs.py ->
 config/fill_scheme.yaml) for dose_to_pressure to load on every dose.
 
-THE ACTUATOR IS ON/OFF, NOT PROPORTIONAL. GCV is a solenoid valve (relay-driven
-elevate()/default()), not a continuous-position valve. So "control" here means
-PWM: each control PERIOD, a controller picks a DUTY in [0, 1] -- the fraction of
-the period GCV spends open -- and the runner (core/fill_test_runner.py) realizes
-that duty as one open/close pulse per period. Every controller in this module
+THE ACTUATOR IS ON/OFF, NOT PROPORTIONAL. Each gas-flow valve is a relay-driven
+solenoid, not a continuous-position valve. A PWM controller picks a DUTY in
+[0, 1] each period: the fraction of that period the selected valve spends
+open. The runner (core/fill_test_runner.py) realizes that duty as on/off
+switching. Every controller in this module
 has the same job: given the current error, pick a duty that reaches the target
 without overshooting it, because once past target there is no way to remove gas
-through GCV alone.
+through the dosing valve alone.
 
-...WITH ONE EXCEPTION, ADDED AFTER PWM WAS MEASURED NOT TO WORK ON THIS VALVE.
-On real hardware the fill rate came out essentially constant regardless of the
+...WITH ONE EXCEPTION, ADDED AFTER PWM WAS MEASURED NOT TO WORK ON MFGV.
+On that valve the fill rate came out essentially constant regardless of the
 commanded duty cycle -- the valve does not meter flow, it is simply open or
 shut -- which makes every duty-based scheme below degenerate into bang-bang.
 The PULSE schemes at the bottom of this module drop duty entirely: their output
@@ -91,7 +91,7 @@ class FillController:
     PARAMS: tuple[ControllerParam, ...] = ()
     # "duty"  -- compute() returns a duty cycle the runner realizes as PWM.
     # "pulse" -- compute_pulse() returns (open_sec, settle_sec) and the runner
-    #            opens GCV once, contiguously, for that long. See
+    #            opens the dosing valve once, contiguously, for that long. See
     #            PulseFillController for why a second mode exists at all.
     output_mode = "duty"
 
@@ -448,7 +448,7 @@ class PredictiveSmithController(SmithPredictorController):
     WHY SMITH PREDICTOR ALONE STILL OVERSHOOTS. Smith predictor fixes what the
     controller BELIEVES the pressure is RIGHT NOW (p_hat) -- it cancels the
     sensor's dead time out of the current estimate. It does nothing about GAS
-    ALREADY IN MOTION that hasn't shown up as pressure yet: GCV's commanded
+    ALREADY IN MOTION that hasn't shown up as pressure yet: the valve's commanded
     duty doesn't take effect instantly -- model_tau_sec's lag means the
     EFFECTIVE duty driving the plant right now is still relaxing toward
     whatever was last commanded, and even a fresh command of duty=0 doesn't
@@ -484,7 +484,7 @@ class PredictiveSmithController(SmithPredictorController):
     a closed-form cap, clamped to [0, PID's own duty] (this only ever SHRINKS
     what PID asked for) and to [0, duty_max]. safety_margin_torr biases the
     cap to land slightly short of target: landing short costs one more
-    period of dosing, landing over cannot be undone through GCV alone, so
+    period of dosing, landing over cannot be undone through the dosing valve alone, so
     ties go to short. With model_tau_sec == 0 (no lag to carry momentum) this
     collapses to the simple one-period cap gain*d*dt == headroom.
     """
@@ -499,7 +499,7 @@ class PredictiveSmithController(SmithPredictorController):
                         suffix=" Torr", tooltip="The flow cap targets this far "
                                 "below target rather than exactly at it -- "
                                 "landing short just costs one more period; "
-                                "landing over cannot be undone through GCV alone."),
+                                "landing over cannot be undone through the dosing valve alone."),
         ControllerParam("closing_fraction", "Closing fraction", default=1.0,
                         minimum=0.05, maximum=1.0, decimals=2, step=0.05,
                         tooltip="Scales the cap's solved duty down by this "
@@ -554,15 +554,15 @@ class PredictiveSmithController(SmithPredictorController):
 # PULSE-DOSE SCHEMES -- output is an OPEN TIME, not a duty cycle.
 #
 # WHY THESE EXIST. Every controller above assumes duty is meaningful: that
-# holding GCV open 30% of a period admits roughly 30% as much gas as holding it
-# open the whole period. On the real valve that assumption FAILED -- measured
+# holding a valve open 30% of a period admits roughly 30% as much gas as holding
+# it open the whole period. On MFGV that assumption FAILED -- measured
 # fill rate came out essentially constant regardless of commanded duty, i.e.
 # the valve behaves as "open" for any nonzero duty within a period rather than
 # metering flow. With duty meaningless, every duty-based scheme above collapses
 # to bang-bang, and the only remaining control handle is HOW LONG the valve
 # stays open.
 #
-# So these schemes drop duty entirely. Each cycle is: open GCV wide for
+# So these schemes drop duty entirely. Each cycle is: open the dosing valve wide for
 # `open_sec` seconds, shut it, wait `settle_sec` for the pressure to actually
 # arrive and the reading to catch up, THEN measure the error and decide the
 # next open time. The controller output is that open time in seconds. The
@@ -574,7 +574,7 @@ class PredictiveSmithController(SmithPredictorController):
 class PulseFillController(FillController):
     """Base for schemes whose output is an OPEN TIME rather than a duty.
 
-    The runner realizes one cycle as: GCV wide open for `open_sec`, then closed
+    The runner realizes one cycle as: the dosing valve wide open for `open_sec`, then closed
     for `settle_sec`, then one reading. Subclasses implement `compute_open_sec`;
     everything else (settle wait, min/max open clamping, the deadband that stops
     dosing near target) is handled here so the subclasses stay one formula each.
@@ -608,7 +608,7 @@ class PulseFillController(FillController):
         ControllerParam("deadband_torr", "Stop within", default=0.3, minimum=0.0,
                         maximum=100.0, decimals=3, step=0.05, suffix=" Torr",
                         tooltip="Errors smaller than this command no pulse at "
-                                "all. GCV cannot remove gas, so ties go to "
+                                "all. The valve cannot remove gas, so ties go to "
                                 "under-filling."),
     )
 
@@ -740,7 +740,7 @@ class AdaptivePulseController(PulseFillController):
     would land exactly on target only if R were exact; anything less than 1.0
     deliberately lands short and re-measures, so the error decays geometrically
     (0.5 halves the gap each pulse) and the model only ever has to be right
-    about the FRACTION it commits to, never the whole remaining fill. Since GCV
+    about the FRACTION it commits to, never the whole remaining fill. Since the dosing valve
     cannot remove gas, approaching from below at a known rate of convergence is
     strictly better than aiming to arrive in one shot.
 
@@ -769,7 +769,7 @@ class AdaptivePulseController(PulseFillController):
         ControllerParam("fill_rate_torr_per_sec", "Fill rate estimate", default=8.0,
                         minimum=0.01, maximum=1000.0, decimals=3, step=0.5,
                         suffix=" Torr/s", tooltip="Starting guess for how fast "
-                                "pressure rises with GCV open. Only the STARTING "
+                                "pressure rises with the dosing valve open. Only the STARTING "
                                 "point unless learning is off -- the scheme "
                                 "corrects it from what its own pulses actually "
                                 "deliver."),

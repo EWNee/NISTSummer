@@ -15,7 +15,7 @@ global:
   # Motor-ball valve travel time (Relay Map tab's "Valve type" column). The
   # automation sleeps this long after commanding a motor_ball valve open/closed
   # before moving on, everywhere it's actuated (procedures, manual panel,
-  # terminal). Solenoid valves (GCV, LCV) are not motor_ball, so they get none.
+  # terminal). Solenoid valves (MFGV, LCV) are not motor_ball, so they get none.
   motor_valve_open_sec: 15
   motor_valve_close_sec: 15
   # Pressure the chamber/manifold must read below before any "pull vacuum,

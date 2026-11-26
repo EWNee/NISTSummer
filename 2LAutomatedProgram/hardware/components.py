@@ -202,6 +202,8 @@ class AC:
         panel) can tell "still talking to the module" apart from "now waiting
         out travel time" instead of treating the whole actuation as one
         opaque busy window."""
+        if self.relay_num is None:
+            raise ValueError(f"{self.label} has no assigned relay. Configure it in the Relay Map.")
         ok = self._backend.set(self.relay_num, elevate)
         # Order matters: _note_write reads the schedule the OLD command left
         # behind, so it has to run while `_elevated` still holds that command.

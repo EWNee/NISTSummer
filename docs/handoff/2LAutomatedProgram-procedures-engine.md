@@ -98,7 +98,7 @@ Callback lists (append callables; each fires on the worker thread):
 A plain `threading.Lock()` on the `Hardware` object (`hardware/registry.py`
 line ~88). Every actor that drives relays on its own thread —
 `ProcedureEngine._run_job`, `FillTestRunner.run`, the mixing-volume runner, the
-GCV manual duty panel — acquires it **non-blocking** before actuating and
+Gas Flow Manual Control panel — acquires it **non-blocking** before actuating and
 backs off (refuse-and-retry, or refuse-and-report) if it can't get it. This is
 the single mechanism preventing two automated drivers from touching relays
 concurrently. Note: code running *inside* an engine-dispatched step (e.g.
@@ -224,8 +224,8 @@ Every `procedures/appendix/*.py` module exports:
 | D | `evacuate_chamber_with_mixing_pump` | raises `VacuumNotReachedError` if it can't reach `global.vacuum_threshold_torr` (unless `ctx.simulate`) |
 | E | `run_mixing_line` | returns settled post-mix pressure |
 | F | `add_liquid_reactants` | PID dose via LCV; V2's re-dose retry loop removed |
-| G | `add_gas_reactants` | PID dose via GCV; ends with `evacuate_manifold.run` |
-| H | `evacuate_manifold` | opens GCV+HFGV, never GIV — manifold only, not chamber |
+| G | `add_gas_reactants` | PID dose via MFGV; ends with `evacuate_manifold.run` |
+| H | `evacuate_manifold` | opens all mapped gas-flow branches, never GIV — manifold only, not chamber |
 | I | `change_capacitor_bank` | mostly operator prompts; HIGH VOLTAGE; software discharge is best-effort |
 | — | *(J removed in V3, no module)* | |
 | K | `request_user_inputs` | validates capacitor voltage ≤ 15 kV; echoes recipe to log |
@@ -392,14 +392,14 @@ take `hw.actuation_lock` itself and refuse to run whenever the engine held it
   Same 4-inline-step shape as `fill_test_job.py` (open/characterize/close/verify)
   **plus** conditional evacuation. Unlike a fill test (which drives toward a
   target via a controller), this drives a **fixed caller-given list of open
-  times through GCV** with no controller and no target — it exists to
+  times through the selected branch** with no controller and no target — it exists to
   *measure* the assumption a pulse-dose controller's `Kp` makes (pressure
   rise scales with commanded open time), not to tune anything. It calls the
   real Appendix D (`evacuate_chamber_with_mixing_pump.run(hw, ctx)`) directly
   — not via `appendix_step`, since this job's steps are inline, not a
   `Job.steps` entry — whenever chamber pressure exceeds `EVACUATE_ABOVE_TORR
   = 200.0`, both before trial 1 and after every subsequent pulse (not just at
-  sweep end), each time fully de-energizing GCV/GIV/supply/SPTV first via
+  sweep end), each time fully de-energizing the selected branch/GIV/supply/SPTV first via
   `hw.close_many(...)` (Appendix D never touches the supply valve itself, so
   leaving it open would fight D's pumpdown) and reopening the same sequence
   afterward. Logs every pulse to `core/pulse_characterization_log.py`'s
@@ -453,7 +453,7 @@ the standard per-appendix accessor.
 - `gui/procedures_panel.py` — the Procedures tab; queues master phases (Startup/End/Filling Chamber/Ignition-Post-Ignition) and individual appendix steps via `entry.run`/`appendix_step`, and enforces `param_hint` (refuses to queue params-required appendices without them).
 - `gui/sweep_builder_panel.py` — builds `RecipeParams` → `build_experiment_job` (in `jobs.py`) for the Equivalence Sweep.
 - `gui/fill_test_panel.py`, `gui/mixing_volume_panel.py` — build and enqueue `fill_test_job.py`/`mixing_volume_job.py` jobs respectively.
-- `gui/gcv_manual_control_panel.py` — also touches `ProcedureEngine`/`actuation_lock` context for manual GCV duty-cycling, locking the same way.
+- `gui/gas_flow_manual_control_panel.py` — also touches `ProcedureEngine`/`actuation_lock` context for manual gas-flow duty-cycling, locking the same way.
 - `gui/job_queue_panel.py` — reads `engine.queued_jobs()` / step names live; this is why **step names must be unique within a job** (keyed by name for live row updates).
 
 ---

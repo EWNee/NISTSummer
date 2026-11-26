@@ -682,7 +682,7 @@ class FlowNetwork:
         because a pipe on a loop can be flowed round either way -- and the two
         it refused were the drop into the vacuum pump itself, the pipe an
         operator watches hardest during a pump-down. The same artefact costs the
-        H2O leg, the mixing-pump line and the GCV/HFGV leg one pipe each, and
+        H2O leg, the mixing-pump line and the MFGV/HFGV leg one pipe each, and
         turns the export's one zero-length pipe (ln_basemui, whose ends are both
         at (620, 460)) into a third edge of yet another triangle.
 
@@ -1707,7 +1707,7 @@ class FlowNetwork:
         removing it leaves both its ends connected to everything. The caller
         reads that as "no direction", which is the honest answer: gas really can
         go round either way, and the drawing has a few real loops (the chamber
-        wall is a circle, and GCV parallels HFGV).
+        wall is a circle, and MFGV parallels HFGV).
         """
         links = self.point_links
         a, b = self.point_node[a], self.point_node[b]

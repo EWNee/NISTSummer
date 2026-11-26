@@ -14,7 +14,7 @@
   - Procedures:         start-of-session and end-of-session sequences, the
                         individual appendices grouped by when you'd use them,
                         and the Relay Map (collapsed) for rig wiring.
-  - Fill Testing:       tune and compare GCV fill-control schemes against a
+  - Fill Testing:       tune and compare gas-flow valve fill-control schemes against a
                         live SPT trace; see gui/fill_test_panel.py.
   - Manual Ignition:    the ignition group of the Manual Control Panel (HVPS,
                         DPT, IGT_IGB) plus charge-voltage control -- set a
@@ -46,10 +46,14 @@ Terminal and Relay Map lock; aborting a sub-process unlocks them.
 
 from __future__ import annotations
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMessageBox,
+    QToolBar,
     QScrollArea,
     QSizePolicy,
     QTabWidget,
@@ -61,7 +65,7 @@ from gui.engine_bridge import EngineBridge
 from gui.fill_test_chart import FillTestChart
 from gui.fill_test_panel import FillTestPanel
 from gui import actuation
-from gui.gcv_manual_control_panel import GcvManualControlPanel
+from gui.gas_flow_manual_control_panel import GasFlowManualControlPanel
 from gui.ignition_energy_panel import IgnitionEnergyPanel
 from gui.ignition_voltage_panel import IgnitionVoltagePanel
 from gui.job_queue_panel import JobQueuePanel
@@ -93,11 +97,14 @@ class MainWindow(QMainWindow):
     def __init__(self, *, simulate=False):
         super().__init__()
         self.simulate = simulate
+        self.requested_simulate = None
         self.setWindowTitle("2L Chamber — Automated Control"
-                            + ("  [SIMULATE]" if simulate else ""))
+                            + ("  [VIRTUAL — NO HARDWARE I/O]" if simulate
+                               else "  [LIVE HARDWARE]"))
         self.resize(1600, 950)
 
         stack = build_engine_stack(simulate=simulate)
+        self._stack = stack  # keep the virtual configuration copy alive
         self.hw = stack.hardware
         self.hub = stack.sensor_hub
         self.engine = stack.engine
@@ -153,8 +160,8 @@ class MainWindow(QMainWindow):
         # it has been running are one question, not two panels.
         self.job_queue = JobQueuePanel(self.engine, stack.timings,
                                       footer_widget=self.timing_panel)
-        self.gcv_duty = GcvManualControlPanel(self.hw, self.engine, log_fn=self._log)
-        self.gcv_duty.running_changed.connect(self._on_gcv_duty_running_changed)
+        self.gas_flow_duty = GasFlowManualControlPanel(self.hw, self.engine, log_fn=self._log)
+        self.gas_flow_duty.running_changed.connect(self._on_gas_flow_duty_running_changed)
 
         # One shared TimingOverridesPanel: lives in the Sweep tab, also read by
         # the Procedures tab so Startup/End honour the same overrides.
@@ -200,15 +207,16 @@ class MainWindow(QMainWindow):
             controller=self.actuation)
         self.ignition_voltage_panel = IgnitionVoltagePanel(self.ignition, log_fn=self._log)
 
-        self.fill_test = FillTestPanel(self.hw, self.engine, simulate=self.simulate,
-                                       log_fn=self._log)
+        self.fill_test = FillTestPanel(
+            self.hw, self.engine, simulate=self.simulate, log_fn=self._log,
+            scheme_path=stack.timings_path.with_name("fill_scheme.yaml"))
         self.fill_test_chart = FillTestChart()
         self.fill_test.run_started.connect(
-            lambda target, tol: self.fill_test_chart.start_run(
-                target_torr=target, tolerance_torr=tol))
+            lambda target, tol, flow_valve: self.fill_test_chart.start_run(
+                target_torr=target, tolerance_torr=tol, flow_valve=flow_valve))
         self.fill_test.sample_ready.connect(
             lambda s: self.fill_test_chart.add_sample(s.t, s.pressure, s.duty))
-        self.fill_test.gcv_state_changed.connect(self.fill_test_chart.add_gcv_event)
+        self.fill_test.valve_state_changed.connect(self.fill_test_chart.add_valve_event)
         # Fires between control-period samples on real hardware (see
         # FillTestRunner's pressure_sample_fn), so the SPT trace updates at
         # the sensor's own re-read cadence instead of only when the
@@ -233,12 +241,80 @@ class MainWindow(QMainWindow):
 
         self._build_tabs()
         self._wire_bridge()
+        self._build_mode_toggle()
 
         # start background services
         self.sensor_deck.start()
         self.watchdog.start()
         self.engine.start()
         self.job_queue.refresh_queue()
+
+    # -- global hardware mode -------------------------------------------------
+    def _build_mode_toggle(self):
+        bar = QToolBar("Hardware mode", self)
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        self.addToolBar(bar)
+        self.virtual_toggle = QCheckBox("Virtual mode")
+        self.virtual_toggle.setChecked(self.simulate)
+        self.virtual_toggle.toggled.connect(self._request_mode_change)
+        bar.addWidget(self.virtual_toggle)
+        indicator = QLabel("   VIRTUAL — NO HARDWARE I/O" if self.simulate
+                           else "   LIVE HARDWARE")
+        indicator.setStyleSheet(
+            f"font-weight: bold; color: {theme.warning() if self.simulate else theme.error()};")
+        bar.addWidget(indicator)
+        self._mode_timer = QTimer(self)
+        self._mode_timer.timeout.connect(self._refresh_mode_toggle)
+        self._mode_timer.start(250)
+        self._refresh_mode_toggle()
+
+    def _mode_switch_busy(self):
+        return (self.engine.is_running or bool(self.engine.queued_jobs())
+                or self.hw.actuation_lock.locked()
+                or self.fill_test.is_running or self.mixing_volume.is_running
+                or self.gas_flow_duty.is_running or self.actuation.is_running
+                or self.terminal.is_running or self.ignition_voltage_panel.is_running
+                or self.sensor_deck.is_capturing)
+
+    def _refresh_mode_toggle(self):
+        busy = self._mode_switch_busy()
+        self.virtual_toggle.setEnabled(not busy)
+        self.virtual_toggle.setToolTip(
+            "Finish active operations and clear queued jobs before switching modes."
+            if busy else "Switch all tabs between live hardware and virtual testing.")
+
+    def _reset_mode_toggle(self):
+        self.virtual_toggle.blockSignals(True)
+        self.virtual_toggle.setChecked(self.simulate)
+        self.virtual_toggle.blockSignals(False)
+        self._refresh_mode_toggle()
+
+    def _request_mode_change(self, simulate):
+        self._reset_mode_toggle()  # show the actual mode until the switch completes
+        if simulate == self.simulate or self._mode_switch_busy():
+            return
+        message = (
+            "Switch to virtual mode?\n\n"
+            "The live connection will be closed using the normal relay shutdown "
+            "(relay-backed actuators are commanded to default). This is not a "
+            "verified safe-state check. Virtual controls will not read or write hardware."
+            if simulate else
+            "Switch to LIVE hardware?\n\n"
+            "Real sensor reads and watchdog outputs will start. Controls will "
+            "operate the real rig. Virtual actuator states and settings will NOT "
+            "be sent to the hardware.")
+        message += "\n\nThe GUI will reload; unsaved forms and virtual configuration edits are discarded."
+        if QMessageBox.question(self, "Change hardware mode", message,
+                                QMessageBox.Yes | QMessageBox.No,
+                                QMessageBox.No) != QMessageBox.Yes:
+            return
+        # A modal confirmation still processes engine/worker events.
+        if self._mode_switch_busy():
+            self._refresh_mode_toggle()
+            return
+        self.requested_simulate = simulate
+        self.close()  # main.py rebuilds the complete window with fresh references
 
     # -- tabs ------------------------------------------------------------------
     def _build_tabs(self):
@@ -362,10 +438,8 @@ class MainWindow(QMainWindow):
 
         left = QVBoxLayout()
         left.addWidget(self._scroll(self.manual_panel_fill), stretch=3)
-        # GCV Manual Control lives here rather than in the Control Center: it
-        # is a closed-loop GCV tool, which is what this whole tab is for, and
-        # it belongs with the other direct-actuation controls.
-        left.addWidget(self.gcv_duty, stretch=2)
+        # Manual duty and pulse tests live beside the closed-loop tools.
+        left.addWidget(self.gas_flow_duty, stretch=2)
         root.addLayout(left, stretch=3)
 
         middle = QVBoxLayout()
@@ -400,7 +474,7 @@ class MainWindow(QMainWindow):
         self.bridge.automation_running_changed.connect(self.fill_test.on_engine_running_changed)
         self.bridge.automation_running_changed.connect(
             self.mixing_volume.on_engine_running_changed)
-        self.bridge.automation_running_changed.connect(self.gcv_duty.on_engine_running_changed)
+        self.bridge.automation_running_changed.connect(self.gas_flow_duty.on_engine_running_changed)
         self.bridge.step_started.connect(self.job_queue.on_step_started)
         # All three are readouts for their own queued job: step_started lets
         # each one show live progress without the operator having to watch
@@ -408,9 +482,11 @@ class MainWindow(QMainWindow):
         self.bridge.step_started.connect(self.fill_test.on_engine_step_started)
         self.bridge.step_started.connect(
             self.mixing_volume.on_engine_step_started)
-        self.bridge.step_started.connect(self.gcv_duty.on_engine_step_started)
+        self.bridge.step_started.connect(self.gas_flow_duty.on_engine_step_started)
         self.bridge.step_finished.connect(self.job_queue.on_step_finished)
         self.bridge.queue_changed.connect(self.job_queue.refresh_queue)
+        self.bridge.queue_changed.connect(self.fill_test.on_engine_queue_changed)
+        self.bridge.queue_changed.connect(self.gas_flow_duty.on_engine_queue_changed)
         self.bridge.queue_halted_changed.connect(self.job_queue.on_queue_halted_changed)
 
     def _on_running_changed(self, running):
@@ -423,12 +499,12 @@ class MainWindow(QMainWindow):
     def _on_mixing_volume_running_changed(self, _running):
         self._refresh_hw_lock_ui()
 
-    def _on_gcv_duty_running_changed(self, _running):
+    def _on_gas_flow_duty_running_changed(self, _running):
         self._refresh_hw_lock_ui()
 
     def _refresh_hw_lock_ui(self):
         """Single source of truth for who currently holds the hardware:
-        queued automation (self.engine), the Fill Testing tab and the GCV
+        queued automation (self.engine), the Fill Testing tab and the Gas Flow
         Manual Control panel all actuate the same relays from their own
         thread (see hardware.registry.Hardware.actuation_lock), and any one
         of them running must lock the same UI -- recomputing from all three
@@ -436,12 +512,12 @@ class MainWindow(QMainWindow):
         other into disagreeing about the lock state."""
         automation_busy = (self.engine.is_running or self.fill_test.is_running
                            or self.mixing_volume.is_running)
-        busy = automation_busy or self.gcv_duty.is_running
-        reason = ("GCV manual pulse test running" if self.gcv_duty.pulse_test_running else
+        busy = automation_busy or self.gas_flow_duty.is_running
+        reason = ("Gas flow pulse test running" if self.gas_flow_duty.pulse_test_running else
                   "automation running" if self.engine.is_running else
                   "fill test running" if self.fill_test.is_running else
                   "mixing volume test running" if self.mixing_volume.is_running else
-                  "GCV manual control running")
+                  "Gas flow manual control running")
         for panel in (self.manual_panel, self.manual_panel_cc_ignition,
                      self.manual_panel_fill, self.manual_panel_ignition,
                      self.ignition_voltage_panel):
@@ -449,9 +525,9 @@ class MainWindow(QMainWindow):
         self.terminal.set_commands_enabled(not busy)
         # Never let a relay be reassigned out from under a running step.
         self.relay_map.set_locked(busy)
-        # Only automation/fill-test lock GCV Duty out -- if it's the one
+        # Only automation/fill-test lock manual duty out -- if it's the one
         # currently running, its own Start/Stop already reflect that.
-        self.gcv_duty.set_start_enabled(not automation_busy)
+        self.gas_flow_duty.set_start_enabled(not automation_busy)
 
     def _on_relay_map_changed(self):
         """Roles drive which valves the Equivalence Sweep offers, so rebuild its
@@ -461,6 +537,9 @@ class MainWindow(QMainWindow):
         self.sweep_builder.refresh_valves()
         self.procedures.refresh()
         self.fill_test.refresh_gas_valves()
+        self.fill_test.refresh_flow_valves()
+        self.gas_flow_duty.refresh_gas_valves()
+        self.gas_flow_duty.refresh_flow_valves()
         self.mixing_volume.refresh_gas_valves()
 
     def _log(self, message):
@@ -468,6 +547,21 @@ class MainWindow(QMainWindow):
 
     # -- shutdown ------------------------------------------------------------
     def closeEvent(self, event):
+        if self.requested_simulate is not None:
+            if self._mode_switch_busy():
+                self.requested_simulate = None
+                self._reset_mode_toggle()
+                event.ignore()
+                return
+            # Never leave a live reader using a connection after entering virtual mode.
+            if not self.sensor_deck.stop():
+                self.sensor_deck.start()
+                self.requested_simulate = None
+                self._reset_mode_toggle()
+                QMessageBox.warning(self, "Hardware still busy",
+                                    "A sensor read has not stopped. Try switching again once it finishes.")
+                event.ignore()
+                return
         try:
             self.engine.shutdown()
         except Exception:
@@ -483,6 +577,9 @@ class MainWindow(QMainWindow):
             self.hub.release()
         except Exception:
             pass
+        self._mode_timer.stop()
+        if self._stack.virtual_settings is not None:
+            self._stack.virtual_settings.cleanup()
         event.accept()
 
     def _deenergize_all(self):

@@ -222,7 +222,7 @@ class ManualControlPanel(QGroupBox):
         enabled = not self._controller.locked
         for label, btn in self._buttons.items():
             btn.setStyleSheet(_style(self._controller.state_of(label), flash_on))
-            btn.setEnabled(enabled)
+            btn.setEnabled(enabled and self._controller.is_configured(label))
             if not self._controller.is_busy(label):
                 # Not refreshed mid-travel: the relay flips (and is_elevated
                 # with it) BEFORE the travel wait, so the text would read out

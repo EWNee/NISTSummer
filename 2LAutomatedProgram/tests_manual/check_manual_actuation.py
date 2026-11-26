@@ -135,7 +135,7 @@ def check_main_window_wires_one(app):
           len(built) == 1, f"found {len(built)}")
 
     # Every manual surface that TAKES a controller must be given the shared one.
-    # The lookbehind keeps GcvManualControlPanel out of this: it ends in the
+    # The lookbehind keeps GasFlowManualControlPanel out of this: it ends in the
     # same word but is a duty-cycle driver, not a view of component state, and
     # takes no controller.
     panels = re.findall(

@@ -31,7 +31,7 @@ The decoupling point is the **backend object**. `hardware/registry.py`'s
 component tree either way. This is what makes `--simulate` mode work with zero
 changes to `core/`, `procedures/`, or `gui/` — swapping two objects at the
 bottom of the stack is enough. `procedures/` and `gui/` code that calls
-`hw["GCV"].open()` cannot tell, and does not need to know, whether that call
+`hw["MFGV"].open()` cannot tell, and does not need to know, whether that call
 goes out over Modbus TCP or just updates a dict.
 
 Two devices don't fit the clean valve/sensor split and get their own modules:
@@ -197,7 +197,7 @@ config/relay_map.yaml    (local override file; ABSENT by default; written
 hardware/registry.py::Hardware
         |
         v
-hw["V1"], hw["GCV"], hw["SPT"], ...   (what procedures/ and gui/ touch)
+hw["V1"], hw["MFGV"], hw["SPT"], ...   (what procedures/ and gui/ touch)
 ```
 
 **Load (`Hardware.__init__` → `_load()`):** for every entry under
@@ -254,8 +254,8 @@ valves get `open_delay_sec`/`close_delay_sec` from
 `timings.yaml: global.motor_valve_open_sec` /
 `_close_sec` (fallback constants `_DEFAULT_MOTOR_OPEN_SEC` /
 `_DEFAULT_MOTOR_CLOSE_SEC = 15` if `timings.yaml` doesn't define the keys);
-everything else (solenoids GCV/LCV, non-valve kinds) gets `0.0`. This is *why*
-GCV/LCV are the ones the PID dosing loop modulates in Appendix F/G — they're
+everything else (solenoids MFGV/LCV, non-valve kinds) gets `0.0`. This is *why*
+MFGV/LCV are the ones the PID dosing loop modulates in Appendix F/G — they're
 the only valves with no travel-time wait.
 
 **SPT gauge selection** is a small parallel mechanism: `Hardware._spt_gauge`

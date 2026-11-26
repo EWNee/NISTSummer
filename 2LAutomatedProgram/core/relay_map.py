@@ -31,6 +31,8 @@ from pathlib import Path
 
 import yaml
 
+from hardware.watchdog import WATCHDOG_RELAY_NUM
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config" / "relay_map.yaml"
@@ -85,6 +87,11 @@ def load(path=None) -> dict:
         roles = {}
     if not isinstance(valve_types, dict):
         valve_types = {}
+    # Preserve existing bench overrides across the gas valve rename. A file
+    # with both names already has an explicit MFGV value; that value wins.
+    for mapping in (relays, roles, valve_types):
+        if "GCV" in mapping:
+            mapping.setdefault("MFGV", mapping.pop("GCV"))
     # Normalize: roles values are always lists of strings.
     roles = {k: list(v) if isinstance(v, (list, tuple)) else [v]
              for k, v in roles.items() if v is not None}
@@ -131,11 +138,11 @@ def validate(assignments: dict) -> None:
     Raises RelayMapError listing every problem found, so the GUI can show them
     all at once instead of one per save attempt."""
     problems = []
-    seen: dict[int, str] = {}
+    seen: dict[int, str] = {WATCHDOG_RELAY_NUM: "WD (reserved watchdog)"}
     for label, relay in sorted(assignments.items()):
         if relay is None:
             continue
-        if not isinstance(relay, int):
+        if type(relay) is not int:
             problems.append(f"{label}: relay {relay!r} is not a whole number")
             continue
         if not (MIN_RELAY <= relay <= MAX_RELAY):

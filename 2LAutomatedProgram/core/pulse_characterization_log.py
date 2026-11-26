@@ -34,6 +34,7 @@ CSV_COLUMNS = (
     "timestamp",
     "run_label",
     "supply_valve",
+    "flow_valve",
     "trial_index",           # 0-based, across the whole sweep (all durations x repeats)
     "repeat_index",          # which pass through the duration list this pulse belongs to
     "open_sec",

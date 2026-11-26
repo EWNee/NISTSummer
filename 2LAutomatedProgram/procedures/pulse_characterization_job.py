@@ -41,6 +41,7 @@ from core.fill_test_runner import (
     FillTestError,
     PulseCharacterizationResult,
     PulseCharacterizationRunner,
+    require_test_valve,
 )
 from core.pulse_characterization_log import append_rows, csv_path, utc_timestamp
 from procedures.appendix import evacuate_chamber_with_mixing_pump
@@ -60,7 +61,7 @@ class PulseCharacterizationJobRunner:
     done, so the GUI's end-of-run message can report both."""
 
     def __init__(self, config, *, plant=None, log_fn=None, sample_fn=None,
-                 gcv_state_fn=None, csv_path=None, skip_waits=False,
+                 valve_state_fn=None, csv_path=None, skip_waits=False,
                  time_scale=1.0):
         self.config = config
         self.plant = plant
@@ -75,7 +76,7 @@ class PulseCharacterizationJobRunner:
         self.evacuation_error = None
         self._log = log_fn or (lambda m: None)
         self._sample_fn = sample_fn or (lambda p: None)
-        self._gcv_state_fn = gcv_state_fn or (lambda t, on: None)
+        self._valve_state_fn = valve_state_fn or (lambda t, on: None)
         # None -> core.pulse_characterization_log's real, on-disk default;
         # only ever overridden by tests, so a check run never touches the
         # operator's actual accumulated log.
@@ -106,16 +107,17 @@ class PulseCharacterizationJobRunner:
             raise FillTestError(f"No such supply valve: {cfg.supply_valve!r}")
         if not cfg.open_secs:
             raise FillTestError("No pulse durations to test.")
+        require_test_valve(hw, cfg.flow_valve, cfg.supply_valve)
 
         self._runner = PulseCharacterizationRunner(
             hw, cfg, plant=self.plant, time_scale=self._time_scale,
             skip_waits=self._skip_waits, log_fn=self._log, narrate_fn=ctx.narrate,
-            sample_fn=self._sample_fn, gcv_state_fn=self._gcv_state_fn,
+            sample_fn=self._sample_fn, valve_state_fn=self._valve_state_fn,
             abort_check_fn=ctx.check_abort)
         self._run_stamp = utc_timestamp()
 
         n = len(cfg.open_secs) * max(1, cfg.repeats)
-        ctx.narrate(f"Pulse characterization: {cfg.supply_valve} -> GCV, "
+        ctx.narrate(f"Pulse characterization: {cfg.supply_valve} -> {cfg.flow_valve}, "
                     f"{n} pulse(s).")
         try:
             hw["SPTV"].open()
@@ -142,7 +144,7 @@ class PulseCharacterizationJobRunner:
 
     def characterize(self, hw, ctx):
         """The part being measured: a fixed sequence of open-loop pulses
-        through GCV only, driven ONE PULSE AT A TIME (via the runner's
+        through one selected branch only, driven ONE PULSE AT A TIME (via the runner's
         characterize_one_pulse(), not a single characterize_only() call for
         the whole sweep) so that a chamber pressure crossing
         EVACUATE_ABOVE_TORR gets handled by Appendix D BEFORE the next pulse
@@ -159,7 +161,7 @@ class PulseCharacterizationJobRunner:
         (across however many evacuations happened along the way), and that
         data is worth keeping regardless of how the sweep ended. Same
         cleanup rule as FillTestJobRunner.dose()."""
-        gcv, spt = hw["GCV"], hw["SPT"]
+        valve, spt = hw[self.config.flow_valve], hw["SPT"]
         points = []
         elapsed = 0.0
         stopped_reason = "completed"
@@ -172,7 +174,7 @@ class PulseCharacterizationJobRunner:
         hard_failure = None
         try:
             for open_sec in self._runner.sequence():
-                point = self._runner.characterize_one_pulse(gcv, spt, open_sec, elapsed)
+                point = self._runner.characterize_one_pulse(valve, spt, open_sec, elapsed)
                 points.append(point)
                 self._sample_fn(point)
                 elapsed += self._runner.cycle_sec(open_sec)
@@ -251,8 +253,8 @@ class PulseCharacterizationJobRunner:
         same run(hw, ctx) call add_gas_reactants.py uses to reach Appendix H
         at the end of its own sequence. Returns whether it actually ran.
 
-        EVERY RELAY THIS RUN HAS ACTIVATED MUST BE DE-ENERGIZED FIRST -- GCV,
-        GIV, the supply valve, and SPTV, no exceptions, not just the supply
+        EVERY RELAY THIS RUN HAS ACTIVATED MUST BE DE-ENERGIZED FIRST --
+        the selected flow valve, GIV, the supply valve, and SPTV, no exceptions, not just the supply
         valve. This is the same discipline add_gas_reactants.py (Appendix G)
         follows before it reaches Appendix H at the end of its own sequence:
         it explicitly closes GIV, the supply valve and SPTV first, THEN calls
@@ -264,7 +266,7 @@ class PulseCharacterizationJobRunner:
         of the valves it manages -- so leaving it open means VP spends the
         whole hold fighting a live gas feed and the reading can never
         actually settle (in the worst case `wait_until_below` just times out
-        and Appendix D raises VacuumNotReachedError). GCV is normally already
+        and Appendix D raises VacuumNotReachedError). The flow valve is normally already
         closed by the time this is called (characterize_one_pulse's own
         _pulse_dose leaves it that way), but it's included anyway rather than
         assumed -- closing an already-closed relay is a no-op. Uses
@@ -294,7 +296,7 @@ class PulseCharacterizationJobRunner:
             f"Pulse characterization: chamber at {pressure:.1f} Torr, above "
             f"{EVACUATE_ABOVE_TORR:g} Torr -- de-energizing every relay this "
             f"run activated and running Appendix D {phase}.")
-        hw.close_many(("GCV", "GIV", cfg.supply_valve, "SPTV"),
+        hw.close_many((cfg.flow_valve, "GIV", cfg.supply_valve, "SPTV"),
                       log_fn=lambda m: self._log(f"{m} before evacuation {phase}"))
         try:
             outcome = evacuate_chamber_with_mixing_pump.run(hw, ctx)
@@ -318,8 +320,9 @@ class PulseCharacterizationJobRunner:
         rows = [
             {
                 "timestamp": self._run_stamp,
-                "run_label": cfg.supply_valve,
+                "run_label": f"{cfg.supply_valve} via {cfg.flow_valve}",
                 "supply_valve": cfg.supply_valve,
+                "flow_valve": cfg.flow_valve,
                 "trial_index": i,
                 "repeat_index": i // n_durations,
                 "open_sec": p.open_sec,
@@ -345,7 +348,7 @@ class PulseCharacterizationJobRunner:
         panel doesn't unlock until this returns)."""
         if not self._opened:
             return
-        hw.close_many(("GCV", "GIV", self.config.supply_valve, "SPTV"),
+        hw.close_many((self.config.flow_valve, "GIV", self.config.supply_valve, "SPTV"),
                      log_fn=lambda m: self._log(f"{m} after pulse characterization"))
 
 
@@ -365,7 +368,7 @@ def build_pulse_characterization_job(config, job_runner, *, name=None) -> Job:
                 f"fill manifold (evacuating first if the chamber is already "
                 f"above {EVACUATE_ABOVE_TORR:g} Torr)",
                 job_runner.prepare, leaves_valves_open=True),
-        _inline(f"Pulse characterization: {n} pulse(s) via GCV, evacuating "
+        _inline(f"Pulse characterization: {n} pulse(s) via {cfg.flow_valve}, evacuating "
                 f"(Appendix D) between trials whenever the chamber goes "
                 f"above {EVACUATE_ABOVE_TORR:g} Torr",
                 job_runner.characterize, leaves_valves_open=True),
@@ -374,6 +377,7 @@ def build_pulse_characterization_job(config, job_runner, *, name=None) -> Job:
         _inline("Pulse characterization: verify default state", job_runner.verify),
     ]
     if name is None:
-        name = f"Pulse characterization: {cfg.supply_valve} via GCV ({n} pulses)"
+        name = f"Pulse characterization: {cfg.supply_valve} via {cfg.flow_valve} ({n} pulses)"
     return Job(name=name, steps=steps,
-               params={"supply_valve": cfg.supply_valve, "pulses": n})
+               params={"supply_valve": cfg.supply_valve, "flow_valve": cfg.flow_valve,
+                       "pulses": n})

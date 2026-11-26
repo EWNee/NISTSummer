@@ -1189,7 +1189,7 @@ def check_operators_rule(network):
     # passable three-way, which invents a connection across the port the valve
     # is routed away from -- and that phantom link was the only thing joining
     # the chamber to the pump at all.
-    isolating = ["GCV", "MP32", "MPIV", "PVV", "V5", "VP", "VRV"]
+    isolating = ["MFGV", "MP32", "MPIV", "PVV", "V5", "VP", "VRV"]
     hardware = _solver_hardware()
     for label in isolating:
         hardware[label]._elevated = True

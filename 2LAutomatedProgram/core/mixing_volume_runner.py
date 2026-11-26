@@ -56,13 +56,13 @@ real (adsorption, gauge non-linearity, a pressure-dependent leak) and the
 pooled mean would hide precisely the finding worth having.
 
 WHY THE MANIFOLD IS PURGED SEPARATELY, WHEN APPENDIX D ALREADY PUMPED. Appendix
-D evacuates through HFGV -- the V3 high-flow leg -- and deliberately leaves GCV
+D evacuates through HFGV -- the V3 high-flow leg -- and deliberately leaves MFGV
 CLOSED so the pumpdown isn't throttled by the metering valve. That is right for
 getting the chamber down fast, but it means the one leg the dose actually
 travels through is the one leg D does not empty. Whatever that leg held (the
 previous cycle's gas, or another gas entirely from earlier work on the bench)
 is still sitting there when Appendix G opens the supply valve and then GIV.
-Appendix H opens GCV and HFGV together with GIV closed, so it empties both legs
+Appendix H opens all mapped gas-flow branches with GIV closed, so it empties them
 without touching the chamber vacuum D just established -- which is exactly the
 gap, and why the purge goes AFTER D rather than instead of it. It runs on the
 FIRST CYCLE ONLY: Appendix G already ends with its own evacuate_manifold, so
@@ -75,7 +75,7 @@ is N2 plus a slug of whatever came before. The quieter one is that the slug
 arrives as an uncontrolled step the moment GIV opens, BEFORE the dosing loop
 has admitted anything -- gas the controller never commanded and cannot take
 back. A big enough leg can carry the chamber past target on its own, which
-reads as a fill scheme that overshot when the scheme never opened GCV at all.
+reads as a fill scheme that overshot when the scheme never opened MFGV at all.
 
 The mix duration is applied by overriding `run_mixing_line.mix_duration_sec` in
 this run's own copy of the timings (core.context.merge_timings), never by
@@ -151,7 +151,7 @@ logger = logging.getLogger(__name__)
 
 # Every actuator any of the three composed sub-processes can touch. Closed
 # independently on every exit path -- see _safe_close_all.
-_TOUCHED_LABELS = ("GCV", "GIV", "SPTV", "HFGV", "MPIV", "MVV",
+_TOUCHED_LABELS = ("MFGV", "GIV", "SPTV", "HFGV", "MPIV", "MVV",
                    "MP31", "MP32", "VRV", "MP", "VP")
 
 # How close to the absolute ceiling a target is allowed to be. A fill that
@@ -662,7 +662,7 @@ class MixingVolumeRunner:
         """Appendix H, between the pumpdown and the fill -- ON THE FIRST CYCLE
         OF THE RUN ONLY.
 
-        Not redundant with Appendix D: D leaves GCV closed and pumps through
+        Not redundant with Appendix D: D leaves MFGV closed and pumps through
         HFGV, so the metering leg the dose travels through is the one leg it
         never empties. See the module docstring for what that residual gas does
         to both the gas composition and the fill's controllability. GIV is
@@ -778,6 +778,9 @@ class MixingVolumeRunner:
         preserving the original ordering: a pump must never be left drawing
         through a path this loop is still in the middle of closing."""
         labels = _TOUCHED_LABELS + (self.config.supply_valve,)
+        low_flow = self.hw.get("LFGV")
+        if low_flow is not None and low_flow.relay_num is not None:
+            labels += ("LFGV",)
         valve_labels = tuple(l for l in labels if l not in ("MP", "VP"))
         pump_labels = tuple(l for l in labels if l in ("MP", "VP"))
         log_fn = lambda m: self._log(f"{m} after mixing-volume test")

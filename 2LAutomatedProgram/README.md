@@ -23,6 +23,12 @@ the `NISTSummer` repo — it reaches into that folder for a couple of things.
    pip install PySide6 pyyaml matplotlib pyserial opencv-python numpy nidaqmx
    ```
 
+  or (if on Windows)
+
+  ```
+   py -m pip install PySide6 pyyaml matplotlib pyserial opencv-python numpy nidaqmx
+   ```
+
    (`nidaqmx` also needs the NI-DAQmx driver installed separately for real
    hardware — the pip package is just the Python binding. Everything else
    after `matplotlib` is only used on real hardware and is skipped entirely
@@ -30,13 +36,28 @@ the `NISTSummer` repo — it reaches into that folder for a couple of things.
 3. Run it:
 
    ```
-   python main.py --simulate
+   python main.py
    ```
 
-   Drop `--simulate` once real hardware is wired up. Only one program
-   (this one or `2LManualProgram`'s `control_gui.py`) can hold the hardware
-   at a time — whichever starts second is told the hardware is busy rather
-   than fighting the first for control.
+   **Live hardware is the default.** Use the **Virtual mode** checkbox in the
+   top toolbar to switch all tabs to hardware-free testing. The toolbar and
+   window title always identify the current mode. Switching requires confirmation
+   and is disabled while operations are active or jobs remain queued. The GUI
+   reloads on a switch, discarding unsaved forms; leaving live mode uses the
+   existing relay shutdown (commanding relay-backed actuators to default, not
+   verifying a physical safe state). Virtual settings/states are never replayed
+   onto live hardware.
+
+   Virtual configuration edits use a temporary copy and are discarded when
+   leaving virtual mode. Virtual test artifacts and DPT captures go into
+   `virtual/` subfolders, separate from real measurements. Virtual readings are
+   synthetic; pressure-dependent procedure waits retain the existing simulation
+   bypass, so this is not a full physical model of the chamber.
+
+   `python main.py --simulate` still works as an optional shortcut to start in
+   virtual mode. Only one live program (this one or `2LManualProgram`'s
+   `control_gui.py`) can hold the hardware at a time. Switching to live acquires
+   that lock; if it fails, the GUI returns to virtual mode with an error.
 
 For everything else — what each tab does, how the procedure and its config
 files fit together, and the reasoning behind it all — see **How it works**
@@ -78,12 +99,15 @@ ignition phase catches and surfaces rather than crashing the run.
 
 ## What changed in ProcedureV3
 
-- **Three new valves.** `GCV` (gas control, relay 17) and `LCV` (liquid
-  control, relay 3) are fast **solenoids** used to *meter* a charge; `HFGV`
-  (high-flow gas, relay 18) is a motor/ball **bypass around GCV** for bulk
-  flow. Dosing (Appendix F/G) now closes the loop on GCV/LCV instead of
-  bang-banging GIV / LIPV, and every bulk-flow step (A, C, D, H, P, R) opens
-  HFGV alongside GIV.
+- **Three parallel gas-flow branches.** `HFGV` (high, relay 18), `MFGV`
+  (medium, formerly `GCV`, still relay 17), and `LFGV` (low) are solenoids.
+  Appendix G meters through the branch selected in the Equivalence Sweep
+  (MFGV by default), and bulk-flow steps still use HFGV.
+  Appendix H evacuates all mapped branches with GIV closed, and Appendix O
+  checks each mapped branch. **Before using LFGV on the bench, assign its
+  verified relay in Procedures → Relay Map.** LFGV is unassigned by default;
+  Virtual mode assigns a spare relay in its temporary settings only.
+  Appendix F liquid dosing continues to use `LCV`.
 - **`LCV` took relay 3**, which was `V3`'s in V2 — see the Relay Map note
   below.
 - **R1/R2 got their own valves** (`V7`, `V8`), so `V1` is CO2-only and `V2` is
@@ -119,10 +143,9 @@ Eight tabs (`gui/main_window.py`), following the shape of a session:
 - **Procedures** — start-of-session and end-of-session sequences as one
   click each, the individual appendices grouped by when you'd use them, and
   the Relay Map (collapsed) for rig wiring.
-- **Fill Testing** — tune and compare GCV fill-control schemes against a live
-  SPT trace; a second Manual Control Panel, test configuration, and the
-  chart. Also where you promote a tuned scheme into the **active fill
-  scheme** every real fill (Appendix F/G) then uses. See below.
+- **Fill Testing** — compare controllers and gas-flow branches against a
+  live SPT trace. Includes manual duty and pulse tests, plus the option to
+  save a controller tuned on MFGV as the **active fill scheme**. See below.
 - **Ignition Energy** — the condition → ignition-energy map: browse and edit
   records, ask what energy a given condition needs, and log measured MIEs;
   see below.
@@ -294,6 +317,14 @@ queues one experiment per point. You configure:
   `XH2Oox`; added as liquid via LIPV.
 - **Equivalence-ratio** and **total-pressure** ranges (from / to / steps;
   set steps = 1 for a single value).
+- **Gas flow valve** — HFGV, MFGV (default), or LFGV, under Per-experiment
+  settings. This selects the metering branch for every gas addition in the
+  sweep, not the gas supply valve. It is captured in the queued recipe and
+  shown in the job/step names. Changing it requires a fresh Preview Grid.
+  Unmapped or non-solenoid branches cannot be queued; the branch is checked
+  again before dosing. Liquid dosing and bulk-flow purge/evacuation routes
+  are unchanged. All branches use the existing active fill scheme, so tune
+  its controller settings for the chosen branch before live use.
 - Trials per point. (Ignition energy is **not** entered here — it's looked
   up per point; see below.)
 
@@ -651,7 +682,7 @@ others:
 - **How a valve opens / a gauge reads** → `hardware/` (rarely changes).
 
 Appendix bodies themselves still change when the *steps* change — V3's
-HFGV and GCV/LCV additions are edits to the appendix functions, which is
+HFGV and MFGV/LCV additions are edits to the appendix functions, which is
 correct: that's the procedure, not configuration.
 
 ## Dynamic pressure transducer (DPT)
@@ -730,9 +761,9 @@ cut off a real burn early but tight enough not to sit on a flat tail until
 
 The metering step in Appendix F/G is a single function,
 `core.sensing.dose_to_pressure`. ProcedureV3 specifies "Control (PID)
-GCV/LCV until SPT reading matches desired pressure", and the appendices now
-pass the right solenoid (`GCV` for gas, `LCV` for liquid) instead of
-GIV/LIPV.
+MFGV/LCV until SPT reading matches desired pressure". Gas dosing now passes
+its selected branch (`MFGV` by default, or `HFGV`/`LFGV` from the sweep);
+liquid dosing still passes `LCV`, instead of GIV/LIPV.
 
 **`dose_to_pressure` runs whichever scheme the operator selected**, not a
 hardcoded one. It loads the *active fill scheme*
@@ -779,9 +810,11 @@ dosing with the baseline and saying so.
 
 ## Fill Testing tab
 
-Tunes and compares control schemes for **GCV only** — the metering solenoid
-`dose_to_pressure` drives — against a live SPT trace. Three columns: a
-second Manual Control Panel, the test configuration, and the chart.
+Select **HFGV**, **MFGV**, or **LFGV** in **Gas flow valve**. Fill tests drive
+one branch per run and record the selected valve in the queue, chart and
+saved settings. Gas Flow Manual Control has its own selector for direct duty
+control and queued pulse characterization. LFGV cannot be tested in Live
+mode until its relay is mapped.
 
 **Tuning here vs. filling for real.** A run on this tab is a *scratchpad*:
 it uses the form's current values for that one run, reads nothing from the
@@ -789,9 +822,12 @@ saved selection and writes nothing to it. Promoting a tuned scheme into the
 one every real fill uses is a separate, deliberate step — the **Active
 fill scheme** box:
 
-> configure a scheme + its parameters above → **Use this scheme for all
-> fills** → every appendix that doses to a pressure (F Add Liquid
-> Reactants, G Add Gas Reactants) now fills that way, across restarts
+> select MFGV and configure a scheme above → **Use this scheme for all
+> fills** → the same scheme is used in Appendix F (LCV) and Appendix G
+> (the branch selected in the Equivalence Sweep, MFGV by default), across
+> restarts. The Fill Testing branch selector only routes that test; choose
+> the automated dosing branch separately in the Equivalence Sweep. There
+> are no separate saved controller presets per branch.
 
 That button captures three things: the scheme name, every one of its
 spinbox values, and the three runner-level timings it was tuned against
@@ -838,7 +874,7 @@ to the loudly-announced bang-bang fallback.
 **What gets actuated.** The sequence matches Appendix G exactly except for
 the dosing step itself: open SPTV and the chosen supply valve, wait for the
 manifold to fill, open GIV, then the selected controller takes over — and
-it only ever commands GCV, nothing else. It does **not** run Appendix G's
+it commands only the gas-flow valve selected for the test. It does **not** run Appendix G's
 trailing `evacuate_manifold()`; doing that after every tuning iteration
 would make rapid A/B comparisons impractical, and it's one click away on
 the Procedures tab whenever you're actually done. The chamber is left
@@ -846,7 +882,7 @@ holding gas near the target when a test finishes — only the valves return
 to default (see `core/fill_test_runner.py`).
 
 **Eight control schemes** (`core/fill_control.py`). The first six are PWM
-duty-cycle generators (GCV is a plain on/off solenoid, not a proportional
+duty-cycle generators (each branch is an on/off solenoid, not a proportional
 valve); the last two are **pulse-dose** schemes whose output is an open
 *time* — see the section below for why that distinction exists.
 
@@ -874,7 +910,7 @@ meaningless, every duty scheme degenerates to bang-bang, and the only
 remaining handle is **how long** the valve stays open. So the pulse
 schemes drop duty entirely; one cycle is:
 
-> open GCV wide for `open_sec` → shut → wait `settle_sec` → *now* read the
+> open the selected valve for `open_sec` → shut → wait `settle_sec` → *now* read the
 > error → decide the next `open_sec`
 
 The controller output is that open time. The settle wait is the point, not
@@ -912,7 +948,9 @@ period shrinks the on/off floor by roughly 10×).
 
 **Simulated plant, only in `--simulate`.** In `--simulate`, SPT is a
 static injected value with no dynamics — nothing would ever visibly
-respond to GCV, so there'd be nothing to compare. `core/fill_plant_sim.py`
+respond to a valve, so there'd be nothing to compare. Set the simulated plant
+parameters for the branch under test; the simulator does not assume calibrated
+flow rates. `core/fill_plant_sim.py`
 substitutes a synthetic first-order-lag pressure response *for the reading
 only*; every valve is still actuated for real (or against
 `SimulatedRelayBackend`, exactly as everywhere else). The lag is what
@@ -981,10 +1019,10 @@ pumpdown per cycle is the cost of every cycle being a real repeat.
    vacuum reached.
 2. **Purge the manifold** (Appendix H) — **first cycle only**. Not
    redundant with step 1: Appendix D pumps through HFGV and deliberately
-   leaves **GCV closed** so the pumpdown isn't throttled by the metering
+   leaves **MFGV closed** so the pumpdown isn't throttled by the metering
    valve — which means the one leg the dose actually travels through is
-   the one leg it never empties. Appendix H opens GCV and HFGV together,
-   with GIV closed throughout, so it clears both legs without touching the
+   a leg it never empties. Appendix H opens all mapped gas-flow branches,
+   with GIV closed throughout, so it clears those legs without touching the
    chamber vacuum step 1 just established. Without it, residual gas in the
    metering leg is pushed into the chamber the instant Appendix G opens
    GIV — wrong gas composition, and an uncommanded pressure step the

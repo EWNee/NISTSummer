@@ -62,6 +62,7 @@ from PySide6.QtWidgets import (
 
 from core import relay_map, sensor_prefs
 from gui import theme
+from hardware.watchdog import WATCHDOG_RELAY_NUM
 
 _SPT_GAUGE_LABELS = {
     "mensor": "Mensor CPT6100",
@@ -143,7 +144,8 @@ class RelayMapPanel(QGroupBox):
             "in config/relay_map.yaml and applied immediately — the procedure "
             "mirror is never edited. Components ProcedureV3 lists as “N/A” "
             "(V3/V7/V8) are seeded onto relays 19–21; move them here once the "
-            "real wiring is known. Valve type controls actuation timing: a "
+            "real wiring is known. LFGV starts unassigned; enter its verified "
+            "bench relay here. Valve type controls actuation timing: a "
             "motor_ball valve gets the motor travel-time wait (config/timings.yaml) "
             "every time it's opened or closed; a solenoid does not.")
         blurb.setWordWrap(True)
@@ -255,7 +257,7 @@ class RelayMapPanel(QGroupBox):
                        for label, _, spin, _, _ in self._rows}
 
         # Which relays are claimed more than once?
-        counts = {}
+        counts = {WATCHDOG_RELAY_NUM: 1}
         for relay in assignments.values():
             if relay is not None:
                 counts[relay] = counts.get(relay, 0) + 1

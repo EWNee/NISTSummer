@@ -85,11 +85,13 @@ def save_run(directory, label, params: dict, *, figure=None) -> dict:
 
 
 def save_fill_test_run(params: dict, *, figure=None, label=None) -> dict:
-    return save_run(FILL_TEST_DIR, label or params.get("scheme") or "fill-test",
+    directory = FILL_TEST_DIR / "virtual" if params.get("simulate") else FILL_TEST_DIR
+    return save_run(directory, label or params.get("scheme") or "fill-test",
                     params, figure=figure)
 
 
 def save_mixing_volume_run(params: dict, *, figure=None, label=None) -> dict:
-    return save_run(MIXING_VOLUME_DIR,
+    directory = MIXING_VOLUME_DIR / "virtual" if params.get("simulate") else MIXING_VOLUME_DIR
+    return save_run(directory,
                     label or params.get("supply_valve") or "mixing-volume",
                     params, figure=figure)

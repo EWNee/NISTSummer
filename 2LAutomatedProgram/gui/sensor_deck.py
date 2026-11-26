@@ -271,6 +271,7 @@ class SensorDeck(QGroupBox):
         self._recorder = dpt_recorder
         self._stop = threading.Event()
         self._thread = None
+        self._trigger_thread = None
         self._selection_lock = threading.Lock()
 
         self.value_ready.connect(self._on_value)
@@ -357,15 +358,23 @@ class SensorDeck(QGroupBox):
 
     # -- polling -------------------------------------------------------------
     def start(self):
-        if self._thread is not None:
-            return
         self._stop.clear()
+        if self._thread is not None and self._thread.is_alive():
+            return
         self._thread = threading.Thread(target=self._poll_loop, daemon=True,
                                         name="sensor-deck")
         self._thread.start()
 
     def stop(self):
         self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+        return self._thread is None or not self._thread.is_alive()
+
+    @property
+    def is_capturing(self):
+        return (self._capture_in_progress()
+                or (self._trigger_thread is not None and self._trigger_thread.is_alive()))
 
     def _capture_in_progress(self):
         return self._recorder is not None and self._recorder.is_armed
@@ -473,7 +482,9 @@ class SensorDeck(QGroupBox):
                 "message": f"{trace.summary()} — saved {path.name}",
             })
 
-        threading.Thread(target=_worker, daemon=True, name="dpt-trigger").start()
+        self._trigger_thread = threading.Thread(
+            target=_worker, daemon=True, name="dpt-trigger")
+        self._trigger_thread.start()
 
     @Slot(object)
     def _on_trigger_done(self, result):

@@ -28,9 +28,10 @@ def build_steps(params):
     for target in sorted(params.gas_targets, key=lambda g: g["target_pressure_torr"]):
         steps.append(appendix_step(
             "G",
-            name=f"Add Gas Reactants ({target['gas_valve']})",
+            name=f"Add Gas Reactants ({target['gas_valve']} via {params.flow_valve})",
             gas_valve=target["gas_valve"],
             target_pressure_torr=target["target_pressure_torr"],
+            flow_valve=params.flow_valve,
         ))
 
     steps.append(appendix_step("E"))   # Run Mixing Line

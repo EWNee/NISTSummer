@@ -1,10 +1,10 @@
 """Fill Testing tab: configure and run one fill-to-pressure test, tuning which
-control scheme drives GCV.
+control scheme drives a selected gas-flow valve.
 
 SCOPE, matching Appendix G ("Add Gas Reactants") exactly except for the dosing
 step itself: this opens SPTV and the chosen supply valve, waits for the
 manifold to fill, opens GIV, then hands the closed loop to the selected
-FillController -- which only ever commands GCV. Everything else about the
+FillController -- which commands only the selected branch. Everything else about the
 sequence is fixed, not part of what's being tuned. It deliberately does NOT run
 Appendix G's trailing evacuate_manifold(): running a full evacuation after every
 tuning iteration would make rapid A/B comparison between controllers
@@ -54,15 +54,16 @@ from PySide6.QtWidgets import (
 from core import fill_scheme_prefs
 from core.fill_control import CONTROLLERS, build_controller
 from core.fill_plant_sim import SimulatedFillPlant
+from core.gas_flow import DEFAULT_GAS_FLOW_VALVE, valve_unavailable_reason
 from core import run_artifacts
 from core.fill_test_runner import FillTestConfig
 from procedures.fill_test_job import FillTestJobRunner, build_fill_test_job
-from gui import theme
+from gui import gas_flow_selector, theme
 
 _STOP_REASON_TEXT = {
     "settled": "Settled within tolerance.",
     "plateaued": "Valve closed and pressure has leveled off outside tolerance "
-                 "(overshoot -- see peak below). GCV can't vent, so this is as "
+                 "(overshoot -- see peak below). The fill valve can't vent, so this is as "
                  "settled as it will get.",
     "timeout": "Timed out before settling -- see overshoot below.",
     "aborted": "Stopped by operator.",
@@ -72,25 +73,27 @@ _STOP_REASON_TEXT = {
 
 class FillTestPanel(QWidget):
     sample_ready = Signal(object)          # FillSample, once per control period
-    gcv_state_changed = Signal(float, bool)  # t, is_on -- every actual relay transition
+    valve_state_changed = Signal(float, bool)  # t, is_on -- every actual relay transition
     pressure_sample_ready = Signal(float, object)  # t, pressure -- every SPT re-read
                                             # (real hardware only; see FillTestRunner's
                                             # pressure_sample_fn), so the chart's SPT
                                             # trace updates between control periods too
-    run_started = Signal(float, float)     # target_torr, tolerance_torr
+    run_started = Signal(float, float, str)  # target_torr, tolerance_torr, flow valve
     run_finished = Signal(object)          # FillTestResult
     running_changed = Signal(bool)         # for MainWindow to lock manual control etc.
 
-    def __init__(self, hw, engine, *, simulate=False, log_fn=None, parent=None):
+    def __init__(self, hw, engine, *, simulate=False, log_fn=None, parent=None,
+                 scheme_path=None):
         super().__init__(parent)
         self._hw = hw
         self._engine = engine
         self._simulate = simulate
+        self._scheme_path = scheme_path
         self._log = log_fn or (lambda m: None)
         # The queued job's carrier while OUR job is pending/running, else
         # None. The panel owns no thread: ProcedureEngine runs the work.
         self._job_runner = None
-        self._job_name = None
+        self._job = None
         # See the mixing-volume panel: running_changed fires for every job, so
         # only a step start under OUR job name means the work is ours.
         self._job_active = False
@@ -103,7 +106,9 @@ class FillTestPanel(QWidget):
         root = QVBoxLayout(self)
 
         note = QLabel(
-            "Closed-loop control here is on <b>GCV only</b>. The supply valve, "
+            "Closed-loop control uses <b>one gas-flow valve per test</b>. "
+            "Select high (HFGV), medium (MFGV), or low (LFGV). For live use, "
+            "assign LFGV's verified relay in Procedures → Relay Map. The supply valve, "
             "GIV and SPTV are actuated the same way Appendix G does; this tab "
             "does not evacuate the manifold afterward -- use the Procedures tab "
             "when you're done testing.")
@@ -121,6 +126,8 @@ class FillTestPanel(QWidget):
         root.addWidget(self._build_summary_box())
         root.addStretch(1)
 
+        self.flow_combo.currentIndexChanged.connect(self._update_actions)
+        self._update_actions()
         self.sample_ready.connect(self._on_sample)
         self.run_finished.connect(self._on_finished)
         # Set by MainWindow.attach_chart -- borrowed at save time only.
@@ -141,6 +148,10 @@ class FillTestPanel(QWidget):
         row.addWidget(self.refresh_btn)
         form.addRow("Supply valve:", row)
         self.refresh_gas_valves()
+
+        self.flow_combo = QComboBox()
+        gas_flow_selector.refresh(self.flow_combo, self._hw)
+        form.addRow("Gas flow valve:", self.flow_combo)
 
         self.target_field = QDoubleSpinBox()
         self.target_field.setRange(0.01, 5000.0)
@@ -164,7 +175,7 @@ class FillTestPanel(QWidget):
 
     # -- controller -------------------------------------------------------------
     def _build_controller_box(self):
-        box = QGroupBox("Control scheme (GCV only)")
+        box = QGroupBox("Control scheme")
         outer = QVBoxLayout(box)
 
         row = QHBoxLayout()
@@ -232,7 +243,7 @@ class FillTestPanel(QWidget):
                 "Not used by a pulse-dose scheme: its cycle length is its own "
                 "pulse time plus its own settle wait, both set above.")
             self.pwm_switch_field.setToolTip(
-                "For a pulse-dose scheme GCV is held open in ONE contiguous "
+                "For a pulse-dose scheme the valve is held open in ONE contiguous "
                 "pulse, not switched -- this only sets how often SPT is "
                 "re-checked against the absolute pressure ceiling during that "
                 "hold.")
@@ -263,11 +274,11 @@ class FillTestPanel(QWidget):
         "duty chopped up within the period -- see PWM switching below. "
         "Pulse-dose schemes ignore this entirely and time their own cycles.")
     _PWM_TOOLTIP = (
-        "How often GCV actually toggles on/off within a control period "
+        "How often the valve toggles on/off within a control period "
         "(clamped to the period). A fractional duty (PID, Staged) is "
         "realized as many short pulses at this cadence instead of one "
-        "long one, so the manifold's pneumatic response -- not GCV's own "
-        "~20ms switching time -- is what limits how proportional the "
+        "long one, so the manifold's pneumatic response -- not the solenoid's "
+        "switching time -- is what limits how proportional the "
         "resulting flow looks. Bang-bang/Hysteresis are unaffected: they "
         "only ever command duty 0 or 1.")
 
@@ -312,7 +323,7 @@ class FillTestPanel(QWidget):
 
         note = QLabel(
             "In --simulate, SPT has no real dynamics -- it never moves in "
-            "response to GCV. This model substitutes a synthetic pressure "
+            "response to the selected valve. This model substitutes a synthetic pressure "
             "response so control schemes can actually be compared before the "
             "first real test. Real hardware ALWAYS reads the real SPT; this "
             "box has no effect and does not appear outside --simulate.")
@@ -377,14 +388,17 @@ class FillTestPanel(QWidget):
         what is ON DISK (re-read after every save), not what the form above
         happens to contain -- those two differ the entire time someone is
         tuning, which is exactly when confusing them would be worst."""
-        box = QGroupBox("Active fill scheme (used by ALL real fills)")
+        box = QGroupBox("Active fill scheme (virtual session only)" if self._simulate
+                        else "Active fill scheme (used by ALL real fills)")
         outer = QVBoxLayout(box)
 
         note = QLabel(
             "Every appendix that doses to a pressure (F Add Liquid Reactants, "
             "G Add Gas Reactants) fills using the scheme saved here — not "
-            "whatever is selected above. Tune above, then save it here to make "
-            "it real. Stored in <code>config/fill_scheme.yaml</code>.")
+            "whatever is selected above. Appendix G uses the gas-flow valve "
+            "selected in the Equivalence Sweep (MFGV by default); Appendix F "
+            "still uses LCV. Select MFGV above to save a scheme. "
+            "Stored in <code>config/fill_scheme.yaml</code>.")
         note.setWordWrap(True)
         note.setStyleSheet(f"color: {theme.hint()};")
         outer.addWidget(note)
@@ -418,7 +432,7 @@ class FillTestPanel(QWidget):
         """Re-read config/fill_scheme.yaml and show what real fills will do.
         Any repair or fallback the loader had to perform is shown here too --
         the operator finds out on this tab, not halfway through a procedure."""
-        active = fill_scheme_prefs.load()
+        active = fill_scheme_prefs.load(self._scheme_path)
         lines = [f"<b>{active.headline()}</b>"]
         if not active.is_fallback:
             lines.append(active.params_text())
@@ -434,6 +448,8 @@ class FillTestPanel(QWidget):
             else f"color: {theme.success()};")
 
     def _save_active_scheme(self):
+        if self.flow_combo.currentData() != DEFAULT_GAS_FLOW_VALVE:
+            return
         name = self.controller_combo.currentData()
         values = {k: spin.value() for k, spin in self._param_fields.items()}
         try:
@@ -441,17 +457,19 @@ class FillTestPanel(QWidget):
                 name, values,
                 period_sec=self.period_field.value(),
                 pwm_switch_sec=self.pwm_switch_field.value(),
-                settle_periods=self.settle_periods_field.value())
+                settle_periods=self.settle_periods_field.value(),
+                path=self._scheme_path)
         except (ValueError, OSError) as e:
             QMessageBox.warning(self, "Could not save active scheme", str(e))
             return
         self.refresh_active_scheme()
-        active = fill_scheme_prefs.load()
+        active = fill_scheme_prefs.load(self._scheme_path)
         self._log(f"Active fill scheme saved: {active.describe()} -> {path}")
         QMessageBox.information(
             self, "Active fill scheme saved",
-            f"Every real fill (Appendix F/G) will now use:\n\n"
-            f"{active.headline()}\n{active.params_text()}\n{active.timing_text()}\n\n"
+            ("Virtual session only; live defaults are unchanged.\n\n" if self._simulate
+             else "Every real fill (Appendix F/G) will now use:\n\n")
+            + f"{active.headline()}\n{active.params_text()}\n{active.timing_text()}\n\n"
             f"Saved to {path}.")
 
     def _clear_active_scheme(self):
@@ -461,7 +479,7 @@ class FillTestPanel(QWidget):
                 "the bang-bang baseline (which overshoots) until a scheme is "
                 "saved again.") != QMessageBox.Yes:
             return
-        fill_scheme_prefs.clear()
+        fill_scheme_prefs.clear(self._scheme_path)
         self.refresh_active_scheme()
         self._log("Active fill scheme cleared -- real fills fall back to "
                   f"'{fill_scheme_prefs.FALLBACK_SCHEME}'.")
@@ -508,13 +526,32 @@ class FillTestPanel(QWidget):
         return s
 
     # -- lifecycle ------------------------------------------------------------
+    def refresh_flow_valves(self):
+        gas_flow_selector.refresh(self.flow_combo, self._hw)
+        self._update_actions()
+
+    def _update_actions(self, *_):
+        flow_valve = self.flow_combo.currentData()
+        reason = valve_unavailable_reason(self._hw, flow_valve)
+        self.start_btn.setEnabled(self._job is None and reason is None)
+        self.start_btn.setToolTip(reason or "Queue a test of the selected gas flow valve.")
+        medium = flow_valve == DEFAULT_GAS_FLOW_VALVE
+        self.save_active_btn.setEnabled(medium)
+        self.save_active_btn.setToolTip(
+            "Save the selected scheme, parameters and timing for procedure fills."
+            if medium else "Select MFGV to save a scheme for procedure fills.")
+
     def _collect_config(self) -> FillTestConfig:
         gas = self.gas_combo.currentData()
         if not gas:
             raise ValueError("No supply valve selected -- check the Relay Map "
                              "has a component with the 'supply' role.")
+        flow_valve = self.flow_combo.currentData()
+        if reason := valve_unavailable_reason(self._hw, flow_valve):
+            raise ValueError(reason)
         return FillTestConfig(
             supply_valve=gas,
+            flow_valve=flow_valve,
             target_pressure_torr=self.target_field.value(),
             period_sec=self.period_field.value(),
             pwm_switch_sec=self.pwm_switch_field.value(),
@@ -544,6 +581,8 @@ class FillTestPanel(QWidget):
         Job on the same queue as everything else: it runs when the hardware is
         free, and it can be lined up behind a recipe instead of retried by
         hand. See procedures/fill_test_job.py."""
+        if self._job is not None:
+            return
         try:
             cfg = self._collect_config()
         except ValueError as e:
@@ -569,17 +608,18 @@ class FillTestPanel(QWidget):
         self._job_runner = FillTestJobRunner(
             cfg, controller, plant=plant, log_fn=self._log,
             sample_fn=self.sample_ready.emit,
-            gcv_state_fn=self.gcv_state_changed.emit,
+            valve_state_fn=self.valve_state_changed.emit,
             pressure_sample_fn=self.pressure_sample_ready.emit)
         job = build_fill_test_job(cfg, controller, self._job_runner)
-        self._job_name = job.name
+        self._job = job
         self._job_active = False
+        self._update_actions()
 
         self._log(f"Queued fill test: {cfg.supply_valve} -> "
-                  f"{cfg.target_pressure_torr:g} Torr via {controller.name}"
+                  f"{cfg.target_pressure_torr:g} Torr via {cfg.flow_valve} ({controller.name})"
                   + (" [simulated plant]" if plant is not None else ""))
         self._engine.enqueue_job(job)
-        self.run_started.emit(cfg.target_pressure_torr, cfg.tolerance_torr)
+        self.run_started.emit(cfg.target_pressure_torr, cfg.tolerance_torr, cfg.flow_valve)
         self.summary_label.setText("Queued...")
         self.status_label.setText(
             "Queued — see the Job Queue panel. It starts when the hardware "
@@ -590,7 +630,7 @@ class FillTestPanel(QWidget):
     def is_running(self) -> bool:
         """Whether OUR job is the one the engine is running. This panel no
         longer owns a thread."""
-        return bool(self._job_name) and self._engine.is_running
+        return self._job_active and self._engine.is_running
 
     def _stop(self):
         """Abort through the engine, which owns the running step."""
@@ -598,26 +638,34 @@ class FillTestPanel(QWidget):
         self.status_label.setText("Abort requested...")
         self.stop_btn.setEnabled(False)
 
+    def on_engine_queue_changed(self):
+        if self._job is not None and not self._job_active and not any(
+                job is self._job for job in self._engine.queued_jobs()):
+            self._job = self._job_runner = None
+            self.status_label.setText("Fill test removed from queue.")
+            self.summary_label.setText("No result.")
+            self._update_actions()
+
     def on_engine_step_started(self, job_name, step_name):
         """Live progress for the queued fill test, so this tab stays the place
         you watch the run from even though the engine drives it."""
-        if job_name != self._job_name:
+        if self._job is None or job_name != self._job.name:
             return
         self._job_active = True
+        self.stop_btn.setEnabled(True)
         self.status_label.setText(f"Running — {step_name}")
         self.status_label.setStyleSheet("")
 
     def on_engine_running_changed(self, running):
-        """Wired by MainWindow to the engine bridge. Queuing is always allowed
-        now, so this only tracks whether OUR job is the running one -- for the
-        Stop button, and to publish the result when it finishes."""
+        """Publish this panel's results when its queued run finishes."""
         ours = bool(running and self._job_active)
         self.stop_btn.setEnabled(ours)
         self.running_changed.emit(ours)
         if not running and self._job_runner is not None and self._job_active:
             job_runner, self._job_runner = self._job_runner, None
-            self._job_name = None
+            self._job = None
             self._job_active = False
+            self._update_actions()
             if job_runner.result is not None:
                 self.run_finished.emit(job_runner.result)
             else:
@@ -651,7 +699,9 @@ class FillTestPanel(QWidget):
             return
         params = {
             "test": "fill_test",
+            "simulate": self._simulate,
             "supply_valve": cfg.supply_valve,
+            "flow_valve": cfg.flow_valve,
             "target_pressure_torr": cfg.target_pressure_torr,
             "scheme": self._last_controller_name,
             "scheme_params": dict(self._last_controller_params or {}),
@@ -679,7 +729,7 @@ class FillTestPanel(QWidget):
         }
         figure = getattr(self._chart, "figure", None)
         out = run_artifacts.save_fill_test_run(
-            params, figure=figure, label=self._last_controller_name)
+            params, figure=figure, label=f"{cfg.flow_valve}-{self._last_controller_name}")
         if out.get("error"):
             self._log(f"Could not save fill-test artifacts: {out['error']}")
         elif out.get("png"):
@@ -689,9 +739,6 @@ class FillTestPanel(QWidget):
             self._log(f"Saved parameters: {out['json']}")
 
     def _on_finished(self, result):
-        # Start stays enabled: queuing another test while one runs is allowed
-        # now, which is the point of going through the queue.
-        self.start_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
         self.running_changed.emit(False)
         if self._chart is not None:
@@ -712,7 +759,7 @@ class FillTestPanel(QWidget):
             QMessageBox.warning(self, "Fill test could not run", result.error_message)
             return
 
-        lines = [headline]
+        lines = [f"{self._config.flow_valve}: {headline}"]
         if result.peak_pressure_torr is not None:
             lines.append(f"Peak: {result.peak_pressure_torr:.3g} Torr "
                         f"(overshoot {result.overshoot_torr:.3g} Torr, "

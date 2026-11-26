@@ -79,7 +79,7 @@ def _blind_plant(**overrides):
 # ---------------------------------------------------------------------------
 # Stand-ins for the ONE valve and ONE sensor a real dose touches.
 #
-# dose_to_pressure is handed hw["GCV"]/hw["LCV"] and hw["SPT"] by the appendix;
+# dose_to_pressure is handed hw["MFGV"]/hw["LCV"] and hw["SPT"] by the appendix;
 # it never looks anything else up, which is what lets these two objects stand in
 # for the whole rig. They are deliberately NOT a SimulatedFillPlant: the plant
 # path replaces the sensor read wholesale and is stepped with the durations the
@@ -93,7 +93,7 @@ class _DoseValve:
     a pulse scheme must produce exactly one open/close pair per cycle, not the
     many-pulse chatter PWM produces within a period."""
 
-    def __init__(self, label="GCV"):
+    def __init__(self, label="MFGV"):
         self.label = label
         self.is_open = False
         self.events = []
@@ -153,7 +153,7 @@ class _OpenDurationValve:
     mid-hold (exactly what proving 'boundary-only checking' requires) gets
     zero rise from it even though the valve really was open the whole time
     -- every rise gets silently lost instead of appearing at the next read."""
-    label = "GCV"
+    label = "MFGV"
 
     def __init__(self):
         self.is_open = False
@@ -216,7 +216,7 @@ def main():
         assert result.final_pressure_torr is not None, f"{name}: no final reading"
         assert result.stopped_reason in ("settled", "plateaued", "timeout"), \
             f"{name}: unexpected stop reason {result.stopped_reason}"
-        for label in ("GCV", "GIV", "V6", "SPTV"):
+        for label in ("MFGV", "GIV", "V6", "SPTV"):
             assert not hw[label].is_elevated, f"{name}: {label} left open"
     print(f"OK  all {len(CONTROLLERS)} controllers run and leave every valve closed")
 
@@ -336,11 +336,11 @@ def main():
 
     # -- each pulse cycle is one contiguous open, and the cycle is timed by the
     # controller (open+settle), NOT by cfg.period_sec ------------------------
-    gcv_events = []
+    valve_events = []
     pulse_ctrl = build_controller("adaptive_pulse", settle_sec=3.0, max_open_sec=2.0)
     traced = FillTestRunner(hw, cfg, pulse_ctrl, plant=_blind_plant(),
                             skip_waits=True,
-                            gcv_state_fn=lambda t, on: gcv_events.append((t, on))).run()
+                            valve_state_fn=lambda t, on: valve_events.append((t, on))).run()
     dosing = [s for s in traced.samples if s.open_sec]
     assert dosing, "a pulse run should record open_sec on its dosing cycles"
     for s in dosing:
@@ -348,12 +348,12 @@ def main():
             f"cycle should be open+settle, got {s.cycle_sec} for open {s.open_sec}"
         assert s.cycle_sec != cfg.period_sec, "pulse cycles must not use period_sec"
     # one ON edge per dosing cycle -- not the many-pulse chatter PWM produces
-    on_edges = [e for e in gcv_events if e[1]]
+    on_edges = [e for e in valve_events if e[1]]
     assert len(on_edges) == len(dosing), \
         f"expected one contiguous open per dosing cycle, got {len(on_edges)} " \
         f"ON edges for {len(dosing)} cycles"
     print(f"OK  pulse cycles are contiguous and self-timed: {len(dosing)} doses, "
-          f"one GCV open each, cycles {dosing[0].cycle_sec:.2f}..."
+          f"one MFGV open each, cycles {dosing[0].cycle_sec:.2f}..."
           f"{dosing[-1].cycle_sec:.2f}s (period_sec={cfg.period_sec:g} unused)")
 
     # -- pulse characterization: open-loop, no controller -- measures whether
@@ -374,7 +374,7 @@ def main():
         expected = pchar_plant.fill_gain_torr_per_sec * p.open_sec
         assert p.delta_torr is not None and abs(p.delta_torr - expected) < 1e-6, \
             f"pulse {p.open_sec:g}s: expected ~{expected:.3f} Torr, got {p.delta_torr}"
-    for label in ("GCV", "GIV", "V6", "SPTV"):
+    for label in ("MFGV", "GIV", "V6", "SPTV"):
         assert not hw[label].is_elevated, f"{label} left open after pulse characterization"
     print(f"OK  pulse characterization: delta-P scales linearly with open time on "
           f"a lag-free plant ({len(pchar.points)} pulses, "
@@ -389,9 +389,9 @@ def main():
                                             skip_waits=True).run()
     assert hot_pchar.stopped_reason == "ceiling_breach", \
         f"expected the ceiling watchdog to fire, got {hot_pchar.stopped_reason!r}"
-    assert not hw["GCV"].is_elevated, "GCV must be forced closed on a ceiling breach"
+    assert not hw["MFGV"].is_elevated, "MFGV must be forced closed on a ceiling breach"
     print("OK  pulse characterization also trips the absolute pressure ceiling "
-          "and force-closes GCV")
+          "and force-closes MFGV")
 
     # -- ...but NEVER mid-pulse -- only AT pulse boundaries -------------------
     # The check above uses a plant, which was already a no-op for the
@@ -460,7 +460,7 @@ def main():
             f"unexpected open_sec values logged: {[r['open_sec'] for r in rows]}"
         assert all(float(r["delta_torr"]) > 0 for r in rows), \
             "every logged pulse should show a positive pressure rise"
-        for label in ("GCV", "GIV", "V6", "SPTV"):
+        for label in ("MFGV", "GIV", "V6", "SPTV"):
             assert not hw[label].is_elevated, \
                 f"{label} left open after a pulse test that stayed under the trigger"
         print(f"OK  pulse characterization job logs every pulse to CSV "
@@ -487,7 +487,7 @@ def main():
         # de-energized at the moment it's invoked -- matching
         # add_gas_reactants.py's own discipline before it reaches Appendix H.
         activated_state_at_evac = []
-        _ACTIVATED_LABELS = ("GCV", "GIV", "V6", "SPTV")
+        _ACTIVATED_LABELS = ("MFGV", "GIV", "V6", "SPTV")
 
         def _checked_evac_run(hw, ctx, **params):
             activated_state_at_evac.append(
@@ -504,7 +504,7 @@ def main():
             f"a run ending above {EVACUATE_ABOVE_TORR:g} Torr must trigger " \
             f"Appendix D exactly once, got {hot_runner.evacuation_count}"
         assert activated_state_at_evac == [{l: False for l in _ACTIVATED_LABELS}], \
-            "EVERY relay this run activated (GCV, GIV, supply, SPTV) must " \
+            "EVERY relay this run activated (MFGV, GIV, supply, SPTV) must " \
             "be de-energized before Appendix D runs, no exceptions -- " \
             "evacuating with any of them still open means the vacuum pump " \
             "is fighting a live gas feed and the chamber is never actually " \
@@ -521,7 +521,7 @@ def main():
         assert hot_runner.evacuation_error is None, \
             f"evacuation should have succeeded under ctx.simulate, got " \
             f"{hot_runner.evacuation_error!r}"
-        for label in ("GCV", "GIV", "V6", "SPTV", "MVV", "MPIV", "VP", "VRV"):
+        for label in ("MFGV", "GIV", "V6", "SPTV", "MVV", "MPIV", "VP", "VRV"):
             assert not hw[label].is_elevated, \
                 f"{label} left open after Appendix D evacuation"
         rows_after = pulse_characterization_log.read_rows(csv_path)
@@ -543,7 +543,7 @@ def main():
                            noise_std_torr=0.0, pressure_torr=250.0)
 
         def _fake_evac_reset_pre(hw, ctx, **params):
-            for label in ("GCV", "GIV", pre_cfg.supply_valve, "SPTV"):
+            for label in ("MFGV", "GIV", pre_cfg.supply_valve, "SPTV"):
                 assert not hw[label].is_elevated, \
                     f"{label} must be de-energized before the pre-sweep " \
                     f"evacuation runs, same reasoning as the hot_runner " \
@@ -582,7 +582,7 @@ def main():
             f"trial 1 should measure from the post-evacuation baseline, " \
             f"not the original 250 Torr, got " \
             f"{pre_runner.result.points[0].pressure_before}"
-        for label in ("GCV", "GIV", "V6", "SPTV"):
+        for label in ("MFGV", "GIV", "V6", "SPTV"):
             assert not hw[label].is_elevated, \
                 f"{label} left open after a pre-sweep evacuation"
         print("OK  pulse characterization job evacuates BEFORE trial 1 if "
@@ -603,7 +603,7 @@ def main():
             # across every prior trial, so this is the real proof every
             # relay -- not just the supply valve -- gets de-energized before
             # a MID-sweep evacuation, not only the pre-sweep one above.
-            for label in ("GCV", "GIV", mid_cfg.supply_valve, "SPTV"):
+            for label in ("MFGV", "GIV", mid_cfg.supply_valve, "SPTV"):
                 assert not hw[label].is_elevated, \
                     f"{label} must be de-energized before a mid-sweep " \
                     f"evacuation runs, same reasoning as the hot_runner " \
@@ -665,7 +665,7 @@ def main():
         for p in r.points[1:]:
             assert p.pressure_after <= EVACUATE_ABOVE_TORR, \
                 "trials after the mid-sweep reset should stay under the trigger"
-        for label in ("GCV", "GIV", "V6", "SPTV"):
+        for label in ("MFGV", "GIV", "V6", "SPTV"):
             assert not hw[label].is_elevated, \
                 f"{label} left open after a mid-sweep evacuation"
         rows_after_mid = pulse_characterization_log.read_rows(csv_path)
@@ -702,7 +702,7 @@ def main():
           f"overshoot={learned.overshoot_torr:.2f} Torr")
 
     # -- plateau auto-stop: an overshoot past tolerance can never re-enter the
-    # band through GCV alone (it only adds gas), so it must not just run out
+    # band through MFGV alone (it only adds gas), so it must not just run out
     # the clock waiting for a "settled" that can't happen -----------------
     plateau_cfg = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0,
                                  period_sec=1.0, tolerance_torr=0.01, settle_periods=3,
@@ -720,7 +720,7 @@ def main():
           f"{overshot.overshoot_torr:.2f} Torr outside {plateau_cfg.tolerance_torr:g} Torr tolerance")
 
     # -- absolute pressure ceiling: trips regardless of controller/target,
-    # even a wildly unsafe one, and closes GCV -------------------------------
+    # even a wildly unsafe one, and closes MFGV -------------------------------
     from core.fill_test_runner import ABSOLUTE_PRESSURE_CEILING_TORR
     unsafe_cfg = FillTestConfig(supply_valve="V6", target_pressure_torr=10000.0,
                                 period_sec=0.5, pwm_switch_sec=0.1, timeout_sec=5.0)
@@ -732,9 +732,9 @@ def main():
                               skip_waits=True).run()
     assert breached.stopped_reason == "ceiling_breach", \
         f"expected the ceiling watchdog to fire, got {breached.stopped_reason!r}"
-    assert not hw["GCV"].is_elevated, "GCV must be forced closed on a ceiling breach"
+    assert not hw["MFGV"].is_elevated, "MFGV must be forced closed on a ceiling breach"
     print(f"OK  absolute pressure ceiling ({ABSOLUTE_PRESSURE_CEILING_TORR:g} Torr) "
-          f"trips independent of controller/target and force-closes GCV")
+          f"trips independent of controller/target and force-closes MFGV")
 
     # -- timeout path: stops exactly at the configured limit ------------------
     strict = FillTestConfig(supply_valve="V6", target_pressure_torr=100.0, period_sec=1.0,
@@ -758,13 +758,13 @@ def main():
     runner._sample_fn = lambda s: runner.request_abort() if s.t >= 3.0 else None
     result = runner.run()
     assert result.stopped_reason == "aborted"
-    assert hw["GCV"].is_elevated or any(hw[l].is_elevated for l in ("GIV", "V6", "SPTV")), \
+    assert hw["MFGV"].is_elevated or any(hw[l].is_elevated for l in ("GIV", "V6", "SPTV")), \
         "test setup: abort should catch this run with something still open " \
         "(otherwise this isn't exercising the no-cleanup path at all)"
     print("OK  abort mid-run stops touching hardware immediately, leaving "
           "cleanup to the operator instead of spending time closing valves")
-    hw.close_many(("GCV", "GIV", "V6", "SPTV"))
-    for label in ("GCV", "GIV", "V6", "SPTV"):
+    hw.close_many(("MFGV", "GIV", "V6", "SPTV"))
+    for label in ("MFGV", "GIV", "V6", "SPTV"):
         assert not hw[label].is_elevated, \
             f"{label} should be back to default after manual cleanup"
 
@@ -803,7 +803,7 @@ def main():
     hw3.actuation_lock.acquire()
     blocked = FillTestRunner(hw3, cfg, build_controller("bang_bang"), skip_waits=True).run()
     assert blocked.stopped_reason == "error" and "in use elsewhere" in blocked.error_message
-    assert not hw3["GCV"].is_elevated
+    assert not hw3["MFGV"].is_elevated
     hw3.actuation_lock.release()
     print("OK  a fill test refuses to start while something else holds the hardware")
 

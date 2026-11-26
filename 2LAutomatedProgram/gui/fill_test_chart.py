@@ -1,5 +1,5 @@
 """Live chart for the Fill Testing tab: SPT pressure vs. time, against the
-target, with the commanded GCV duty cycle and the resulting GCV on/off state
+target, with commanded duty and the on/off state of the selected gas-flow valve
 plotted underneath.
 
 This is the "compare against static pressure transducer data" view -- the SPT
@@ -23,9 +23,9 @@ per period/cycle -- whenever the controller recomputes duty) and
 `add_pressure_reading` (fired from FillTestRunner's pressure_sample_fn, at
 `pwm_switch_sec` cadence on real hardware -- see its docstring) both feed the
 SAME pressure line, so the trace shows every actual SPT re-read, not just the
-readings that happened to coincide with a solenoid command. Duty and GCV state
+readings that happened to coincide with a solenoid command. Duty and valve state
 are still only meaningful at their own cadences (a duty is one number per
-period; a relay transition is a discrete event) so `_duty`/`_gcv_t` stay on
+period; a relay transition is a discrete event) so `_duty`/`_valve_t` stay on
 their own timestamp arrays -- only the pressure trace gets the denser one.
 """
 
@@ -60,7 +60,7 @@ class FillTestChart(QWidget):
         root.addWidget(NavigationToolbar(self.canvas, self))
         root.addWidget(self.canvas, stretch=1)
 
-        self.ax_p, self.ax_duty, self.ax_gcv = self.figure.subplots(
+        self.ax_p, self.ax_duty, self.ax_valve = self.figure.subplots(
             3, 1, sharex=True, height_ratios=[3, 1, 1])
 
         self._t: list[float] = []
@@ -70,8 +70,8 @@ class FillTestChart(QWidget):
         # add_pressure_reading() in between -- see the module docstring.
         self._pt: list[float] = []
         self._pp: list[float] = []
-        self._gcv_t: list[float] = []
-        self._gcv_state: list[float] = []
+        self._valve_t: list[float] = []
+        self._valve_state: list[float] = []
         self._prev_t: list[float] = []
         self._prev_p: list[float] = []
         self._dirty = False
@@ -85,13 +85,13 @@ class FillTestChart(QWidget):
 
     def _build_artists(self):
         self.ax_p.set_ylabel("SPT pressure (Torr)")
-        self.ax_duty.set_ylabel("GCV duty")
+        self.ax_duty.set_ylabel("Valve duty")
         self.ax_duty.set_ylim(-0.05, 1.05)
-        self.ax_gcv.set_ylabel("GCV state")
-        self.ax_gcv.set_xlabel("time since dosing began (s)")
-        self.ax_gcv.set_ylim(-0.15, 1.15)
-        self.ax_gcv.set_yticks([0, 1])
-        self.ax_gcv.set_yticklabels(["OFF", "ON"])
+        self.ax_valve.set_ylabel("Valve state")
+        self.ax_valve.set_xlabel("time since dosing began (s)")
+        self.ax_valve.set_ylim(-0.15, 1.15)
+        self.ax_valve.set_yticks([0, 1])
+        self.ax_valve.set_yticklabels(["OFF", "ON"])
 
         self.line_prev, = self.ax_p.plot([], [], color="#888888", alpha=0.55,
                                          lw=1.5, label="previous run")
@@ -104,21 +104,23 @@ class FillTestChart(QWidget):
 
         self.line_duty, = self.ax_duty.step([], [], where="post", color="#1a7a32")
 
-        self.line_gcv, = self.ax_gcv.step([], [], where="post", color="#8e44ad", lw=1.5)
+        self.line_valve, = self.ax_valve.step([], [], where="post", color="#8e44ad", lw=1.5)
 
     # -- public ---------------------------------------------------------------
-    def start_run(self, *, target_torr: float, tolerance_torr: float):
+    def start_run(self, *, target_torr: float, tolerance_torr: float, flow_valve: str):
         """Fade the just-finished trace to grey and clear the live one."""
+        self.ax_duty.set_ylabel(f"{flow_valve} duty")
+        self.ax_valve.set_ylabel(f"{flow_valve} state")
         if self._pt:
             self._prev_t, self._prev_p = list(self._pt), list(self._pp)
             self.line_prev.set_data(self._prev_t, self._prev_p)
 
         self._t, self._duty = [], []
         self._pt, self._pp = [], []
-        self._gcv_t, self._gcv_state = [], []
+        self._valve_t, self._valve_state = [], []
         self.line_p.set_data([], [])
         self.line_duty.set_data([], [])
-        self.line_gcv.set_data([], [])
+        self.line_valve.set_data([], [])
         self.line_target.set_ydata([target_torr, target_torr])
 
         self.band.remove()
@@ -149,25 +151,25 @@ class FillTestChart(QWidget):
         self._pp.append(pressure)
         self._dirty = True
 
-    def add_gcv_event(self, t: float, is_on: bool):
-        """Record an actual GCV relay transition (see
-        FillTestRunner's gcv_state_fn) -- fires once per elevate()/default()
+    def add_valve_event(self, t: float, is_on: bool):
+        """Record a commanded transition on the selected relay (see
+        FillTestRunner's valve_state_fn) -- fires once per elevate()/default()
         call, including every on/off chop within a period's PWM realization,
         so a mid-range duty shows up as real relay chatter rather than one
         flat "on" span for the whole period."""
-        self._gcv_t.append(t)
-        self._gcv_state.append(1.0 if is_on else 0.0)
+        self._valve_t.append(t)
+        self._valve_state.append(1.0 if is_on else 0.0)
         self._dirty = True
 
     def clear(self):
         self._t, self._duty = [], []
         self._pt, self._pp = [], []
-        self._gcv_t, self._gcv_state = [], []
+        self._valve_t, self._valve_state = [], []
         self._prev_t, self._prev_p = [], []
         self.line_p.set_data([], [])
         self.line_prev.set_data([], [])
         self.line_duty.set_data([], [])
-        self.line_gcv.set_data([], [])
+        self.line_valve.set_data([], [])
         self._flush()
 
     # -- drawing ---------------------------------------------------------------
@@ -177,12 +179,12 @@ class FillTestChart(QWidget):
         self._dirty = False
         self.line_p.set_data(self._pt, self._pp)
         self.line_duty.set_data(self._t, self._duty)
-        self.line_gcv.set_data(self._gcv_t, self._gcv_state)
+        self.line_valve.set_data(self._valve_t, self._valve_state)
         for ax in (self.ax_p, self.ax_duty):
             ax.relim()
             ax.autoscale_view()
-        self.ax_gcv.relim()
-        self.ax_gcv.autoscale_view(scaley=False)
+        self.ax_valve.relim()
+        self.ax_valve.autoscale_view(scaley=False)
         self.canvas.draw_idle()
 
     def flush_now(self):

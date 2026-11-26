@@ -59,7 +59,9 @@ class WatchdogPulser:
     def stop(self):
         self._stop.set()
         if self._thread is not None:
-            self._thread.join(timeout=self._on_sec + 1.0)
+            # A live backend write can still be in progress. Do not release its
+            # connection/lock (or enter virtual mode) until that write has ended.
+            self._thread.join()
         try:
             self._backend.set(self._relay_num, False)
         except Exception:

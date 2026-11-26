@@ -38,11 +38,11 @@ authoritative and worth reading directly — they define `kind`, `valve_type`,
 `roles`, and `group` vocabularies inline.
 
 **Shape.** Top-level key `components:`, then one entry per component label
-(`V1`, `GCV`, `SPT`, `HVPS`, `WD`, `DPT`, `IGT_IGB`, …). A typical valve entry
-(e.g. `GCV` at line 169):
+(`V1`, `MFGV`, `SPT`, `HVPS`, `WD`, `DPT`, `IGT_IGB`, …). A typical valve entry
+(e.g. `MFGV` at line 169):
 ```yaml
-GCV:
-  description: "Gas control valve"
+MFGV:
+  description: "Medium flow gas valve"
   kind: valve
   valve_type: solenoid
   relay: 17
@@ -77,7 +77,10 @@ Notable V3-vintage facts baked into the file (see header comment, lines
 relay "N/A" (unwired) but are seeded onto relays 19/20/21 so the procedure
 runs end-to-end — move them in the Relay Map tab once real wiring exists.
 `LCV` (line 198) took relay 3, which was `V3`'s relay under V2 — flagged
-explicitly in its `note:`.
+explicitly in its `note:`. The three parallel solenoids are HFGV (18),
+MFGV (17, formerly GCV), and LFGV (initially `relay: null`). Map LFGV to its
+verified channel in Live mode; Virtual mode uses a temporary spare relay.
+Legacy `GCV` overrides are loaded as `MFGV` unless an explicit `MFGV` value exists.
 
 **Who reads it.** `hardware/registry.py` — `Hardware.__init__` loads this
 file (`_DEFAULT_CONFIG` at line 40 of that module) and layers
@@ -479,7 +482,7 @@ declared roles are all known (`core.relay_map.ALL_ROLES`) and each
 cross-checks each relay against `RELAY_LABELS` in the sibling
 `2LManualProgram/GUI/control_gui.py` (parsed via `ast.literal_eval` on the
 raw source, so it never imports/spins up that GUI) and **reports mismatches
-as warnings, not errors** — per its own docstring, relays 17–21 (GCV, HFGV,
+as warnings, not errors** — per its own docstring, relays 17–21 (MFGV, HFGV,
 V3, V7, V8) currently have no entry there, and relay 3 now means LCV here but
 still reads "V3 (R3)" in `control_gui.py`; that's Michael's tree and the
 warning is the intended visible reminder to reconcile it, not a bug in this
@@ -568,25 +571,25 @@ pulse-dose schemes** — against `DutyBlindPlant` (fill rate identical for any
 nonzero duty, modeling the real valve's measured behavior), both `pulse_pid`
 and `adaptive_pulse` beat even the best duty-based scheme (Predictive Smith)
 and land near target, while duty-based control degenerates to bang-bang; each
-pulse-dose cycle is exactly one contiguous GCV open/close pair timed by
+pulse-dose cycle is exactly one contiguous MFGV open/close pair timed by
 `open_sec + settle_sec`, never `cfg.period_sec`; a standalone open-loop pulse-
 characterization run (`PulseCharacterizationRunner`) shows delta-P scaling
 linearly with commanded open time on a lag-free plant, and separately trips
-the absolute pressure ceiling (force-closing GCV) but **only at pulse
+the absolute pressure ceiling (force-closing MFGV) but **only at pulse
 boundaries, never mid-pulse** (proven with real elapsed time, not
 `skip_waits`); the pulse-characterization **job**
 (`PulseCharacterizationJobRunner`) logs every pulse to CSV, skips Appendix D
 evacuation while staying under `EVACUATE_ABOVE_TORR`, runs the *real*
 Appendix D exactly once when a trial ends above that trigger (verifying every
-relay it activated — GCV, GIV, supply, SPTV — was de-energized first, and
+relay it activated — MFGV, GIV, supply, SPTV — was de-energized first, and
 reopened after), evacuates *before* trial 1 if the chamber starts already
 above the trigger, and evacuates mid-sweep (before the *next* pulse, not just
 once at the end) if an early trial crosses it, finishing all remaining
 trials and logging every CSV row in order regardless; adaptive-pulse rate
 learning recovers from a 4×-wrong starting rate estimate; plateau auto-stop
 fires (not a timeout) when bang-bang overshoots past a tolerance it can never
-re-enter (GCV only adds gas); the absolute pressure ceiling trips independent
-of controller/target and force-closes GCV; the timeout path stops exactly at
+re-enter (MFGV only adds gas); the absolute pressure ceiling trips independent
+of controller/target and force-closes MFGV; the timeout path stops exactly at
 the configured limit; **abort mid-run touches nothing** — valves are left
 exactly as they were at the moment of abort, not cleaned up (that's the fix
 for "Abort took 30+ seconds"); a dirty default-state pre-flight check refuses

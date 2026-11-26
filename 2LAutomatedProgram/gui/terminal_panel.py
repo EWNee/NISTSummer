@@ -38,6 +38,7 @@ class TerminalPanel(QGroupBox):
         super().__init__("Terminal", parent)
         self._hw = hardware
         self._locked = False
+        self._threads = []
         self._relay_to_label = {
             c.relay_num: c.label for c in hardware.actuators()
             if getattr(c, "relay_num", None) is not None
@@ -119,7 +120,7 @@ class TerminalPanel(QGroupBox):
             except Exception as e:
                 self._result.emit(f"{label} actuation FAILED: {e}")
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._start_worker(worker)
 
     def _all_off(self):
         def worker():
@@ -133,7 +134,17 @@ class TerminalPanel(QGroupBox):
             self._hw.close_many(labels, log_fn=lambda m: self._result.emit(f"{m} (all off)"))
             self._result.emit("All relays de-energized.")
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._start_worker(worker)
+
+    @property
+    def is_running(self):
+        return any(t.is_alive() for t in self._threads)
+
+    def _start_worker(self, worker):
+        self._threads = [t for t in self._threads if t.is_alive()]
+        thread = threading.Thread(target=worker, daemon=True)
+        self._threads.append(thread)
+        thread.start()
 
     # -- lock ----------------------------------------------------------------
     def set_commands_enabled(self, enabled):

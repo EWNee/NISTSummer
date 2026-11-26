@@ -31,6 +31,7 @@ class IgnitionVoltagePanel(QGroupBox):
         self._ignition = ignition
         self._log = log_fn or (lambda m: None)
         self._locked = False
+        self._thread = None
 
         self._result.connect(self._on_result)
 
@@ -73,12 +74,13 @@ class IgnitionVoltagePanel(QGroupBox):
             f"-> {v:.3f} V on {self._ignition.config.voltage_channel}")
 
     def _on_set_clicked(self):
-        if self._ignition is None or self._locked:
+        if self._ignition is None or self._locked or self.is_running:
             return
         kv = self.spin.value()
         self.set_btn.setEnabled(False)
         self.status_label.setText("Setting...")
-        threading.Thread(target=self._set_voltage, args=(kv,), daemon=True).start()
+        self._thread = threading.Thread(target=self._set_voltage, args=(kv,), daemon=True)
+        self._thread.start()
 
     def _set_voltage(self, kv):
         ok, error = True, ""
@@ -97,6 +99,10 @@ class IgnitionVoltagePanel(QGroupBox):
         else:
             self.status_label.setText(f"FAILED: {error}")
             self._log(f"Ignition charge voltage set FAILED: {error}")
+
+    @property
+    def is_running(self):
+        return self._thread is not None and self._thread.is_alive()
 
     # -- lock / unlock ---------------------------------------------------------
     def lock(self, reason="automation running"):

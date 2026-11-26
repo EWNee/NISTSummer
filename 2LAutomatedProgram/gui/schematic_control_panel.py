@@ -15,7 +15,7 @@ P&ID draws it and is inert.
 
 AN ACTUATOR IS DRAWN AS A LABELLED BUTTON, NOT AS A VALVE SYMBOL. The P&ID
 glyph is deliberately not drawn for the 23 controls: on a control surface the
-operator reads and aims at the tag -- "GIV", "GCV", "VP" -- and a symbol
+operator reads and aims at the tag -- "GIV", "MFGV", "VP" -- and a symbol
 underneath it only competed for the same space, forcing the text too small to
 read at fit-to-window zoom. The button sits inline, centered on the
 component's own position, so it occupies the gap in the run where its valve
@@ -444,7 +444,7 @@ class SchematicControlPanel(QGroupBox):
         """An actuator is drawn as a labelled button sitting on its pipe.
 
         The valve SYMBOL is deliberately not drawn. On a control surface the
-        operator is reading and aiming at the label -- "GIV", "GCV", "VP" --
+        operator is reading and aiming at the label -- "GIV", "MFGV", "VP" --
         and the P&ID glyph underneath it only competed for the same space,
         forcing the text small enough to be hard to read at fit-to-window zoom.
         The button sits INLINE, centered on the component's own position in
@@ -575,7 +575,9 @@ class SchematicControlPanel(QGroupBox):
             state = self._controller.state_of(label)
             background, _ink = actuation.colors_for(state, flash_on)
             color = QColor(background)
-            tooltip = f"{self._tooltip(label)}\n{self._hw[label].state_label}"
+            status = (self._hw[label].state_label if self._controller.is_configured(label)
+                      else "No assigned relay — configure in the Relay Map")
+            tooltip = f"{self._tooltip(label)}\n{status}"
             chip.setBrush(QBrush(color))
             chip.setToolTip(tooltip)
             # The valve body on the pipe carries the same color as its button,

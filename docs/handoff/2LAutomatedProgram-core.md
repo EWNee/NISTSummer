@@ -182,7 +182,7 @@ stabilization), `measure_leak_rate(ctx, sensor, duration_sec)`.
 `dose_to_pressure(ctx, valve, sensor, target_pressure, *, tolerance=0.5,
 timeout=None, scheme_path=None)` is **the** metering primitive every appendix
 that fills to a pressure calls (Appendix F Add Liquid Reactants via LCV,
-Appendix G Add Gas Reactants via GCV). It does **not** implement a fill loop
+Appendix G Add Gas Reactants via MFGV). It does **not** implement a fill loop
 itself: it loads the operator's saved active fill scheme
 (`fill_scheme_prefs.load()`), builds the corresponding `FillController`
 (`active.build()`), wraps it in a `FillTestConfig`, and drives
@@ -200,7 +200,7 @@ overshoot, valve already shut, nothing more this call can do) result.
 `procedures/appendix/add_liquid_reactants.py` call `dose_to_pressure`
 directly; nothing else does (by design — see README's "PID fill control").
 
-### `fill_control.py` — the 8 GCV control schemes + `ControllerParam`
+### `fill_control.py` — the 8 solenoid control schemes + `ControllerParam`
 
 `ControllerParam(key, label, default, minimum=0.0, maximum=1000.0,
 decimals=4, step=0.01, suffix="", tooltip="")` — a frozen dataclass; every
@@ -242,14 +242,14 @@ below, but still useful/comparable in simulation and as a baseline):
 exist because measurement on the real valve showed **fill rate is
 essentially constant regardless of commanded duty** (the valve is on/off, not
 proportional), which collapses every duty scheme above into bang-bang. Each
-cycle: open GCV wide for `open_sec` (one contiguous hold, never chopped into
+cycle: open MFGV wide for `open_sec` (one contiguous hold, never chopped into
 PWM), shut, wait `settle_sec`, THEN read. `compute_pulse(*, pressure, target,
 elapsed) -> (open_sec, settle_sec)` is the entry point the runner calls;
 subclasses implement `compute_open_sec(*, error, dt, elapsed)`.
 `PulseFillController.COMMON_PARAMS` = `settle_sec`, `min_open_sec` (pulses
 shorter suppressed to 0 — unpredictable below the valve's own actuation
 time), `max_open_sec` (the main overshoot guard), `deadband_torr` (errors
-smaller command no pulse — GCV cannot remove gas, so ties go to underfill).
+smaller command no pulse — MFGV cannot remove gas, so ties go to underfill).
 `PulsePIDController` (`"pulse_pid"`, Kp in **s/Torr**, start from `Kp ≈
 0.3/R`). `AdaptivePulseController` (`"adaptive_pulse"`, `open_sec =
 approach_fraction × error / R` where `R` is **measured from the scheme's own
@@ -272,7 +272,7 @@ duty-insensitive valve.
 ### `fill_test_runner.py` — the shared closed-loop dosing engine
 
 `FillTestConfig` (dataclass): `supply_valve`, `target_pressure_torr`,
-`period_sec=2.0` (duty-scheme recompute cadence), `pwm_switch_sec=0.1` (GCV
+`period_sec=2.0` (duty-scheme recompute cadence), `pwm_switch_sec=0.1` (MFGV
 on/off chop interval within a period — NOT used to switch pulse-scheme
 valves, only reused as their mid-hold safety re-read cadence),
 `tolerance_torr=0.5`, `settle_periods=3`, `manifold_fill_wait_sec=5.0`,
@@ -287,7 +287,7 @@ open_sec=None, cycle_sec=None`); `FillTestResult` (`samples`,
 `stopped_reason=="settled"`).
 
 `FillTestRunner(hw, config, controller, *, plant=None, time_scale=1.0,
-skip_waits=False, log_fn, narrate_fn, sample_fn, gcv_state_fn,
+skip_waits=False, log_fn, narrate_fn, sample_fn, valve_state_fn,
 pressure_sample_fn, abort_check_fn)`:
 - `.run()` — the Fill Testing tab's full scratchpad test: acquires
   `hw.actuation_lock` non-blocking (refuses immediately if automation holds
@@ -303,19 +303,19 @@ pressure_sample_fn, abort_check_fn)`:
   SPTV/GIV/supply, which is not default state by definition), and only ever
   actuates the one `valve` it's given. Still enforces the absolute pressure
   ceiling and closes `valve` on every non-aborted exit.
-- `_dose_loop(gcv, spt, samples)` — shared by both entry points. Branches on
+- `_dose_loop(valve, spt, samples)` — shared by both entry points. Branches on
   `controller.output_mode`: duty schemes get one `_pulse()` PWM realization
   per `period_sec`; pulse schemes get one `_pulse_dose()` contiguous hold per
   controller-decided cycle. Stop conditions: `settled` (in-tolerance for
   `settle_periods` in a row), `plateaued` (valve shut `settle_periods` in a
-  row AND reading stopped moving — GCV can only add gas, so an overshoot past
+  row AND reading stopped moving — MFGV can only add gas, so an overshoot past
   tolerance would otherwise sit until `timeout_sec`), `timeout`. The absolute
   ceiling (`ABSOLUTE_PRESSURE_CEILING_TORR = 450.0`, checked against the
   **raw** reading only, never a model estimate) is checked on every sample
   AND on every mid-hold re-read (`_mid_read_check`, at `pwm_switch_sec`
-  cadence) — a breach force-closes GCV and raises `FillTestCeilingBreach`
+  cadence) — a breach force-closes MFGV and raises `FillTestCeilingBreach`
   regardless of what the runner was otherwise doing.
-- `_safe_close_all` uses `hw.close_many(("GCV","GIV",supply_label,"SPTV"),
+- `_safe_close_all` uses `hw.close_many((config.flow_valve,"GIV",supply_label,"SPTV"),
   ...)` — concurrent close, not sequential (see `Hardware.close_many`).
 
 `PulseCharacterizationRunner(FillTestRunner)` — open-loop diagnostic
@@ -608,7 +608,7 @@ against `start_vacuum_threshold_torr` or
 met — `ctx.simulate` reports the vacuum but doesn't gate on it, since
 simulate short-circuits the pumpdown wait and can't fail it); (4)
 `_purge_manifold()` (Appendix H) — **first cycle of the run only** (Appendix
-D pumps through HFGV with GCV closed, so it never empties the metering leg
+D pumps through HFGV with MFGV closed, so it never empties the metering leg
 the dose travels through; Appendix G's own trailing purge covers cycles 2+);
 (5) `_fill_to_target()` (Appendix G → `dose_to_pressure`, returns
 `final_pressure_torr` as `P_before`); (6) `run_mixing_line.run` (Appendix E,
@@ -852,7 +852,7 @@ wrapper around `PulseCharacterizationRunner`, in `fill_test_runner.py`).
   unlike `sleep()`. It only honors the abort flag while
   `self._actuation_lock.locked()` is true — i.e. only during **automated**
   waits (`ProcedureEngine._run_job`, `FillTestRunner.run`,
-  `MixingVolumeRunner`, the GCV duty panel all take the lock; the Manual
+  `MixingVolumeRunner`, the gas-flow duty panel all take the lock; the Manual
   Control Panel and Terminal never do). Read its docstring in full before
   touching it — the reasoning (a leftover abort flag from a *previous* run
   must not turn a manual valve click into an unexpected abort, but a manual
@@ -909,7 +909,7 @@ wrapper around `PulseCharacterizationRunner`, in `fill_test_runner.py`).
   (never shift historical rows sideways under a changed header), not a bug.
 - **`fill_control.py`'s duty-based schemes are effectively obsolete on real
   hardware** — the pulse-dose schemes exist specifically because PWM duty was
-  measured not to control flow on the real GCV solenoid. Duty schemes remain
+  measured not to control flow on the real MFGV solenoid. Duty schemes remain
   useful for `--simulate` comparisons and as a documented baseline
   (`bang_bang` is also the hard fallback in `fill_scheme_prefs.py`), but do
   not assume a new duty-based scheme will behave usefully on the bench

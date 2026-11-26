@@ -16,7 +16,7 @@ Checks:
 Run:  python -m tests_manual.smoke_check_components_yaml
 (from the 2LAutomatedProgram directory)
 
-EXPECTED WARNINGS after the V3 update: relays 17-21 (GCV, HFGV, V3, V7, V8) have
+EXPECTED WARNINGS after the V3 update: relays 17-21 (MFGV, HFGV, V3, V7, V8) have
 no entry in control_gui.RELAY_LABELS yet, and relay 3 now maps to LCV here but
 still says "V3 (R3)" there. 2LManualProgram is Michael's -- these warnings are
 the prompt to reconcile it, not a failure of this config.

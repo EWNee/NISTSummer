@@ -2,7 +2,7 @@
 # Mirrors Table 1 ("Component Key") in ProcedureV3.docx (July 27, 2026).
 #
 # THE PROCEDURE DOC IS AUTHORITATIVE for what is in this file. Relay numbers
-# here are the PROCEDURE DEFAULTS. To rewire the bench without editing this
+# here are the PROCEDURE DEFAULTS plus the gas-flow branch update. To rewire the bench without editing this
 # file, use the "Relay Map" tab in the GUI -- it writes per-component relay and
 # role overrides to config/relay_map.yaml, which is layered on top of this file
 # at load time (see core/relay_map.py). "Reset to Procedure Defaults" in that
@@ -28,9 +28,8 @@
 # travel-time wait (config/timings.yaml global.motor_valve_open_sec/
 # motor_valve_close_sec, currently 5.2s each) after every open/close, everywhere
 # they're actuated -- procedures, the manual control panel, the terminal. This
-# is also WHY GCV and LCV are the metering valves: they are the only fast
-# solenoids (no travel-time wait), so they are the ones the PID dosing loop
-# modulates (Appendix F/G), while the motor/ball valves are opened once and
+# means the dosing loop can modulate MFGV and LCV in Appendix G/F without
+# travel-time waits, while the motor/ball valves are opened once and
 # left open for the duration of a step. Editable per-component from the Relay
 # Map tab's "Valve type" dropdown (kind: valve components only); overrides land
 # in config/relay_map.yaml, same as relay numbers and roles.
@@ -166,25 +165,35 @@ components:
     elevated_state: open
     group: chamber_liquid_injection
 
-  GCV:
-    description: "Gas control valve"
+  MFGV:
+    description: "Medium flow gas valve"
     kind: valve
     valve_type: solenoid
     relay: 17
     default_state: closed
     elevated_state: open
     group: chamber_liquid_injection
-    note: "New in ProcedureV3. Metering valve for gas dosing -- Appendix G modulates THIS (not GIV) to hit a target partial pressure, and Appendix H opens it to evacuate its leg of the manifold."
+    note: "Formerly GCV (same relay). Metering valve for Appendix G gas dosing."
 
   HFGV:
     description: "High flow gas valve"
     kind: valve
-    valve_type: motor_ball
+    valve_type: solenoid
     relay: 18
     default_state: closed
     elevated_state: open
     group: chamber_liquid_injection
-    note: "New in ProcedureV3. High-flow bypass around GCV, opened alongside GIV wherever bulk flow (not metering) is wanted: Appendix A, C, D, H, P, R."
+    note: "Bulk-flow branch used in Appendix A, C, D, H, P, and R."
+
+  LFGV:
+    description: "Low flow gas valve"
+    kind: valve
+    valve_type: solenoid
+    relay: null       # Assign the verified bench relay in the Relay Map tab.
+    default_state: closed
+    elevated_state: open
+    group: chamber_liquid_injection
+    note: "Parallel to MFGV and HFGV. Appendix H evacuates it and Appendix O checks it once mapped."
 
   LIPV:
     description: "Liquid injection port valve"

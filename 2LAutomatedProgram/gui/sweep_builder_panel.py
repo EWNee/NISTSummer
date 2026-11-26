@@ -49,7 +49,8 @@ from core.combustion import (
     n2_valve,
     o2_valve,
 )
-from gui import theme
+from core.gas_flow import valve_unavailable_reason
+from gui import gas_flow_selector, theme
 from procedures.jobs import RecipeParams, build_experiment_job
 
 _NONE = "(none)"
@@ -190,6 +191,13 @@ class SweepBuilderPanel(QGroupBox):
         # -- per-experiment settings --
         exp_box = QGroupBox("Per-experiment settings")
         exp_form = QFormLayout(exp_box)
+        self.flow_combo = QComboBox()
+        gas_flow_selector.refresh(self.flow_combo, self._hw)
+        self.flow_combo.setToolTip(
+            "Meter all gases through this branch using the existing active fill scheme. "
+            "Tune the scheme for the selected valve. Liquid fills and bulk-flow "
+            "purge/evacuation steps are unchanged.")
+        exp_form.addRow("Gas flow valve:", self.flow_combo)
         self.trials_field = QSpinBox(); self.trials_field.setRange(1, 999)
         exp_form.addRow("Trials per grid point:", self.trials_field)
         ign_note = QLabel(
@@ -226,6 +234,17 @@ class SweepBuilderPanel(QGroupBox):
         root.addWidget(self.table, stretch=1)
 
         self._update_derived()
+        self.flow_combo.currentIndexChanged.connect(self._invalidate_flow_preview)
+
+    def _invalidate_flow_preview(self):
+        self._grid = []
+        self._grid_recipes = []
+        self._grid_ignition = []
+        self.queue_btn.setEnabled(False)
+        self.table.clear()
+        self.table.setRowCount(0)
+        self.status_label.setText("Gas flow selection or relay map changed — Preview Grid again.")
+        self.status_label.setStyleSheet("")
 
     # -- oxidizer O2/N2 auto-complement --------------------------------------
     def _on_o2_changed(self, val):
@@ -299,6 +318,8 @@ class SweepBuilderPanel(QGroupBox):
 
     def _build_fuel_rows(self):
         """(Re)populate one row per "fuel"-role valve, plus the X-sum label."""
+        # removeRow deletes its widgets; retain the shared summary for re-use.
+        self._fuel_form.removeWidget(self.fuel_sum_label)
         while self._fuel_form.rowCount():
             self._fuel_form.removeRow(0)
         self._fuel_rows = []
@@ -317,6 +338,8 @@ class SweepBuilderPanel(QGroupBox):
         wrong line."""
         self._build_fuel_rows()
         self._update_derived()
+        gas_flow_selector.refresh(self.flow_combo, self._hw)
+        self._invalidate_flow_preview()
 
     def _reload_gamma(self):
         try:
@@ -345,6 +368,9 @@ class SweepBuilderPanel(QGroupBox):
         self._grid_recipes = []
         self._grid_ignition = []
 
+        if reason := valve_unavailable_reason(self._hw, self.flow_combo.currentData()):
+            self._fail(reason)
+            return
         fuels = self._active_fuels()
         if not fuels:
             self._fail("Pick at least one fuel (valve + fuel + mole fraction > 0).")
@@ -383,7 +409,8 @@ class SweepBuilderPanel(QGroupBox):
         nodata = self._nodata_count()
         self.queue_btn.setText(f"Queue {n} job(s)  ({n * trials} trials)")
         self.queue_btn.setEnabled(True)
-        msg = (f"{n} grid point(s) computed. Review partial pressures + ignition "
+        msg = (f"{n} grid point(s) computed. Gas flow valve: {self.flow_combo.currentData()}. "
+               f"Review partial pressures + ignition "
                f"setpoints, then Queue (each row = one experiment, {trials} trial(s)).")
         if nodata:
             msg += (f"  NO IGNITION DATA for {nodata} of {n} point(s) — those use the "
@@ -433,6 +460,7 @@ class SweepBuilderPanel(QGroupBox):
         result, setpoint = ignition
         return RecipeParams(
             gas_targets=gp.gas_targets(),
+            flow_valve=self.flow_combo.currentData(),
             liquid_target_pressure_torr=(round(water, 4) if water > 0 else None),
             capacitor_voltage_kv=(round(setpoint.voltage_kv, 4) if setpoint else None),
             capacitor_capacitance_uf=(setpoint.capacitor.capacitance_uf if setpoint else None),
@@ -507,6 +535,9 @@ class SweepBuilderPanel(QGroupBox):
     def _queue(self):
         if not self._grid_recipes:
             return
+        if reason := valve_unavailable_reason(self._hw, self.flow_combo.currentData()):
+            self._fail(reason)
+            return
 
         # A point with no matching records gets the table's default energy --
         # a placeholder number that would otherwise become a real charge
@@ -536,7 +567,8 @@ class SweepBuilderPanel(QGroupBox):
 
         n = 0
         for gp, params in zip(self._grid, self._grid_recipes):
-            name = f"Sweep phi={gp.phi:.2f} P={gp.total_pressure_torr:.0f}Torr"
+            name = (f"Sweep phi={gp.phi:.2f} P={gp.total_pressure_torr:.0f}Torr "
+                    f"via {params.flow_valve}")
             self._engine.enqueue_job(build_experiment_job(params, name=name))
             n += 1
         self._log(f"Queued {n} sweep experiment(s) "

@@ -52,7 +52,7 @@ class SyntheticRig:
       * pumping   -- VP on and MVV open: whatever is exposed drops toward zero
                      (the chamber only if GIV is open, the line only if MPIV
                      is open), never below `vacuum_floor`.
-      * filling   -- supply + GCV + GIV all open: gas enters the chamber.
+      * filling   -- supply + MFGV + GIV all open: gas enters the chamber.
       * mixing    -- MP on with MPIV and GIV open: the two volumes equalize,
                      which is the whole effect being measured.
 
@@ -111,7 +111,7 @@ class SyntheticRig:
                 self.p_chamber = self._pump_down(self.p_chamber)
             if self._on("MPIV"):
                 self.p_line = self._pump_down(self.p_line)
-        elif self._supply_open() and self._on("GCV") and self._on("GIV"):
+        elif self._supply_open() and self._on("MFGV") and self._on("GIV"):
             self.p_chamber += self.fill_per_tick
         if self._on("MP") and self._on("MPIV") and self._on("GIV"):
             total = self.p_chamber + self.p_line * self.line_ratio
@@ -170,7 +170,7 @@ def build_rig(**kwargs):
 
 _TIMINGS = yaml.safe_load(open(_ROOT / "config" / "timings.yaml"))
 
-_ALL_VALVES = ("GCV", "GIV", "SPTV", "HFGV", "MPIV", "MVV",
+_ALL_VALVES = ("MFGV", "GIV", "SPTV", "HFGV", "MPIV", "MVV",
                "MP31", "MP32", "VRV", "MP", "VP", "V6")
 
 
@@ -273,7 +273,7 @@ def main():
           "the factor")
 
     # -- the manifold is purged (Appendix H) before EVERY fill ---------------
-    # Appendix D pumps through HFGV and leaves GCV shut, so the metering leg
+    # Appendix D pumps through HFGV and leaves MFGV shut, so the metering leg
     # the dose travels through is the one leg it never empties. Whatever sits
     # there is pushed into the chamber the moment Appendix G opens GIV --
     # uncommanded gas the fill scheme cannot take back. So H must run every

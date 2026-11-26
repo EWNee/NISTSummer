@@ -17,7 +17,7 @@ body). So the three phases are inline steps, and the queue shows them as the
 three things that actually happen:
 
     1. Open SPTV + the supply valve, wait for the manifold, open GIV
-    2. Dose to target through GCV using the scheme under test
+    2. Dose to target through the selected gas-flow valve using the scheme under test
     3. Close everything and report
 
 THE DOSING STEP REUSES THE LOCK-FREE SEAM. Step 2 calls FillTestRunner.
@@ -29,7 +29,7 @@ reading), valve-closed-on-every-exit-path, and abort responsiveness, with the
 PWM/pulse actuation math still existing exactly once.
 
 WHAT THE TAB KEEPS. Live samples still stream to the chart: the runner's
-sample_fn/gcv_state_fn/pressure_sample_fn callbacks are wired the same way,
+sample_fn/valve_state_fn/pressure_sample_fn callbacks are wired the same way,
 they just fire from the engine's worker thread instead of a thread this panel
 owned. The Qt side already marshals them.
 """
@@ -37,7 +37,7 @@ owned. The Qt side already marshals them.
 from __future__ import annotations
 
 from core.context import AbortedProcedure
-from core.fill_test_runner import FillTestError, FillTestRunner
+from core.fill_test_runner import FillTestError, FillTestRunner, require_test_valve
 from procedures.jobs import Job, StepSpec
 
 
@@ -50,14 +50,14 @@ class FillTestJobRunner:
     """
 
     def __init__(self, config, controller, *, plant=None, log_fn=None,
-                 sample_fn=None, gcv_state_fn=None, pressure_sample_fn=None):
+                 sample_fn=None, valve_state_fn=None, pressure_sample_fn=None):
         self.config = config
         self.controller = controller
         self.plant = plant
         self.result = None
         self._log = log_fn or (lambda m: None)
         self._sample_fn = sample_fn or (lambda s: None)
-        self._gcv_state_fn = gcv_state_fn or (lambda t, on: None)
+        self._valve_state_fn = valve_state_fn or (lambda t, on: None)
         self._pressure_sample_fn = pressure_sample_fn or (lambda t, p: None)
         self._runner = None
         self._opened = False
@@ -86,11 +86,12 @@ class FillTestJobRunner:
             raise FillTestError(f"No such supply valve: {cfg.supply_valve!r}")
         if cfg.target_pressure_torr <= 0:
             raise FillTestError("Target pressure must be > 0.")
+        require_test_valve(hw, cfg.flow_valve, cfg.supply_valve)
 
         self._runner = FillTestRunner(
             hw, cfg, self.controller, plant=self.plant,
             log_fn=self._log, narrate_fn=ctx.narrate,
-            sample_fn=self._sample_fn, gcv_state_fn=self._gcv_state_fn,
+            sample_fn=self._sample_fn, valve_state_fn=self._valve_state_fn,
             pressure_sample_fn=self._pressure_sample_fn,
             # The engine owns aborting. abort_check_fn's contract is "RAISES if
             # the run should stop", which is exactly ctx.check_abort -- so an
@@ -99,7 +100,7 @@ class FillTestJobRunner:
             abort_check_fn=ctx.check_abort)
 
         ctx.narrate(f"Fill test: {cfg.supply_valve} -> "
-                    f"{cfg.target_pressure_torr:g} Torr via GCV "
+                    f"{cfg.target_pressure_torr:g} Torr via {cfg.flow_valve} "
                     f"({self.controller.name}).")
         try:
             hw["SPTV"].open()
@@ -115,7 +116,7 @@ class FillTestJobRunner:
             raise
 
     def dose(self, hw, ctx):
-        """The part being tested: the closed loop, through GCV only.
+        """The closed loop through one selected branch.
 
         Same cleanup rule as prepare(): a ceiling breach or a genuine error
         stops the job, so this step must not rely on the close-valves step
@@ -124,7 +125,7 @@ class FillTestJobRunner:
         engine's ctx-level one -- see core.fill_test_runner) does NOT clean
         up -- see the ABORT MEANS STOP note there."""
         try:
-            self.result = self._runner.dose_only(hw["GCV"], hw["SPT"])
+            self.result = self._runner.dose_only(hw[self.config.flow_valve], hw["SPT"])
         except AbortedProcedure:
             raise
         except BaseException:
@@ -165,7 +166,7 @@ class FillTestJobRunner:
         panel doesn't unlock until this returns)."""
         if not self._opened:
             return
-        hw.close_many(("GCV", "GIV", self.config.supply_valve, "SPTV"),
+        hw.close_many((self.config.flow_valve, "GIV", self.config.supply_valve, "SPTV"),
                      log_fn=lambda m: self._log(f"{m} after fill test"))
 
 
@@ -191,7 +192,7 @@ def build_fill_test_job(config, controller, job_runner, *, name=None) -> Job:
         _inline(f"Fill test: open {cfg.supply_valve} + SPTV/GIV, fill manifold",
                 job_runner.prepare, leaves_valves_open=True),
         _inline(f"Fill test: dose to {cfg.target_pressure_torr:g} Torr "
-                f"via {controller.name}", job_runner.dose,
+                f"via {cfg.flow_valve} ({controller.name})", job_runner.dose,
                 leaves_valves_open=True),
         # The close step ALSO skips the gate: the flag covers a step's before
         # AND after check, and before this one runs the valves are still
@@ -204,8 +205,9 @@ def build_fill_test_job(config, controller, job_runner, *, name=None) -> Job:
     ]
     if name is None:
         name = (f"Fill test: {cfg.supply_valve} -> "
-                f"{cfg.target_pressure_torr:g} Torr ({controller.name})")
+                f"{cfg.target_pressure_torr:g} Torr via {cfg.flow_valve} ({controller.name})")
     return Job(name=name, steps=steps,
                params={"supply_valve": cfg.supply_valve,
+                       "flow_valve": cfg.flow_valve,
                        "target_pressure_torr": cfg.target_pressure_torr,
                        "scheme": controller.name})

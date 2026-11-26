@@ -65,7 +65,7 @@ reflows under you is a panel you can misclick" on a live rig
 widget tree, builds the `EngineStack`, owns the single `ActuationController`,
 assembles all 7 tabs, wires `EngineBridge` signals to panels, and owns
 `_refresh_hw_lock_ui()` — the single place that computes whether **any** of
-engine/fill-test/mixing-volume/GCV-duty is running and locks all four manual
+engine/fill-test/mixing-volume/MFGV-duty is running and locks all four manual
 surfaces + Terminal + Relay Map together (`main_window.py:429-454`). Also owns
 graceful shutdown (`closeEvent` → `_deenergize_all()`, which de-energizes
 every relay-backed actuator with per-module failure isolation so one dead
@@ -210,17 +210,19 @@ for reference/derived-fuel classification.
 - **`fill_test_panel.py`** (729 lines) — `FillTestPanel(QWidget)`.
   Constructor `__init__(self, hw, engine, *, simulate=False, log_fn=None,
   parent=None)`. Signals: `sample_ready(object)` (a `FillSample`),
-  `gcv_state_changed(float, bool)`, `pressure_sample_ready(float, object)`,
-  `run_started(float, float)` (target, tolerance), `run_finished(object)`
+  `valve_state_changed(float, bool)`, `pressure_sample_ready(float, object)`,
+  `run_started(float, float, str)` (target, tolerance, flow valve), `run_finished(object)`
   (`FillTestResult`), `running_changed(bool)`. Methods: `attach_chart(chart)`,
   `on_engine_running_changed(running)`, `on_engine_step_started(job, step)`,
-  `refresh_gas_valves()`, property `is_running`. Also owns the **Active fill
-  scheme** box (see §8). Runs as a **queued job**, not its own thread — see
+  `refresh_gas_valves()`, `refresh_flow_valves()`, property `is_running`.
+  Select HFGV, MFGV or LFGV per test. The **Active fill scheme** box uses
+  MFGV tuning; this selection does not change the valve used in Appendix G.
+  Runs as a **queued job**, not its own thread — see
   §8.
 - **`fill_test_chart.py`** (192 lines) — `FillTestChart(QWidget)`. See §5.
-- **`gcv_manual_control_panel.py`** (608 lines) — `GcvManualControlPanel(QGroupBox)`.
+- **`gas_flow_manual_control_panel.py`** (608 lines) — `GasFlowManualControlPanel(QGroupBox)`.
   Constructor `__init__(self, hw, engine, log_fn=None, parent=None)`. Two
-  modes: **Duty** (live PWM jog of GCV on its own daemon thread, taking
+  modes: **Duty** (live PWM jog of the selected branch on its own daemon thread, taking
   `hw.actuation_lock` non-blocking) and **Pulse** (an automated
   pulse-characterization sweep, queued through `engine.enqueue_job` via
   `procedures/pulse_characterization_job.py` so it shares the actuation lock
@@ -379,10 +381,10 @@ queue_halted_changed(halted: bool)
 `prompt_user` → `message_window.show_prompt`; `automation_running_changed` →
 `_on_running_changed` **and** `fill_test.on_engine_running_changed` **and**
 `mixing_volume.on_engine_running_changed` **and**
-`gcv_duty.on_engine_running_changed` (all four subscribers, since Fill Test /
-Mixing Volume / GCV Duty are themselves queued jobs on this same engine —
+`gas_flow_duty.on_engine_running_changed` (all four subscribers, since Fill Test /
+Mixing Volume / MFGV Duty are themselves queued jobs on this same engine —
 see §8); `step_started`/`step_finished` → `job_queue` plus the same
-fill-test/mixing-volume/gcv-duty panels (so each shows live progress for its
+fill-test/mixing-volume/mfgv-duty panels (so each shows live progress for its
 own job without the operator watching the Job Queue panel); `queue_changed` →
 `job_queue.refresh_queue`; `queue_halted_changed` → `job_queue.on_queue_halted_changed`.
 
@@ -460,8 +462,8 @@ views own pixels, the controller owns truth.
 
 **Lock/unlock**: `lock(reason=...)`/`unlock()` set `_locked`; `toggle()`
 becomes a no-op while locked. `MainWindow._refresh_hw_lock_ui` locks all
-four surfaces (plus Terminal, Relay Map, GCV Duty's Start button) from one
-place whenever engine/fill-test/mixing-volume/GCV-duty is running, so the
+four surfaces (plus Terminal, Relay Map, MFGV Duty's Start button) from one
+place whenever engine/fill-test/mixing-volume/MFGV-duty is running, so the
 lock state cannot drift between surfaces (`main_window.py:429-454`).
 
 ---
@@ -487,17 +489,17 @@ other tab which goes through `self._scroll(...)`.
   hw/engine args (pure display, wired entirely by signals from
   `FillTestPanel`). Three stacked subplots (`figure.subplots(3, 1,
   sharex=True, height_ratios=[3,1,1])`): SPT pressure (solid line, dashed
-  target `axhline`, shaded tolerance `axhspan`) over commanded GCV duty
-  (`step(where="post")`) over actual GCV on/off (`step`). A previous run's
+  target `axhline`, shaded tolerance `axhspan`) over commanded duty and
+  on/off state for the selected branch (`step(where="post")`). A previous run's
   trace fades to grey (`line_prev`) rather than being discarded, for
   before/after comparison. Redraw is throttled: a 100 ms (`_FLUSH_MS`)
   `QTimer` batches appended samples and calls `draw_idle()` — data is
   appended to plain Python lists incrementally, never redrawn from scratch,
   so short control periods don't bottleneck. Public API:
-  `start_run(target_torr=, tolerance_torr=)`, `add_sample(t, pressure,
+  `start_run(target_torr=, tolerance_torr=, flow_valve=)`, `add_sample(t, pressure,
   duty)`, `add_pressure_reading(t, pressure)` (denser than `add_sample`, fed
   from `pressure_sample_ready` between control periods on real hardware),
-  `add_gcv_event(t, is_on)` (every actual relay transition, including PWM
+  `add_valve_event(t, is_on)` (every actual relay transition, including PWM
   chops), `clear()`, `flush_now()` (forces an immediate redraw — called when
   a run ends so final samples aren't left unpainted).
 - **`mixing_volume_chart.py`** (100 lines) — `MixingVolumeChart(QWidget)`.
@@ -711,7 +713,7 @@ a bare hardcoded colour literal, and a `background-color:` with no paired
 | `relay_map_panel.py` | `core.relay_map` (`ALL_ROLES`, `VALVE_TYPES`, `MAX_RELAY`, `SINGLETON_ROLES`, `validate`, `validate_valve_types`, `save`, `clear`), `core.sensor_prefs` | `config/relay_map.yaml`, `config/spt_gauge.yaml` |
 | `timing_overrides_panel.py` / `timing_config_dialog.py` | `core.timings_file.update_timings_file` | `config/timings.yaml` |
 | `fill_test_panel.py` | `core.fill_scheme_prefs`, `core.fill_control` (`CONTROLLERS`, `build_controller`), `core.fill_plant_sim.SimulatedFillPlant`, `core.run_artifacts`, `core.fill_test_runner.FillTestConfig`, `procedures.fill_test_job` (`FillTestJobRunner`, `build_fill_test_job`) | scheme tuning, `config/fill_scheme.yaml`, queued job |
-| `gcv_manual_control_panel.py` | `core.fill_test_runner.ABSOLUTE_PRESSURE_CEILING_TORR`, `core.fill_test_runner.PulseCharacterizationConfig`, `procedures.pulse_characterization_job` | manual GCV duty + pulse sweep |
+| `gas_flow_manual_control_panel.py` | `core.fill_test_runner.ABSOLUTE_PRESSURE_CEILING_TORR`, `core.fill_test_runner.PulseCharacterizationConfig`, `procedures.pulse_characterization_job` | manual gas-flow duty + pulse sweep |
 | `mixing_volume_panel.py` | `core.mixing_volume`, `core.run_artifacts`, `core.mixing_volume_runner.MixingVolumeConfig`, `procedures.mixing_volume_job` (`MixingVolumeRecorder`, `build_mixing_volume_job`) | dead-volume measurement, queued job |
 | `ignition_energy_panel.py` | `core.ignition` (`StaleTableError`, `canonical_fuel_key`, `parse_fuel_key`, plus the shared `IgnitionEnergyTable`'s methods) | query/records/coverage |
 | `mie_surface_view.py` | `core.ignition.IgnitionEnergyTable.surface()`/`make_evaluator()` → `core.mie_model` (quadrilinear + IDW, reference/derived/blend paths) | surface fitting |
@@ -760,7 +762,7 @@ signal-triggered) method, never a raw callback into a widget:
 - `IgnitionVoltagePanel._result` — from `_set_voltage`'s thread.
 - `MessageWindow._prompt_signal` / `_error_signal` — callable from any
   thread by contract (`show_prompt`/`show_error`), emitted straight through.
-- `GcvManualControlPanel._status` / `_finished` / `_pulse_point` — Duty
+- `GasFlowManualControlPanel._status` / `_finished` / `_pulse_point` — Duty
   worker thread and (for `_pulse_point`) the **engine's** worker thread,
   since the pulse sweep runs as a queued job.
 
@@ -788,9 +790,9 @@ prevent. Do not duplicate this panel.
 
 **Hardware-lock single source of truth.** `MainWindow._refresh_hw_lock_ui()`
 is the *only* place that should ever lock/unlock the four manual surfaces +
-Terminal + Relay Map + GCV Duty's Start button. It recomputes from three
+Terminal + Relay Map + MFGV Duty's Start button. It recomputes from three
 independent flags (`engine.is_running`, `fill_test.is_running`,
-`mixing_volume.is_running`) plus `gcv_duty.is_running`/`pulse_test_running`
+`mixing_volume.is_running`) plus `gas_flow_duty.is_running`/`pulse_test_running`
 every time *any* of the four `*_running_changed` signals fires — so the four
 UI locks can never individually drift out of sync. Adding a fifth
 hardware-touching background activity in the future must be wired through

@@ -16,6 +16,7 @@ from __future__ import annotations
 import itertools
 from dataclasses import dataclass, field
 
+from core.gas_flow import DEFAULT_GAS_FLOW_VALVE
 from procedures.appendix_map import APPENDIX_MAP
 
 _job_ids = itertools.count(1)
@@ -77,6 +78,7 @@ class RecipeParams:
     # capacitor_capacitance_uf are the setpoint that delivers >= this energy.
     target_ignition_energy_mj: float = None
     ignition_energy_source: str = ""   # provenance string, e.g. "empirical (interpolated)"
+    flow_valve: str = DEFAULT_GAS_FLOW_VALVE  # metering branch for all gas additions
 
     @property
     def spark_energy_j(self):
@@ -90,6 +92,7 @@ class RecipeParams:
     def as_recipe_dict(self):
         return {
             "gas_targets": self.gas_targets,
+            "flow_valve": self.flow_valve,
             "liquid_target_pressure_torr": self.liquid_target_pressure_torr,
             "capacitor_voltage_kv": self.capacitor_voltage_kv,
             "capacitor_capacitance_uf": self.capacitor_capacitance_uf,

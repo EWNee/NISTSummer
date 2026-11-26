@@ -58,7 +58,7 @@ from procedures.mixing_volume_job import (                           # noqa: E40
 from tests_manual.check_mixing_volume import build_rig               # noqa: E402
 
 _TIMINGS = yaml.safe_load(open(_ROOT / "config" / "timings.yaml"))
-_ALL_VALVES = ("GCV", "GIV", "SPTV", "HFGV", "MPIV", "MVV",
+_ALL_VALVES = ("MFGV", "GIV", "SPTV", "HFGV", "MPIV", "MVV",
                "MP31", "MP32", "VRV", "MP", "VP", "V6")
 
 
@@ -202,8 +202,8 @@ def main():
         assert hw3[label].is_elevated, \
             (f"abort must not touch {label} -- prepare() left it open and "
              "nothing should close it on an abort")
-    assert not hw3["GCV"].is_elevated, \
-        "the dose step aborted before ever opening GCV, so it must still be closed"
+    assert not hw3["MFGV"].is_elevated, \
+        "the dose step aborted before ever opening MFGV, so it must still be closed"
     print("OK  aborting mid-dose leaves every valve exactly as it was -- no "
           "cleanup, no wait, manual control back immediately")
 
@@ -267,8 +267,8 @@ def main():
     for label in ("SPTV", "V6", "GIV"):
         assert hw5[label].is_elevated, \
             f"abort must not touch {label} -- it must stay exactly as prepare() left it"
-    assert not hw5["GCV"].is_elevated, \
-        "the aborted job never opened GCV, so it must still be closed"
+    assert not hw5["MFGV"].is_elevated, \
+        "the aborted job never opened MFGV, so it must still be closed"
     print("OK  aborting mid-job halts the queue without discarding what's "
           "still queued behind it, and without touching any hardware")
 

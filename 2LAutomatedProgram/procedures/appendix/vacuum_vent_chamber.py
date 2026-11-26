@@ -4,7 +4,7 @@ Evacuate just the chamber with no gas flow.
 
 CHANGED IN V3: MPIV is opened as well, so the mixing-line side is pulled down
 with the chamber rather than being left at pressure, and HFGV joins GIV so the
-vent runs through the high-flow leg instead of being throttled by GCV.
+vent runs through the high-flow leg instead of being throttled by MFGV.
 """
 
 NAME = "Vacuum Vent Chamber"

@@ -168,7 +168,7 @@ class RunContext:
 
         So the flag is honoured only while the actuation lock is actually held,
         which is exactly when automation owns the rig (ProcedureEngine._run_job,
-        FillTestRunner.run, the mixing-volume runner and the GCV duty panel all
+        FillTestRunner.run, the mixing-volume runner and the MFGV duty panel all
         take it; the manual panel and Terminal never do). An automated wait
         still aborts promptly. A manual click waits out the real travel, which
         is the only honest thing it can do -- nothing about a stale flag makes

@@ -1,4 +1,4 @@
-"""Standalone GCV manual control -- work GCV directly, without running a fill
+"""Drive one selected gas-flow valve, without a closed-loop fill
 test or any procedure, in one of two modes:
 
   * Duty (PWM): hold a fractional duty cycle, chopped into on/off switching
@@ -30,7 +30,7 @@ test or any procedure, in one of two modes:
 
 This is deliberately NOT part of Fill Testing: that tab opens SPTV, the
 supply valve and GIV and runs a full dosing sequence before it ever lets you
-touch GCV via a CONTROL SCHEME. Sometimes you just want to work GCV itself --
+touch the valve via a CONTROL SCHEME. Sometimes you want direct control --
 checking relay response, jogging it a known amount, characterizing a pulse --
 with nothing else actuated (Duty mode), or without a controller in the loop
 at all (Pulse mode).
@@ -46,6 +46,7 @@ free, via PulseCharacterizationRunner.
 
 from __future__ import annotations
 
+import math
 import re
 import threading
 
@@ -65,13 +66,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.fill_test_runner import ABSOLUTE_PRESSURE_CEILING_TORR, PulseCharacterizationConfig
+from core import pulse_characterization_log
+from core.fill_test_runner import (ABSOLUTE_PRESSURE_CEILING_TORR, FillTestError,
+                                   PulseCharacterizationConfig, require_test_valve)
+from core.gas_flow import valve_unavailable_reason
 from procedures.pulse_characterization_job import (
     EVACUATE_ABOVE_TORR,
     PulseCharacterizationJobRunner,
     build_pulse_characterization_job,
 )
-from gui import theme
+from gui import gas_flow_selector, theme
 
 _MODE_DUTY = "duty"
 _MODE_PULSE = "pulse"
@@ -81,7 +85,7 @@ class _CeilingBreach(Exception):
     pass
 
 
-class GcvManualControlPanel(QGroupBox):
+class GasFlowManualControlPanel(QGroupBox):
     running_changed = Signal(bool)
 
     _status = Signal(str)
@@ -94,7 +98,7 @@ class GcvManualControlPanel(QGroupBox):
     _pulse_point = Signal(object)
 
     def __init__(self, hw, engine, log_fn=None, parent=None):
-        super().__init__("GCV Manual Control", parent)
+        super().__init__("Gas Flow Manual Control", parent)
         self._hw = hw
         self._engine = engine
         self._log = log_fn or (lambda m: None)
@@ -102,7 +106,7 @@ class GcvManualControlPanel(QGroupBox):
         # -- duty (PWM) mode: owns its own thread ------------------------------
         self._thread = None
         self._stop_event = None
-        self._have_lock = False
+        self._start_allowed = True
         self._duty_percent = 0.0
         self._period_sec = 2.0
         self._switch_sec = 0.1
@@ -110,7 +114,7 @@ class GcvManualControlPanel(QGroupBox):
         # -- pulse mode: a queued Job, tracked the same way FillTestPanel
         # tracks its own job -- this panel owns no thread for it.
         self._pulse_job_runner = None
-        self._pulse_job_name = None
+        self._pulse_job = None
         self._pulse_job_active = False
 
         self._mode = _MODE_DUTY
@@ -120,6 +124,13 @@ class GcvManualControlPanel(QGroupBox):
         self._pulse_point.connect(self._on_pulse_point)
 
         root = QVBoxLayout(self)
+
+        valve_row = QHBoxLayout()
+        valve_row.addWidget(QLabel("Gas flow valve:"))
+        self.flow_combo = QComboBox()
+        gas_flow_selector.refresh(self.flow_combo, self._hw)
+        valve_row.addWidget(self.flow_combo, stretch=1)
+        root.addLayout(valve_row)
 
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("Mode:"))
@@ -135,6 +146,8 @@ class GcvManualControlPanel(QGroupBox):
         self._pulse_page = self._build_pulse_page()
         root.addWidget(self._pulse_page)
         self._pulse_page.setVisible(False)
+        self.flow_combo.currentIndexChanged.connect(self._update_actions)
+        self._update_actions()
 
     # -- duty (PWM) page --------------------------------------------------
     def _build_duty_page(self):
@@ -143,7 +156,7 @@ class GcvManualControlPanel(QGroupBox):
         outer.setContentsMargins(0, 0, 0, 0)
 
         note = QLabel(
-            "Pulses GCV directly at the duty below -- no other valve is "
+            "Pulses the selected valve directly at the duty below -- no other valve is "
             "touched and no dosing sequence runs. Fields can be changed "
             "while running.")
         note.setWordWrap(True)
@@ -175,7 +188,7 @@ class GcvManualControlPanel(QGroupBox):
         self.switch_field.setValue(0.1)
         self.switch_field.setSuffix(" s")
         self.switch_field.setToolTip(
-            "How often GCV actually toggles on/off within a period, for a "
+            "How often the valve toggles on/off within a period, for a "
             "fractional duty (clamped to the period).")
         self.switch_field.valueChanged.connect(self._on_switch_changed)
         form.addRow("PWM switching:", self.switch_field)
@@ -205,7 +218,7 @@ class GcvManualControlPanel(QGroupBox):
         note = QLabel(
             "No control scheme, no target -- queues a Job that fires each "
             "pulse duration below (for the given number of trials) through "
-            "GCV, logs the pressure rise from EVERY pulse to a CSV, and "
+            "the selected valve, logs the pressure rise from every pulse to a CSV, and "
             f"reports a summary when done. Chamber pressure is checked "
             f"before the first pulse and after every pulse; whenever it's "
             f"above {EVACUATE_ABOVE_TORR:g} Torr the chamber is evacuated "
@@ -230,7 +243,7 @@ class GcvManualControlPanel(QGroupBox):
 
         self.pulse_durations_field = QLineEdit("0.05, 0.1, 0.2, 0.3, 0.5, 1.0, 2.0")
         self.pulse_durations_field.setToolTip(
-            "Comma- or space-separated GCV open times to sweep, in seconds.")
+            "Comma- or space-separated valve open times to sweep, in seconds.")
         form.addRow("Pulse durations:", self.pulse_durations_field)
 
         self.pulse_trials_field = QSpinBox()
@@ -304,8 +317,8 @@ class GcvManualControlPanel(QGroupBox):
                 v = float(tok)
             except ValueError:
                 raise ValueError(f"'{tok}' is not a number.")
-            if v < 0:
-                raise ValueError(f"Pulse duration {v:g} is negative.")
+            if not math.isfinite(v) or v < 0:
+                raise ValueError(f"Pulse duration {v:g} must be finite and nonnegative.")
             vals.append(v)
         return vals
 
@@ -327,19 +340,25 @@ class GcvManualControlPanel(QGroupBox):
 
     # -- external lock (automation / fill test running) ---------------------
     def set_start_enabled(self, enabled):
-        """Called by MainWindow when automation or a fill test is running --
-        Duty mode must not be able to start (and race GCV) against either.
-        Pulse mode doesn't need this: like the Fill Testing tab, queuing is
-        always allowed -- the job just waits for the hardware to be free.
-        Does not touch Stop -- if Duty mode is already running when the
-        other one starts, the actuation_lock already prevents that from
-        having happened, so there's nothing to reconcile."""
-        self.duty_start_btn.setEnabled(enabled and self._thread is None)
+        """Live duty control is blocked during automation; pulse tests queue."""
+        self._start_allowed = enabled
+        self._update_actions()
+
+    def refresh_flow_valves(self):
+        gas_flow_selector.refresh(self.flow_combo, self._hw)
+        self._update_actions()
+
+    def _update_actions(self, *_):
+        reason = valve_unavailable_reason(self._hw, self.flow_combo.currentData())
+        self.duty_start_btn.setEnabled(
+            self._start_allowed and self._thread is None and reason is None)
+        self.pulse_start_btn.setEnabled(self._pulse_job is None and reason is None)
+        self.duty_start_btn.setToolTip(reason or "Drive the selected valve directly.")
+        self.pulse_start_btn.setToolTip(reason or "Queue a pulse test of the selected valve.")
 
     @property
     def is_running(self) -> bool:
-        return (self._thread is not None
-                or (bool(self._pulse_job_name) and self._engine.is_running))
+        return self._thread is not None or self.pulse_test_running
 
     @property
     def pulse_test_running(self) -> bool:
@@ -352,17 +371,22 @@ class GcvManualControlPanel(QGroupBox):
 
     # -- duty mode: start/stop -------------------------------------------------
     def _start_duty(self):
-        if self._thread is not None:
+        if self._thread is not None or not self._start_allowed:
             return
-        have_lock = self._hw.actuation_lock.acquire(blocking=False)
-        if not have_lock:
+        label = self.flow_combo.currentData()
+        if not self._hw.actuation_lock.acquire(blocking=False):
             QMessageBox.warning(
                 self, "Hardware in use",
                 "Hardware is in use elsewhere (automation or another control "
                 "is running). Wait for it to finish, or abort it, before "
-                "pulsing GCV.")
+                "pulsing the selected valve.")
             return
-        self._have_lock = have_lock
+        try:
+            valve = require_test_valve(self._hw, label)
+        except FillTestError as e:
+            self._hw.actuation_lock.release()
+            QMessageBox.warning(self, "Cannot start manual duty", str(e))
+            return
         self._duty_percent = self.duty_field.value()
         self._period_sec = self.period_field.value()
         self._switch_sec = self.switch_field.value()
@@ -371,13 +395,13 @@ class GcvManualControlPanel(QGroupBox):
         self.duty_start_btn.setEnabled(False)
         self.duty_stop_btn.setEnabled(True)
         self.mode_combo.setEnabled(False)
-        self.duty_status_label.setText("Running...")
+        self.flow_combo.setEnabled(False)
+        self.duty_status_label.setText(f"Running {label}...")
         self.duty_status_label.setStyleSheet("")
-        self._log(f"GCV manual duty started at {self._duty_percent:g}%.")
+        self._log(f"{label} manual duty started at {self._duty_percent:g}%.")
+        self._thread = threading.Thread(target=self._run_worker, args=(valve,),
+                                        daemon=True, name=f"{label}-duty")
         self.running_changed.emit(True)
-
-        self._thread = threading.Thread(target=self._run_worker, daemon=True,
-                                        name="gcv-duty")
         self._thread.start()
 
     def _stop_duty(self):
@@ -387,56 +411,57 @@ class GcvManualControlPanel(QGroupBox):
             self.duty_stop_btn.setEnabled(False)
 
     # -- duty mode: worker thread -----------------------------------------------
-    def _run_worker(self):
-        gcv = self._hw["GCV"]
-        spt = self._hw["SPT"]
+    def _run_worker(self, valve):
         error_message = ""
         try:
+            spt = self._hw["SPT"]
+            self._check_ceiling(spt, valve)
             while not self._stop_event.is_set():
-                self._pulse(gcv, spt, self._duty_percent / 100.0,
+                self._pulse(valve, spt, self._duty_percent / 100.0,
                            self._period_sec, self._switch_sec)
                 self._status.emit(
-                    f"Running: duty={self._duty_percent:g}%   "
+                    f"Running {valve.label}: duty={self._duty_percent:g}%   "
                     f"pressure={self._safe_read(spt):g} Torr")
         except _CeilingBreach as e:
             error_message = str(e)
-            self._log(f"GCV manual duty HARD FAULT: {e}")
+            self._log(f"{valve.label} manual duty HARD FAULT: {e}")
         except Exception as e:
             error_message = str(e)
-            self._log(f"GCV manual duty stopped: {e}")
+            self._log(f"{valve.label} manual duty stopped: {e}")
         finally:
             try:
-                gcv.default()
+                valve.default()
             except Exception as e:
-                self._log(f"GCV close FAILED after manual duty: {e}")
-            if self._have_lock:
-                self._hw.actuation_lock.release()
-                self._have_lock = False
+                self._log(f"{valve.label} close FAILED after manual duty: {e}")
+            self._hw.actuation_lock.release()
         self._finished.emit(error_message)
 
-    def _pulse(self, gcv, spt, duty, period, switch):
+    def _pulse(self, valve, spt, duty, period, switch):
         if duty <= 0.0:
-            gcv.default()
+            valve.default()
             self._wait(period)
-            self._check_ceiling(spt, gcv)
+            self._check_ceiling(spt, valve)
             return
-        if duty >= 1.0:
-            gcv.elevate()
-            self._wait(period)
-            self._check_ceiling(spt, gcv)
-            return
-
         switch = min(switch, period) if switch > 0 else period
+        if duty >= 1.0:
+            valve.elevate()
+            remaining = period
+            while remaining > 1e-9 and not self._stop_event.is_set():
+                this_switch = min(switch, remaining)
+                self._wait(this_switch)
+                self._check_ceiling(spt, valve)
+                remaining -= this_switch
+            return
         remaining = period
         while remaining > 1e-9 and not self._stop_event.is_set():
             this_switch = min(switch, remaining)
             on_t = duty * this_switch
             off_t = this_switch - on_t
-            gcv.elevate()
+            valve.elevate()
             self._wait(on_t)
-            gcv.default()
+            valve.default()
             self._wait(off_t)
-            self._check_ceiling(spt, gcv)
+            self._check_ceiling(spt, valve)
             remaining -= this_switch
 
     def _wait(self, seconds):
@@ -447,17 +472,17 @@ class GcvManualControlPanel(QGroupBox):
         pressure = spt.read()
         return pressure if pressure is not None else float("nan")
 
-    def _check_ceiling(self, spt, gcv):
+    def _check_ceiling(self, spt, valve):
         pressure = spt.read()
         if pressure is not None and pressure > ABSOLUTE_PRESSURE_CEILING_TORR:
             try:
-                gcv.default()
+                valve.default()
             except Exception as e:
-                self._log(f"GCV close FAILED during ceiling breach: {e}")
+                self._log(f"{valve.label} close FAILED during ceiling breach: {e}")
             raise _CeilingBreach(
                 f"SPT read {pressure:g} Torr, above the "
                 f"{ABSOLUTE_PRESSURE_CEILING_TORR:g} Torr absolute ceiling -- "
-                "GCV forced closed.")
+                f"commanded {valve.label} closed.")
 
     # -- duty mode: signal handlers (main thread) --------------------------
     def _on_status(self, text):
@@ -466,20 +491,27 @@ class GcvManualControlPanel(QGroupBox):
     def _on_finished(self, error_message):
         self._thread = None
         self._stop_event = None
-        self.duty_start_btn.setEnabled(True)
         self.duty_stop_btn.setEnabled(False)
         self.mode_combo.setEnabled(True)
+        self.flow_combo.setEnabled(True)
+        self._update_actions()
         if error_message:
             self.duty_status_label.setText(f"Stopped: {error_message}")
             self.duty_status_label.setStyleSheet(f"color: {theme.error()};")
         else:
             self.duty_status_label.setText("Idle.")
             self.duty_status_label.setStyleSheet("")
-        self._log("GCV manual duty stopped.")
+        self._log("Gas flow manual duty stopped.")
         self.running_changed.emit(False)
 
     # -- pulse mode: queue / abort -------------------------------------------
     def _start_pulse_test(self):
+        if self._pulse_job is not None:
+            return
+        flow_valve = self.flow_combo.currentData()
+        if reason := valve_unavailable_reason(self._hw, flow_valve):
+            QMessageBox.warning(self, "Invalid settings", reason)
+            return
         gas = self.gas_combo.currentData()
         if not gas:
             QMessageBox.warning(self, "Invalid settings", "No supply valve selected -- "
@@ -498,20 +530,26 @@ class GcvManualControlPanel(QGroupBox):
 
         cfg = PulseCharacterizationConfig(
             supply_valve=gas,
+            flow_valve=flow_valve,
             open_secs=durations,
             settle_sec=self.pulse_settle_field.value(),
             repeats=self.pulse_trials_field.value(),
             manifold_fill_wait_sec=self.pulse_fill_wait_field.value(),
         )
 
+        csv_path = pulse_characterization_log.csv_path()
+        if self._engine.ctx.simulate:
+            csv_path = csv_path.parent / "virtual" / csv_path.name
         self._pulse_job_runner = PulseCharacterizationJobRunner(
-            cfg, log_fn=self._log, sample_fn=self._pulse_point.emit)
+            cfg, log_fn=self._log, sample_fn=self._pulse_point.emit,
+            csv_path=csv_path)
         job = build_pulse_characterization_job(cfg, self._pulse_job_runner)
-        self._pulse_job_name = job.name
+        self._pulse_job = job
         self._pulse_job_active = False
+        self._update_actions()
 
         n = len(durations) * max(1, cfg.repeats)
-        self._log(f"Queued pulse test: {gas} via GCV, {n} pulse(s) "
+        self._log(f"Queued pulse test: {gas} via {flow_valve}, {n} pulse(s) "
                   f"({', '.join(f'{d:g}s' for d in durations)} x{cfg.repeats})")
         self._engine.enqueue_job(job)
         self.pulse_summary_label.setText("Queued...")
@@ -532,10 +570,19 @@ class GcvManualControlPanel(QGroupBox):
             f"t={point.t:6.1f}s   pulse={point.open_sec:.3f}s   delta-P={delta_txt}")
 
     # -- pulse mode: engine wiring (mirrors gui/fill_test_panel.py) -----------
+    def on_engine_queue_changed(self):
+        if self._pulse_job is not None and not self._pulse_job_active and not any(
+                job is self._pulse_job for job in self._engine.queued_jobs()):
+            self._pulse_job = self._pulse_job_runner = None
+            self.pulse_status_label.setText("Pulse test removed from queue.")
+            self.pulse_summary_label.setText("No result.")
+            self._update_actions()
+
     def on_engine_step_started(self, job_name, step_name):
-        if job_name != self._pulse_job_name:
+        if self._pulse_job is None or job_name != self._pulse_job.name:
             return
         self._pulse_job_active = True
+        self.pulse_abort_btn.setEnabled(True)
         self.pulse_status_label.setText(f"Running — {step_name}")
         self.pulse_status_label.setStyleSheet("")
 
@@ -544,15 +591,11 @@ class GcvManualControlPanel(QGroupBox):
         self.pulse_abort_btn.setEnabled(pours)
         if not running and self._pulse_job_runner is not None and self._pulse_job_active:
             job_runner, self._pulse_job_runner = self._pulse_job_runner, None
-            self._pulse_job_name = None
+            self._pulse_job = None
             self._pulse_job_active = False
+            self._update_actions()
             self.running_changed.emit(False)
             self._on_pulse_test_finished(job_runner)
-        elif not running and self._pulse_job_name is not None and not self._pulse_job_active:
-            # Aborted or refused before OUR step ever started (e.g. still
-            # sitting behind another job in the queue) -- nothing to report,
-            # queuing state stands until it actually runs.
-            pass
 
     def _on_pulse_test_finished(self, job_runner):
         result = job_runner.result
@@ -576,7 +619,8 @@ class GcvManualControlPanel(QGroupBox):
              else f"color: {theme.warning()};"))
 
         pts = result.points
-        lines = [headline, f"{len(pts)} pulse(s) measured."]
+        lines = [f"{job_runner.config.flow_valve}: {headline}",
+                 f"{len(pts)} pulse(s) measured."]
         valid = [p for p in pts if p.delta_torr is not None]
         by_dur = {}
         for p in valid:

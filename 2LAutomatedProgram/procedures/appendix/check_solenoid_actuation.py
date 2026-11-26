@@ -8,7 +8,7 @@ line, manifold, and gas lines afterward.
 Because this appendix ends in a non-default state on purpose, APPENDIX_MAP marks
 it skip_default_state_check_on_failure so its post-check doesn't halt.
 
-CHANGED IN V3: LCV, GCV, and HFGV joined the list, and the supply-valve sweep
+LCV and all three gas-flow branches are on the list. The supply-valve sweep
 covers V1-V8 rather than V1-V6. The supply valves are resolved from the "supply"
 role rather than hardcoded, so adding a valve in the Relay Map tab puts it in
 this check automatically.
@@ -20,7 +20,7 @@ NAME = "Check Solenoid Actuation"
 # reserved watchdog. Supply valves are appended from the "supply" role.
 _SOLENOID_ORDER = [
     "MVV", "VRV", "PVV", "SPTV", "LIPV", "LCV", "N2IV", "MPIV", "MP32",
-    "GIV", "GCV", "HFGV", "MP31",
+    "GIV", "MFGV", "HFGV", "LFGV", "MP31",
 ]
 
 
@@ -37,6 +37,9 @@ def run(hw, ctx, **params):
     ctx.narrate("System will NOT be in default state at finish -- air-flush afterward.")
 
     for label in _SOLENOID_ORDER:
+        if label == "LFGV" and (hw.get(label) is None or hw[label].relay_num is None):
+            ctx.narrate("Skipping LFGV actuation check: no assigned relay.")
+            continue
         _cycle(hw, ctx, label)
     for label in hw.by_role("supply"):
         _cycle(hw, ctx, label)

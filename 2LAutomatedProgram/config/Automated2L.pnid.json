@@ -680,6 +680,26 @@
         "y": 580
       },
       {
+        "id": "pt_lfgv_left",
+        "x": 620,
+        "y": 215
+      },
+      {
+        "id": "pt_lfgv_lport",
+        "x": 678,
+        "y": 215
+      },
+      {
+        "id": "pt_lfgv_rport",
+        "x": 762,
+        "y": 215
+      },
+      {
+        "id": "pt_lfgv_right",
+        "x": 820,
+        "y": 215
+      },
+      {
         "id": "pt_basemuu",
         "x": 678,
         "y": 340
@@ -1280,6 +1300,30 @@
         "id": "ln_basemui",
         "startId": "pt_basemud",
         "endId": "pt_basemuh",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_lfgv_left_riser",
+        "startId": "pt_basemuf",
+        "endId": "pt_lfgv_left",
+        "axisLock": "V"
+      },
+      {
+        "id": "ln_lfgv_in",
+        "startId": "pt_lfgv_left",
+        "endId": "pt_lfgv_lport",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_lfgv_out",
+        "startId": "pt_lfgv_rport",
+        "endId": "pt_lfgv_right",
+        "axisLock": "H"
+      },
+      {
+        "id": "ln_lfgv_right_riser",
+        "startId": "pt_lfgv_right",
+        "endId": "pt_basemuz",
         "axisLock": "V"
       },
       {
@@ -7884,7 +7928,7 @@
         "id": "cmp_basemut",
         "categoryId": "gc_valve_auto_2way",
         "realPartId": null,
-        "tag": "GCV",
+        "tag": "MFGV",
         "position": {
           "x": 720,
           "y": 340
@@ -8042,28 +8086,28 @@
         }
       },
       {
-        "id": "cmp_basemuw",
-        "categoryId": "cat_f1920438-0c80-44d3-9eb8-30f403b31186",
+        "id": "cmp_lfgv",
+        "categoryId": "gc_valve_auto_2way",
         "realPartId": null,
-        "tag": "HFGV",
+        "tag": "LFGV",
         "position": {
           "x": 720,
-          "y": 460
+          "y": 215
         },
         "rotation": 0,
         "connections": [
           {
             "localId": "lPort",
-            "pointId": "pt_basemux"
+            "pointId": "pt_lfgv_lport"
           },
           {
             "localId": "rPort",
-            "pointId": "pt_basemuy"
+            "pointId": "pt_lfgv_rport"
           }
         ],
         "snapshot": {
           "familyName": "Valve",
-          "categoryName": "Motor 2-Way Valve",
+          "categoryName": "Solenoid 2-Way Valve",
           "symbol": {
             "points": {
               "center": {
@@ -8194,7 +8238,168 @@
               {
                 "x": 0,
                 "y": -18,
-                "text": "M",
+                "text": "S",
+                "size": 10
+              }
+            ]
+          },
+          "realPart": null
+        }
+      },
+      {
+        "id": "cmp_basemuw",
+        "categoryId": "gc_valve_auto_2way",
+        "realPartId": null,
+        "tag": "HFGV",
+        "position": {
+          "x": 720,
+          "y": 460
+        },
+        "rotation": 0,
+        "connections": [
+          {
+            "localId": "lPort",
+            "pointId": "pt_basemux"
+          },
+          {
+            "localId": "rPort",
+            "pointId": "pt_basemuy"
+          }
+        ],
+        "snapshot": {
+          "familyName": "Valve",
+          "categoryName": "Solenoid 2-Way Valve",
+          "symbol": {
+            "points": {
+              "center": {
+                "x": 0,
+                "y": 0
+              },
+              "lTop": {
+                "x": -8,
+                "y": -6
+              },
+              "lMid": {
+                "x": -8,
+                "y": 0
+              },
+              "lBot": {
+                "x": -8,
+                "y": 6
+              },
+              "lPort": {
+                "x": -14,
+                "y": 0
+              },
+              "rTop": {
+                "x": 8,
+                "y": 6
+              },
+              "rMid": {
+                "x": 8,
+                "y": 0
+              },
+              "rBot": {
+                "x": 8,
+                "y": -6
+              },
+              "rPort": {
+                "x": 14,
+                "y": 0
+              },
+              "stemTop": {
+                "x": 0,
+                "y": -12
+              },
+              "boxBL": {
+                "x": -8,
+                "y": -12
+              },
+              "boxBR": {
+                "x": 8,
+                "y": -12
+              },
+              "boxTR": {
+                "x": 8,
+                "y": -24
+              },
+              "boxTL": {
+                "x": -8,
+                "y": -24
+              }
+            },
+            "lines": [
+              [
+                "lTop",
+                "lMid"
+              ],
+              [
+                "lMid",
+                "lBot"
+              ],
+              [
+                "lBot",
+                "center"
+              ],
+              [
+                "center",
+                "lTop"
+              ],
+              [
+                "lMid",
+                "lPort"
+              ],
+              [
+                "rTop",
+                "rMid"
+              ],
+              [
+                "rMid",
+                "rBot"
+              ],
+              [
+                "rBot",
+                "center"
+              ],
+              [
+                "center",
+                "rTop"
+              ],
+              [
+                "rMid",
+                "rPort"
+              ],
+              [
+                "center",
+                "stemTop"
+              ],
+              [
+                "boxBL",
+                "boxBR"
+              ],
+              [
+                "boxBR",
+                "boxTR"
+              ],
+              [
+                "boxTR",
+                "boxTL"
+              ],
+              [
+                "boxTL",
+                "boxBL"
+              ]
+            ],
+            "arcs": [],
+            "ports": [
+              "lPort",
+              "rPort"
+            ],
+            "texts": [
+              {
+                "x": 0,
+                "y": -18,
+                "text": "S",
                 "size": 10
               }
             ]

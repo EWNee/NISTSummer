@@ -108,13 +108,13 @@ ACTUATOR_CATEGORIES = frozenset({
     "Vacuum Pump",
 })
 
-# Gap between a symbol's top edge and its tag, for the 8 of 59 components the
-# export carries no tagOffset for (trap 7).
+# Gap between a symbol's top edge and its tag, for components without a
+# tagOffset in the export (trap 7).
 #
 # This is measured from the SYMBOL'S OWN BOUNDS rather than being a fixed
 # offset from its origin. A fixed -32 (which is what this used to be, copied
 # from the reference renderer) is smaller than half the height of a 90-unit
-# valve symbol, so for PVV and GCV -- both tagOffset-less -- the label landed
+# valve symbol, so for PVV and MFGV -- both tagOffset-less -- the label landed
 # on top of the valve it was labelling.
 _TAG_GAP = 14.0
 

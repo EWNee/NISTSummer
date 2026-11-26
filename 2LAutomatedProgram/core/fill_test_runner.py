@@ -1,15 +1,15 @@
 """Runs one fill-to-pressure test: the hardware sequence from Appendix G ("Add
-Gas Reactants"), with the GCV dosing step driven by a swappable FillController
+Gas Reactants"), with the dosing step driven by a swappable FillController
 instead of the naive dose_to_pressure fill.
 
 WHAT GETS ACTUATED, AND WHY. Appendix G's sequence (procedures/appendix/
 add_gas_reactants.py) is: open SPTV, open the supply valve, wait for the
-manifold to fill, open GIV, dose through GCV to target, close GIV, close the
-supply valve, close SPTV. Everything except the dosing step is a fixed,
+manifold to fill, open GIV, dose through MFGV, close GIV, close the supply
+valve, close SPTV. Everything except the dosing step is a fixed,
 uncontested part of getting the gas from its bottle to the chamber -- only the
 dosing step is what this tab exists to compare control schemes for. So this
 runner reproduces that whole sequence, but the closed loop it tunes is scoped
-to GCV alone, exactly as asked: the controller only ever emits a GCV duty
+to one gas-flow valve: the controller only ever emits that valve's duty
 cycle, nothing else.
 
 NOT reproduced here: Appendix G's trailing evacuate_manifold.run(), and its
@@ -21,14 +21,14 @@ left holding gas near the target pressure when a test finishes; only the
 VALVES are returned to default state (which is all core.safety.check_default_
 state actually verifies), matching the model check_default_state already uses.
 
-PWM REALIZATION. GCV is a plain relay-driven solenoid (open/closed only), so a
+PWM REALIZATION. The selected solenoid is open/closed only, so a
 controller's duty cycle is realized as on/off switching within each control
 period rather than one long pulse. `period_sec` is only how often the
 controller recomputes duty; `pwm_switch_sec` is the (much shorter) interval
-GCV actually toggles at inside that period -- e.g. a 2s period with a 0.1s
+the valve actually toggles at inside that period -- e.g. a 2s period with a 0.1s
 switch interval gives ~20 short pulses, not one 2s-wide one. This is what
 makes a fractional duty (PID, Staged) look like a proportional flow rate to
-the manifold: GCV's own switching time (~20ms) is fast enough that the limit
+the manifold: the solenoid's switching time is fast enough that the limit
 on how fine this can go is the manifold's pneumatic response and the
 operator's tolerance for relay wear, not the valve. Bang-bang/Hysteresis are
 unaffected -- they only ever command duty 0 or 1, so there is nothing for
@@ -53,7 +53,7 @@ unchanged; FillSample carries `open_sec`/`cycle_sec` for the trace.
 
 SIMULATED PLANT. On real hardware, the pressure feedback is always
 hw["SPT"].read(). Optionally, a core.fill_plant_sim.SimulatedFillPlant can be
-substituted for that read -- ONLY the reading changes; GCV/GIV/SPTV/supply are
+substituted for that read -- ONLY the reading changes; the valves are
 still actuated for real (or against the SimulatedRelayBackend, if the whole
 app was launched with --simulate), exactly as everywhere else in this codebase.
 This is what makes control-scheme tuning meaningful when --simulate has no real
@@ -96,6 +96,8 @@ from collections import deque
 from dataclasses import dataclass, field
 
 from core.context import AbortedProcedure
+from core.gas_flow import (DEFAULT_GAS_FLOW_VALVE, GAS_FLOW_VALVES,
+                           unclosed_branches, valve_unavailable_reason)
 from core.safety import check_default_state
 
 logger = logging.getLogger(__name__)
@@ -126,6 +128,18 @@ ABSOLUTE_PRESSURE_CEILING_TORR = 450.0
 MIN_SETTLE_SEC = 0.1
 
 
+def require_test_valve(hw, label, supply_label=None):
+    """Validate the branch before any part of a test opens the gas path."""
+    if reason := valve_unavailable_reason(hw, label):
+        raise FillTestError(reason)
+    if supply_label in GAS_FLOW_VALVES:
+        raise FillTestError(f"{supply_label} is a gas flow valve, not a supply valve.")
+    if not_closed := unclosed_branches(hw):
+        raise FillTestError("Close these gas flow valves before starting: " +
+                            ", ".join(not_closed) + ".")
+    return hw[label]
+
+
 class FillTestCeilingBreach(FillTestError):
     """The one fault a FillTestRunner can never be configured around. Distinct
     from FillTestError so callers (see automation code) can latch on this
@@ -139,11 +153,12 @@ class FillTestConfig:
     supply_valve: str                       # e.g. "V6" -- which gas
     target_pressure_torr: float
     period_sec: float = 2.0                 # controller recompute cadence
-    pwm_switch_sec: float = 0.1             # GCV on/off switching interval within a period
+    pwm_switch_sec: float = 0.1             # valve on/off switching interval within a period
     tolerance_torr: float = 0.5             # "at target" band
     settle_periods: int = 3                 # consecutive in-band periods to call it settled
     manifold_fill_wait_sec: float = 5.0     # matches add_gas_reactants' manifold_fill_wait_sec
     timeout_sec: float = 300.0
+    flow_valve: str = DEFAULT_GAS_FLOW_VALVE
 
 
 @dataclass
@@ -180,7 +195,7 @@ class FillTestResult:
 class FillTestRunner:
     def __init__(self, hw, config: FillTestConfig, controller, *, plant=None,
                  time_scale: float = 1.0, skip_waits: bool = False,
-                 log_fn=None, narrate_fn=None, sample_fn=None, gcv_state_fn=None,
+                 log_fn=None, narrate_fn=None, sample_fn=None, valve_state_fn=None,
                  pressure_sample_fn=None, abort_check_fn=None):
         """
         :param hw: the shared Hardware registry (same instance the engine uses).
@@ -200,7 +215,7 @@ class FillTestRunner:
         :param sample_fn: callable(FillSample) -- fired once per period, safe to
                           call from the runner's own thread (the GUI wraps it to
                           marshal onto the Qt thread).
-        :param gcv_state_fn: callable(t, is_on) -- fired on every actual GCV
+        :param valve_state_fn: callable(t, is_on) -- fired on every actual valve
                           relay transition (elevate/default), including each
                           on/off chop within a period's PWM realization -- see
                           `_pulse`. This is the real relay chatter, at
@@ -244,7 +259,7 @@ class FillTestRunner:
         self._log = log_fn or (lambda m: None)
         self._narrate = narrate_fn or (lambda m: None)
         self._sample_fn = sample_fn or (lambda s: None)
-        self._gcv_state_fn = gcv_state_fn or (lambda t, on: None)
+        self._valve_state_fn = valve_state_fn or (lambda t, on: None)
         self._pressure_sample_fn = pressure_sample_fn or (lambda t, p: None)
         self._abort_check_fn = abort_check_fn
         self._abort = threading.Event()
@@ -285,14 +300,14 @@ class FillTestRunner:
             if cfg.target_pressure_torr <= 0:
                 raise FillTestError("Target pressure must be > 0.")
 
+            valve = require_test_valve(hw, cfg.flow_valve, cfg.supply_valve)
             supply = hw[cfg.supply_valve]
-            gcv = hw["GCV"]
             giv = hw["GIV"]
             sptv = hw["SPTV"]
             spt = hw["SPT"]
 
             self._narrate(f"Fill test: {cfg.supply_valve} -> "
-                         f"{cfg.target_pressure_torr:g} Torr via GCV "
+                         f"{cfg.target_pressure_torr:g} Torr via {cfg.flow_valve} "
                          f"({self.controller.name}).")
             sptv.open()
             supply.open()
@@ -302,7 +317,7 @@ class FillTestRunner:
             giv.open()
 
             stopped_reason, reached_target, time_to_target = self._dose_loop(
-                gcv, spt, samples)
+                valve, spt, samples)
 
         except (FillTestAborted, AbortedProcedure):
             # Operator abort: stop touching hardware, full stop -- no
@@ -397,9 +412,9 @@ class FillTestRunner:
                                   time_to_target, error_message)
 
     # -- the control loop, shared by both entry points ------------------------
-    def _dose_loop(self, gcv, spt, samples):
+    def _dose_loop(self, valve, spt, samples):
         """The closed loop itself: reset the controller, then per cycle compute
-        an output, actuate `gcv` for it (PWM or one contiguous pulse), read
+        an output, actuate `valve` for it (PWM or one contiguous pulse), read
         `spt`, and decide whether to stop. Appends to `samples` and returns
         (stopped_reason, reached_target, time_to_target_sec).
 
@@ -410,6 +425,7 @@ class FillTestRunner:
         reached_target = False
         time_to_target = None
 
+        self._check_abort()
         self.controller.reset()
         is_pulse = getattr(self.controller, "output_mode", "duty") == "pulse"
         if is_pulse:
@@ -417,10 +433,11 @@ class FillTestRunner:
                           "controller's own open+settle time; period_sec / "
                           "pwm_switch_sec do not apply.")
         pressure = self._initial_reading(spt)
+        self._check_ceiling(pressure, valve)
         elapsed = 0.0
         settled_count = 0
         none_streak = 0
-        # Plateau detection: GCV can only ADD gas, never remove it, so an
+        # Plateau detection: the dosing valve can only ADD gas, never remove it, so an
         # overshoot past tolerance_torr can never settle by the tight
         # in-band check above -- it would just sit there until timeout_sec
         # (up to 5 minutes) with nothing left to do. Once the valve has
@@ -460,7 +477,7 @@ class FillTestRunner:
                 samples.append(sample)
                 self._sample_fn(sample)
 
-                self._pulse_dose(gcv, open_sec, settle_sec, spt, elapsed)
+                self._pulse_dose(valve, open_sec, settle_sec, spt, elapsed)
 
                 if self.plant is not None:
                     # Wide open for the pulse, shut for the settle -- the
@@ -482,12 +499,12 @@ class FillTestRunner:
                 samples.append(sample)
                 self._sample_fn(sample)
 
-                self._pulse(gcv, duty, cfg.period_sec, cfg.pwm_switch_sec, spt, elapsed)
+                self._pulse(valve, duty, cfg.period_sec, cfg.pwm_switch_sec, spt, elapsed)
 
                 pressure = (self.plant.step(duty, cfg.period_sec) if self.plant is not None
                            else self._read(spt))
                 elapsed += cfg.period_sec
-            self._check_ceiling(pressure, gcv)
+            self._check_ceiling(pressure, valve)
 
             if pressure is not None:
                 error = cfg.target_pressure_torr - pressure
@@ -534,7 +551,7 @@ class FillTestRunner:
         return sensor.read()
 
     # -- valve pulsing -------------------------------------------------------
-    def _pulse(self, gcv, duty, period_sec, switch_sec, spt, period_start):
+    def _pulse(self, valve, duty, period_sec, switch_sec, spt, period_start):
         """Realize one period's duty as repeated short on/off cycles at
         `switch_sec` cadence, rather than a single open/close pulse -- see the
         module docstring's PWM REALIZATION note. duty 0 and 1 have nothing to
@@ -542,20 +559,20 @@ class FillTestRunner:
         `_hold` rather than one long sleep, so they get the same mid-period
         re-reads the fractional case does -- see `_hold`.
 
-        Every actual relay transition is reported to `_gcv_state_fn` with its
+        Every actual relay transition is reported to `_valve_state_fn` with its
         timestamp (seconds since dosing began, `period_start` + offset within
         this period) -- that's the real on/off chatter a duty of e.g. 0.3
         produces, not just "on for the whole period".
         """
         if duty <= 0.0:
-            gcv.default()
-            self._gcv_state_fn(period_start, False)
-            self._hold(period_sec, spt, gcv, period_start)
+            valve.default()
+            self._valve_state_fn(period_start, False)
+            self._hold(period_sec, spt, valve, period_start)
             return
         if duty >= 1.0:
-            gcv.elevate()
-            self._gcv_state_fn(period_start, True)
-            self._hold(period_sec, spt, gcv, period_start)
+            valve.elevate()
+            self._valve_state_fn(period_start, True)
+            self._hold(period_sec, spt, valve, period_start)
             return
 
         switch_sec = min(switch_sec, period_sec) if switch_sec > 0 else period_sec
@@ -565,18 +582,18 @@ class FillTestRunner:
             this_switch = min(switch_sec, remaining)
             on_t = duty * this_switch
             off_t = this_switch - on_t
-            gcv.elevate()
-            self._gcv_state_fn(t_cursor, True)
+            valve.elevate()
+            self._valve_state_fn(t_cursor, True)
             self._interruptible_sleep(on_t / self.time_scale)
-            gcv.default()
-            self._gcv_state_fn(t_cursor + on_t, False)
+            valve.default()
+            self._valve_state_fn(t_cursor + on_t, False)
             self._interruptible_sleep(off_t / self.time_scale)
-            self._mid_read_check(spt, gcv, t_cursor + this_switch)
+            self._mid_read_check(spt, valve, t_cursor + this_switch)
             remaining -= this_switch
             t_cursor += this_switch
 
-    def _pulse_dose(self, gcv, open_sec, settle_sec, spt, cycle_start):
-        """Realize one PULSE-scheme cycle: GCV wide open for `open_sec` in ONE
+    def _pulse_dose(self, valve, open_sec, settle_sec, spt, cycle_start):
+        """Realize one PULSE-scheme cycle: valve wide open for `open_sec` in ONE
         contiguous hold, then closed for `settle_sec`.
 
         The contiguity is the entire point -- see core.fill_control's
@@ -587,18 +604,18 @@ class FillTestRunner:
         switching the valve), so a several-second open pulse is still checked
         against the ceiling at ~0.1s resolution instead of only at cycle end.
 
-        Both the open and the settle edge are reported to `_gcv_state_fn`, so a
+        Both the open and the settle edge are reported to `_valve_state_fn`, so a
         pulse scheme's trace shows one wide ON block per cycle rather than the
         relay chatter a fractional duty produces."""
         if open_sec > 0:
-            gcv.elevate()
-            self._gcv_state_fn(cycle_start, True)
-            self._hold(open_sec, spt, gcv, cycle_start)
-        gcv.default()
-        self._gcv_state_fn(cycle_start + open_sec, False)
-        self._hold(settle_sec, spt, gcv, cycle_start + open_sec)
+            valve.elevate()
+            self._valve_state_fn(cycle_start, True)
+            self._hold(open_sec, spt, valve, cycle_start)
+        valve.default()
+        self._valve_state_fn(cycle_start + open_sec, False)
+        self._hold(settle_sec, spt, valve, cycle_start + open_sec)
 
-    def _hold(self, seconds, spt, gcv, t_start):
+    def _hold(self, seconds, spt, valve, t_start):
         """Sleep `seconds` (time-scaled) without leaving the ceiling unchecked
         -- or the pressure trace un-updated -- for longer than one
         `pwm_switch_sec` slice on real hardware. `t_start` is this hold's own
@@ -609,7 +626,7 @@ class FillTestRunner:
         check_sec = self.config.pwm_switch_sec
         if check_sec <= 0 or self.plant is not None or self.skip_waits:
             self._interruptible_sleep(seconds / self.time_scale)
-            self._mid_read_check(spt, gcv, t_start + seconds)
+            self._mid_read_check(spt, valve, t_start + seconds)
             return
         remaining = seconds
         t = t_start
@@ -617,10 +634,10 @@ class FillTestRunner:
             slice_sec = min(check_sec, remaining)
             self._interruptible_sleep(slice_sec / self.time_scale)
             t += slice_sec
-            self._mid_read_check(spt, gcv, t)
+            self._mid_read_check(spt, valve, t)
             remaining -= slice_sec
 
-    def _mid_read_check(self, spt, gcv, t):
+    def _mid_read_check(self, spt, valve, t):
         """Re-read SPT at `t` (seconds since dosing began), report it to
         `_pressure_sample_fn` for the live chart, and check it against the
         absolute ceiling -- all off ONE read, so a faster-updating pressure
@@ -633,19 +650,20 @@ class FillTestRunner:
             return
         pressure = self._read(spt)
         self._pressure_sample_fn(t, pressure)
-        self._check_ceiling(pressure, gcv)
+        self._check_ceiling(pressure, valve)
 
     # -- safety ceiling ------------------------------------------------------
-    def _check_ceiling(self, pressure, gcv):
+    def _check_ceiling(self, pressure, valve):
         if pressure is not None and pressure > ABSOLUTE_PRESSURE_CEILING_TORR:
+            label = getattr(valve, "label", "dose valve")
             try:
-                gcv.default()
+                valve.default()
             except Exception as e:
-                self._log(f"GCV close FAILED during ceiling breach: {e}")
+                self._log(f"{label} close FAILED during ceiling breach: {e}")
             raise FillTestCeilingBreach(
                 f"SPT read {pressure:g} Torr, above the "
                 f"{ABSOLUTE_PRESSURE_CEILING_TORR:g} Torr absolute ceiling -- "
-                "GCV forced closed. This is a hard fault, not a normal stop.")
+                f"commanded {label} closed. This is a hard fault, not a normal stop.")
 
     # -- timing / abort --------------------------------------------------------
     def _check_abort(self):
@@ -679,7 +697,7 @@ class FillTestRunner:
         """Close every valve this test opened, CONCURRENTLY -- one failure
         must not leave the others open, and one valve's motor travel time
         must not stack onto another's. See Hardware.close_many."""
-        hw.close_many(("GCV", "GIV", supply_label, "SPTV"),
+        hw.close_many((self.config.flow_valve, "GIV", supply_label, "SPTV"),
                      log_fn=lambda m: self._log(f"{m} after fill test"))
 
     # -- result ------------------------------------------------------------
@@ -703,7 +721,7 @@ class FillTestRunner:
 # ---------------------------------------------------------------------------
 @dataclass
 class PulseCharacterizationConfig:
-    """A fixed, caller-given SEQUENCE of GCV open times to test open-loop --
+    """A fixed, caller-given SEQUENCE of valve open times to test open-loop --
     no controller involved. Answers the question a pulse-dose scheme's Kp and
     min_open_sec are tuned against: does the pressure rise per pulse actually
     scale with commanded open time, or does it floor out/go noisy below some
@@ -715,7 +733,8 @@ class PulseCharacterizationConfig:
     settle_sec: float = 3.0                 # wait after each pulse before reading (must let the dose arrive)
     repeats: int = 1                        # repeat the whole duration list this many times, interleaved
     manifold_fill_wait_sec: float = 5.0     # matches add_gas_reactants' manifold_fill_wait_sec
-    pwm_switch_sec: float = 0.1             # mid-hold ceiling re-check cadence; see FillTestRunner._hold
+    pwm_switch_sec: float = 0.1             # mid-hold ceiling re-check cadence for high/low branches
+    flow_valve: str = DEFAULT_GAS_FLOW_VALVE
 
 
 @dataclass
@@ -739,7 +758,7 @@ class PulseCharacterizationResult:
 
 
 class PulseCharacterizationRunner(FillTestRunner):
-    """Open-loop diagnostic, not a control scheme: hold GCV open for each
+    """Open-loop diagnostic, not a control scheme: hold the selected valve open for each
     duration in config.open_secs in turn (no controller in the loop) and
     record the pressure rise each one causes.
 
@@ -754,11 +773,11 @@ class PulseCharacterizationRunner(FillTestRunner):
 
     def __init__(self, hw, config: PulseCharacterizationConfig, *,
                  plant=None, time_scale: float = 1.0, skip_waits: bool = False,
-                 log_fn=None, narrate_fn=None, sample_fn=None, gcv_state_fn=None,
+                 log_fn=None, narrate_fn=None, sample_fn=None, valve_state_fn=None,
                  abort_check_fn=None):
         super().__init__(hw, config, None, plant=plant, time_scale=time_scale,
                          skip_waits=skip_waits, log_fn=log_fn, narrate_fn=narrate_fn,
-                         sample_fn=sample_fn, gcv_state_fn=gcv_state_fn,
+                         sample_fn=sample_fn, valve_state_fn=valve_state_fn,
                          abort_check_fn=abort_check_fn)
 
     def sequence(self):
@@ -786,25 +805,16 @@ class PulseCharacterizationRunner(FillTestRunner):
         plant-or-real-sensor branch."""
         return self._initial_reading(spt)
 
-    def _hold(self, seconds, spt, gcv, t_start):
-        """Overrides FillTestRunner._hold: sleep the full duration WITHOUT
-        the parent's periodic mid-hold ceiling/pressure re-reads (`t_start`
-        is accepted only to keep the override's signature compatible with the
-        parent's -- it's unused here). Pressure is checked only AT PULSE
-        BOUNDARIES here -- once after each pulse completes, in
-        characterize_one_pulse's own _check_ceiling(after, gcv) call below,
-        and again by the caller's between-trial evacuation check
-        (procedures/pulse_characterization_job.py) -- never partway through a
-        single pulse's open or settle wait. A pulse-dose CONTROL SCHEME (the
-        parent's own use of _hold, via pulse_pid/adaptive_pulse) can run for
-        several seconds per cycle and genuinely benefits from a mid-hold
-        safety re-read at that timescale; this class fires short, fixed,
-        caller-chosen durations specifically to characterize the valve
-        itself, where interrupting a pulse partway through would corrupt the
-        very delta-P measurement the pulse exists to produce. Overridden
-        here rather than changed in the parent so pulse-dose control schemes
-        keep their own mid-hold monitoring unchanged."""
-        self._interruptible_sleep(seconds / self.time_scale)
+    def _hold(self, seconds, spt, valve, t_start):
+        """Keep legacy boundary-only sampling for MFGV characterization.
+
+        For HFGV and LFGV retain the regular mid-hold ceiling checks; don't
+        assume these different flow paths behave like the original valve.
+        """
+        if self.config.flow_valve == DEFAULT_GAS_FLOW_VALVE:
+            self._interruptible_sleep(seconds / self.time_scale)
+        else:
+            super()._hold(seconds, spt, valve, t_start)
 
     # -- the run ---------------------------------------------------------------
     def run(self) -> PulseCharacterizationResult:
@@ -834,14 +844,14 @@ class PulseCharacterizationRunner(FillTestRunner):
             if not cfg.open_secs:
                 raise FillTestError("No pulse durations to test.")
 
+            valve = require_test_valve(hw, cfg.flow_valve, cfg.supply_valve)
             supply = hw[cfg.supply_valve]
-            gcv = hw["GCV"]
             giv = hw["GIV"]
             sptv = hw["SPTV"]
             spt = hw["SPT"]
 
             n = len(cfg.open_secs) * max(1, cfg.repeats)
-            self._narrate(f"Pulse characterization: {cfg.supply_valve} -> GCV, "
+            self._narrate(f"Pulse characterization: {cfg.supply_valve} -> {cfg.flow_valve}, "
                          f"{n} pulse(s).")
             sptv.open()
             supply.open()
@@ -850,7 +860,7 @@ class PulseCharacterizationRunner(FillTestRunner):
             self._check_abort()
             giv.open()
 
-            stopped_reason = self._characterize_loop(gcv, spt, points)
+            stopped_reason = self._characterize_loop(valve, spt, points)
 
         except (FillTestAborted, AbortedProcedure):
             # Operator abort: stop touching hardware, full stop -- no
@@ -910,17 +920,17 @@ class PulseCharacterizationRunner(FillTestRunner):
             points=points, stopped_reason=stopped_reason, error_message=error_message)
 
     # -- the loop itself, shared by both entry points --------------------------
-    def _characterize_loop(self, gcv, spt, points):
+    def _characterize_loop(self, valve, spt, points):
         elapsed = 0.0
         for open_sec in self.sequence():
-            point = self.characterize_one_pulse(gcv, spt, open_sec, elapsed)
+            point = self.characterize_one_pulse(valve, spt, open_sec, elapsed)
             points.append(point)
             self._sample_fn(point)
             elapsed += self.cycle_sec(open_sec)
         return "completed"
 
     # -- one pulse, extracted so a caller can drive the sweep pulse-at-a-time --
-    def characterize_one_pulse(self, gcv, spt, open_sec,
+    def characterize_one_pulse(self, valve, spt, open_sec,
                                elapsed) -> PulseCharacterizationPoint:
         """Fire ONE pulse of `open_sec` and measure the resulting delta-P:
         the actuation/measurement guts _characterize_loop's per-pulse body
@@ -933,8 +943,9 @@ class PulseCharacterizationRunner(FillTestRunner):
         self._check_abort()
         settle_sec = max(MIN_SETTLE_SEC, self.config.settle_sec)
         before = self.current_pressure(spt)
+        self._check_ceiling(before, valve)
 
-        self._pulse_dose(gcv, open_sec, settle_sec, spt, elapsed)
+        self._pulse_dose(valve, open_sec, settle_sec, spt, elapsed)
 
         if self.plant is not None:
             if open_sec > 0:
@@ -942,7 +953,7 @@ class PulseCharacterizationRunner(FillTestRunner):
             after = self.plant.step(0.0, settle_sec)
         else:
             after = self._read(spt)
-        self._check_ceiling(after, gcv)
+        self._check_ceiling(after, valve)
 
         delta = (after - before) if (before is not None and after is not None) else None
         return PulseCharacterizationPoint(

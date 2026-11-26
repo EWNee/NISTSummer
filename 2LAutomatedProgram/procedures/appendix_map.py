@@ -108,7 +108,7 @@ APPENDIX_MAP: dict[str, AppendixEntry] = {
                        param_hint="target_pressure_torr=<Torr>"),
     "G": AppendixEntry("G", "Add Gas Reactants", add_gas_reactants,
                        estimate_fn=_sum("add_gas_reactants", "manifold_fill_wait_sec"),
-                       param_hint="gas_valve=V1..V8,target_pressure_torr=<Torr>"),
+                       param_hint="gas_valve=V1..V8,target_pressure_torr=<Torr>,flow_valve=MFGV"),
     "H": AppendixEntry("H", "Evacuate Manifold", evacuate_manifold,
                        estimate_fn=_sum("evacuate_manifold", "mvv_evac_sec",
                                         "vrv_relief_duration_sec")),

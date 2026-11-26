@@ -1,11 +1,13 @@
 """GUI entrypoint for the automated 2L chamber control program.
 
-    python main.py             # live hardware
-    python main.py --simulate  # simulated hardware, no rig, no serial/camera
+    python main.py             # live hardware (default); toggle Virtual mode in the GUI
+    python main.py --simulate  # optional shortcut to start virtual, no rig/serial/camera
 
 Acquires the shared hardware lock so it can't run at the same time as
 2LManualProgram/control_gui.py (which would corrupt relay state). In --simulate
-mode the lock is skipped (no real hardware is touched).
+mode the lock is skipped (no real hardware is touched). The GUI can switch modes
+while idle by closing the old stack and rebuilding the window; modes never share
+hardware objects or replay actuator states.
 """
 
 from __future__ import annotations
@@ -27,24 +29,44 @@ def main():
 
     app = QApplication(sys.argv)
 
-    lock = None
-    if not args.simulate:
-        from hardware.instance_lock import HardwareLock, HardwareBusyError
+    from gui.main_window import MainWindow
+    from hardware.instance_lock import HardwareLock, HardwareBusyError
+
+    simulate = args.simulate  # live remains the default on every normal launch
+    switching = False
+    geometry = None
+    while True:
+        lock = None
         try:
-            lock = HardwareLock().acquire()
-        except HardwareBusyError as e:
-            QMessageBox.critical(None, "Hardware in use", str(e))
+            if not simulate:
+                lock = HardwareLock().acquire()
+            window = MainWindow(simulate=simulate)
+        except Exception as e:
+            if lock is not None:
+                lock.release()
+            title = "Hardware in use" if isinstance(e, HardwareBusyError) else "Could not start hardware"
+            QMessageBox.critical(None, title, str(e))
+            if switching and not simulate:
+                # A failed attempt to enter live mode must not leave the UI live.
+                simulate = True
+                continue
             return 1
 
-    from gui.main_window import MainWindow
-    window = MainWindow(simulate=args.simulate)
-    window.show()
-
-    try:
-        return app.exec()
-    finally:
-        if lock is not None:
-            lock.release()
+        if geometry is not None:
+            window.restoreGeometry(geometry)
+        window.show()
+        try:
+            result = app.exec()
+        finally:
+            if lock is not None:
+                lock.release()
+        requested = window.requested_simulate
+        geometry = window.saveGeometry()
+        window.deleteLater()
+        if requested is None:
+            return result
+        simulate = requested
+        switching = True
 
 
 if __name__ == "__main__":
