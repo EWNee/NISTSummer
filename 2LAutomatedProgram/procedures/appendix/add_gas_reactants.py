@@ -57,7 +57,8 @@ def run(hw, ctx, *, gas_valve=None, target_pressure_torr=None,
     final = sensing.wait_until_steady(ctx, spt, t["steady_threshold_torr_per_min"],
                                       t["log_interval_sec"])
     leak_rate = sensing.measure_leak_rate(ctx, spt, t["log_interval_sec"])
-    ctx.log(f"{gas_valve} final pressure: {final} Torr, leak rate: {leak_rate} Torr/min")
+    if not ctx.paced_walkthrough:
+        ctx.log(f"{gas_valve} final pressure: {final} Torr, leak rate: {leak_rate} Torr/min")
 
     hw["SPTV"].close()
     evacuate_manifold.run(hw, ctx)

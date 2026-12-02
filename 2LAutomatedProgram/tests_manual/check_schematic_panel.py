@@ -87,6 +87,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -518,7 +519,8 @@ def check_button_grid():
     this one starts from a resting rig.
     """
     print("button grid")
-    hardware = _hardware()
+    backend = _FakeBackend()
+    hardware = Hardware(backend)  # use the rig's configured relay map
     controller = actuation.ActuationController(hardware)
     grid = ManualControlPanel(hardware, controller=controller)
     schematic = SchematicControlPanel(hardware, controller=controller)
@@ -594,9 +596,30 @@ def check_button_grid():
     check("unlocking re-enables configured buttons only",
           all(b.isEnabled() == controller.is_configured(label)
               for label, b in grid._buttons.items()))
-    check("unassigned LFGV cannot be actuated from either control",
-          not grid._buttons["LFGV"].isEnabled()
-          and "No assigned relay" in schematic._chips["LFGV"].toolTip())
+    check("LFGV is enabled in the grid and displayed as relay 22 on the schematic",
+          grid._buttons["LFGV"].isEnabled()
+          and "relay 22" in schematic._chips["LFGV"].toolTip())
+
+    def settle_click():
+        deadline = time.monotonic() + 2.0
+        while controller.is_running and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.005)
+        repaint()
+
+    grid._buttons["LFGV"].click()
+    settle_click()
+    check("the grid opens LFGV on relay 22 and both views show it open",
+          backend.calls == [(22, True)] and hardware["LFGV"].is_elevated
+          and button_color("LFGV") == chip_color("LFGV") == green,
+          f"relay writes: {backend.calls}")
+
+    schematic._on_chip_clicked("LFGV")
+    settle_click()
+    check("the schematic closes LFGV on relay 22 and both views show it closed",
+          backend.calls == [(22, True), (22, False)] and not hardware["LFGV"].is_elevated
+          and button_color("LFGV") == chip_color("LFGV") == grey,
+          f"relay writes: {backend.calls}")
 
 
 # -- flashing, end to end ----------------------------------------------------
@@ -1074,8 +1097,7 @@ def check_flow_mixing_loop(network):
 
 
 # -- travel and acknowledgement ----------------------------------------------
-# Long enough that a solve landing "immediately after" the write is reliably
-# inside the window, short enough not to pad the run. The bench uses 15 s.
+# Short wall-clock travel for tests that exercise the real actuation worker.
 _FLOW_TRAVEL_SEC = 0.4
 
 
@@ -1085,31 +1107,30 @@ class _SkipWaitsContext:
     skip_waits = True
 
 
-def _travel_hardware(*, connected=True, travel_sec=_FLOW_TRAVEL_SEC, ctx=None):
-    hardware = Hardware(_FakeBackend(connected),
-                        timings={"global": {"motor_valve_open_sec": travel_sec,
-                                            "motor_valve_close_sec": travel_sec}})
-    if ctx is not None:
-        hardware.bind_context(ctx)
-    return hardware
+def _travel_hardware(*, connected=True, travel_sec=_FLOW_TRAVEL_SEC):
+    return Hardware(_FakeBackend(connected),
+                    timings={"global": {"motor_valve_open_sec": travel_sec,
+                                        "motor_valve_close_sec": travel_sec}})
 
 
-def check_flow_travel(network):
-    """The flow model must follow the BALL, not the relay write.
+class _TravelClock:
+    def __init__(self):
+        self.now = 0.0
 
-    Everything here goes through AC._send rather than poking `_elevated`,
-    because the travel window is started by the write and there is nothing to
-    check otherwise.
+    def monotonic(self):
+        return self.now
 
-    Of `fill = (V2, HFGV, GIV)`, only GIV is genuinely travel-aware in this
-    fixture: V2 and HFGV are both configured as `solenoid` (zero
-    travel), which `Hardware`'s default `apply_overrides=True` picks up the
-    same way the real GUI does. So V2 and HFGV are credited the instant they
-    are sent, and -- since a single supply now fills whatever it reaches, see
-    DEAD VOLUMES in gui/pnid_flow.py -- they light their own reach (through to
-    MP31's stub) unconditionally of GIV. `chamber_reached` isolates the one
-    thing this function is actually about: whether GAS HAS REACHED THE
-    CHAMBER, which is gated by GIV alone and is the travel-aware half.
+    def advance(self, seconds):
+        self.now += seconds
+
+
+@patch("hardware.components.time", new_callable=_TravelClock)
+def check_flow_travel(network, clock):
+    """Check valve travel against the rig's configured types and timings.
+
+    AC._send starts each travel window while the fake backend records the
+    relay write. Advance only the component clock: no valve settings change
+    and the test never needs to wait for a motor-ball valve in real time.
     """
     print("flow travel")
 
@@ -1121,79 +1142,76 @@ def check_flow_travel(network):
         state = network.solve(hardware)
         return "GIV" in state.components and network.chamber in state.segments
 
-    def settle():
-        time.sleep(_FLOW_TRAVEL_SEC + 0.15)
+    supply_branch = {"V2", "HFGV"}
+    fill = supply_branch | {"GIV"}
+    hardware = _flow_hardware()
+    v2, hfgv, giv = (hardware[label] for label in ("V2", "HFGV", "GIV"))
+    check("the rig uses motor-ball V2 and GIV, and solenoid HFGV",
+          (v2.valve_type, giv.valve_type, hfgv.valve_type)
+          == ("motor_ball", "motor_ball", "solenoid"))
 
-    fill = ("V2", "HFGV", "GIV")
-
-    hardware = _travel_hardware()
-    for label in fill:
-        hardware[label]._send(True)
-    check("V2 and HFGV, both zero-travel here, carry immediately",
-          {"V2", "HFGV"} <= carrying(hardware), f"got {sorted(carrying(hardware))}")
-    check("...but GIV's own travel keeps the CHAMBER unreached so far",
-          not chamber_reached(hardware))
-    check("the commanded latch has ALREADY flipped, which is the whole point",
-          all(hardware[label].is_elevated for label in fill))
-    settle()
-    check("once GIV's open travel elapses the chamber is reached",
-          chamber_reached(hardware))
-    check("...and the whole fill path is carrying", set(fill) <= carrying(hardware),
+    v2_open_at = clock.monotonic() + v2.open_delay_sec
+    v2._send(True)
+    hfgv._send(True)
+    check("HFGV opens immediately even though motor-ball V2 is still traveling",
+          hfgv.flow_position is True and v2.is_elevated and v2.flow_position is False)
+    clock.advance(v2.open_delay_sec / 2)
+    check("no downstream flow is shown while V2 is opening",
+          not (fill & carrying(hardware)) and not chamber_reached(hardware),
+          f"got {sorted(carrying(hardware))}")
+    clock.now = v2_open_at
+    check("once V2 opens, the upstream branch lights without reaching the chamber",
+          supply_branch <= carrying(hardware) and not chamber_reached(hardware),
           f"got {sorted(carrying(hardware))}")
 
-    # The dangerous direction. Blanking here would draw "isolated" over a line
-    # that is still passing gas for another fifteen seconds.
-    hardware["GIV"]._send(False)
-    check("a valve mid-close is still carrying flow", set(fill) <= carrying(hardware),
-          f"got {sorted(carrying(hardware))}")
-    settle()
-    check("the CHAMBER goes dark once GIV's close travel elapses",
-          not chamber_reached(hardware))
-    check("...though V2 and HFGV still carry on their own reach",
-          {"V2", "HFGV"} <= carrying(hardware), f"got {sorted(carrying(hardware))}")
+    giv_open_at = clock.monotonic() + giv.open_delay_sec
+    giv._send(True)
+    clock.advance(giv.open_delay_sec / 2)
+    check("while GIV opens, the upstream branch stays lit but the chamber stays dark",
+          giv.is_elevated and supply_branch <= carrying(hardware) and not chamber_reached(hardware))
+    clock.now = giv_open_at
+    check("once GIV opens, the entire path carries flow to the chamber",
+          fill <= carrying(hardware) and chamber_reached(hardware))
 
-    # Reversal, which the panel deliberately allows (see gui/actuation.py). A
-    # part-open ball driven back open never stops passing gas...
-    hardware = _travel_hardware()
-    for label in fill:
-        hardware[label]._send(True)
-    settle()
-    hardware["GIV"]._send(False)
-    hardware["GIV"]._send(True)
-    check("a valve reversed mid-close never stops carrying",
-          set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
-    settle()
-    check("...and is still carrying after the reversal's own travel",
-          set(fill) <= carrying(hardware), f"got {sorted(carrying(hardware))}")
+    giv_close_at = clock.monotonic() + giv.close_delay_sec
+    giv._send(False)
+    clock.advance(giv.close_delay_sec / 2)
+    check("while GIV closes, flow to the chamber is still shown",
+          not giv.is_elevated and fill <= carrying(hardware) and chamber_reached(hardware))
+    clock.now = giv_close_at
+    check("once GIV closes, only the upstream branch remains lit",
+          supply_branch <= carrying(hardware) and not chamber_reached(hardware))
 
-    # ...and the mirror image: one reversed mid-open was never credited, and
-    # must not become credited by the abandoned open's deadline passing. V2
-    # and HFGV are open and settled throughout -- that is real, not the thing
-    # under test -- so the assertion is narrowed to the chamber, which is the
-    # one connection GIV's own travel actually gates.
-    hardware = _travel_hardware()
-    for label in ("V2", "HFGV"):
-        hardware[label]._send(True)
-    settle()
-    hardware["GIV"]._send(True)
-    hardware["GIV"]._send(False)
-    check("a valve reversed mid-open never reaches the chamber",
-          not chamber_reached(hardware))
-    settle()
-    check("...and no stale deadline turns it on later",
-          not chamber_reached(hardware))
+    # Keep the real supply branch open to isolate the two reversals at GIV.
+    giv._send(True)
+    clock.advance(giv.open_delay_sec)
+    giv._send(False)
+    clock.advance(giv.close_delay_sec / 2)
+    giv._send(True)
+    check("GIV reversed mid-close never stops carrying flow to the chamber",
+          fill <= carrying(hardware) and chamber_reached(hardware))
+    clock.advance(max(giv.open_delay_sec, giv.close_delay_sec))
+    check("...and stays open after both the abandoned and new deadlines",
+          fill <= carrying(hardware) and chamber_reached(hardware))
 
-    # Solenoids and three-ways have no travel, so they must behave as before.
-    hardware = _travel_hardware()
+    giv._send(False)
+    clock.advance(giv.close_delay_sec)
+    giv._send(True)
+    clock.advance(giv.open_delay_sec / 2)
+    giv._send(False)
+    check("GIV reversed mid-open never reaches the chamber", not chamber_reached(hardware))
+    clock.advance(max(giv.open_delay_sec, giv.close_delay_sec))
+    check("...and no stale deadline turns it on later", not chamber_reached(hardware))
+
     check("three-way valves have no travel time to wait out",
           all(hardware[label].open_delay_sec == 0 for label in ("MP31", "MP32")))
 
-    # A soft/simulated run fast-forwards every wait; a schematic that insisted
-    # on the real window would sit dark through the whole run.
-    hardware = _travel_hardware(ctx=_SkipWaitsContext())
-    for label in fill:
+    # Explicit skip_waits mode is still an instant transition with the rig config.
+    hardware = _flow_hardware()
+    hardware.bind_context(_SkipWaitsContext())
+    for label in ("V2", "HFGV", "GIV"):
         hardware[label]._send(True)
-    check("skip_waits mode credits flow immediately", set(fill) <= carrying(hardware),
+    check("skip_waits mode credits flow immediately", fill <= carrying(hardware),
           f"got {sorted(carrying(hardware))}")
 
 

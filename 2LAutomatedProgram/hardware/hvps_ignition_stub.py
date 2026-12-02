@@ -366,6 +366,25 @@ class IgnitionSystem:
         leave it None to use the configured value. `tag` names the saved CSV
         (data/dpt/<tag>_<timestamp>.csv) -- pass e.g. f"trial{trial+1}" for a
         multi-trial run."""
+        ctx = self._ctx
+        if self._simulate and ctx is not None and ctx.paced_walkthrough:
+            # Rehearse the two configured waits and relay state changes without
+            # arming even the synthetic pressure recorder or producing a trace.
+            pulse = ctx.timings.get("ignition_circuit", {}).get(
+                "discharge_pulse_ms", self._config.discharge_pulse_ms)
+            head_start = daq_head_start_ms
+            if head_start is None:
+                head_start = ctx.timings.get("ignition_post_ignition", {}).get(
+                    "daq_head_start_ms", self._config.daq_head_start_ms)
+            self._log("[VIRTUAL] Rehearsing ignition timing; no pressure capture.")
+            ctx.sleep(head_start / 1000.0)
+            self._set_relay(True)
+            try:
+                ctx.sleep(pulse / 1000.0)
+            finally:
+                self._set_relay(False)
+            return None
+
         self._log(f"Firing ignition spark ({self._config.discharge_pulse_ms:g} ms pulse).")
         if daq_head_start_ms is not None:
             saved = self._config.daq_head_start_ms

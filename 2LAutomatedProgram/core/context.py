@@ -59,6 +59,7 @@ class RunContext:
         self.timings = timings or {}
         self.simulate = simulate
         self.skip_waits = skip_waits
+        self.walkthrough_speed = None  # set only for the duration of a paced sweep job
         self.ignition = ignition
         self.dpt_recorder = dpt_recorder
         self.ignition_table = ignition_table
@@ -117,13 +118,21 @@ class RunContext:
                 raise AbortedProcedure(f"Aborted while waiting on prompt: {message}")
 
     # -- timing --------------------------------------------------------------
+    @property
+    def paced_walkthrough(self):
+        return self.simulate and self.walkthrough_speed is not None
+
+    def wall_seconds(self, seconds):
+        """Convert configured procedure time to wall time for a virtual sweep."""
+        return seconds / self.walkthrough_speed if self.paced_walkthrough else seconds
+
     def sleep(self, seconds):
         """Interruptible sleep. In skip_waits mode returns immediately. Raises
         AbortedProcedure if aborted mid-wait."""
         self.check_abort()
         if self.skip_waits or seconds <= 0:
             return
-        deadline = time.monotonic() + seconds
+        deadline = time.monotonic() + self.wall_seconds(seconds)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

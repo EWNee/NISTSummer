@@ -484,6 +484,10 @@ class MainWindow(QMainWindow):
             self.mixing_volume.on_engine_step_started)
         self.bridge.step_started.connect(self.gas_flow_duty.on_engine_step_started)
         self.bridge.step_finished.connect(self.job_queue.on_step_finished)
+        self.bridge.job_status.connect(self.sweep_builder.on_job_status)
+        self.bridge.queue_halted_changed.connect(self.sweep_builder.on_queue_halted_changed)
+        self.sweep_builder.open_run_controls.connect(
+            lambda: self.tabs.setCurrentIndex(_TAB_CONTROL_CENTER))
         self.bridge.queue_changed.connect(self.job_queue.refresh_queue)
         self.bridge.queue_changed.connect(self.fill_test.on_engine_queue_changed)
         self.bridge.queue_changed.connect(self.gas_flow_duty.on_engine_queue_changed)

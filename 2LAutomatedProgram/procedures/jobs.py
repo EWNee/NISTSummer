@@ -14,8 +14,10 @@ subprocess with its own status and ETA.
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass, field
 
+from core.context import merge_timings
 from core.gas_flow import DEFAULT_GAS_FLOW_VALVE
 from procedures.appendix_map import APPENDIX_MAP
 
@@ -48,8 +50,16 @@ class Job:
     timing_overrides: dict = field(default_factory=dict)   # flat "section.key" -> value;
                                                               # see core.context.merge_timings
 
+    walkthrough_speed: float | None = None  # virtual sweep only; 1.0 preserves wall time
+
+    def __post_init__(self):
+        speed = self.walkthrough_speed
+        if speed is not None and (not math.isfinite(speed) or speed <= 0):
+            raise ValueError("Walkthrough speed must be finite and positive.")
+
     def estimate_sec(self, timings) -> float:
-        return sum(s.estimate_sec(timings) for s in self.steps)
+        timings = merge_timings(timings, self.timing_overrides) if self.timing_overrides else timings
+        return sum(s.estimate_sec(timings) for s in self.steps) / (self.walkthrough_speed or 1.0)
 
 
 def appendix_step(letter, name=None, **params) -> StepSpec:
@@ -103,7 +113,7 @@ class RecipeParams:
         }
 
 
-def build_experiment_job(params: RecipeParams, *, name=None) -> Job:
+def build_experiment_job(params: RecipeParams, *, name=None, walkthrough_speed=None) -> Job:
     """Compose Filling Chamber -> Ignition/Post-Ignition (xN trials) into a flat
     Job. Startup Sequence and End Sequence are their own master phases, queued
     from the Procedures tab (gui/procedures_panel.py) -- they bracket a session,
@@ -122,5 +132,5 @@ def build_experiment_job(params: RecipeParams, *, name=None) -> Job:
         steps += ignition_post_ignition.build_steps(params, trial=trial)
 
     job = Job(name=name or "Experiment", steps=steps, params=params.as_recipe_dict(),
-             timing_overrides=params.timing_overrides)
+             timing_overrides=params.timing_overrides, walkthrough_speed=walkthrough_speed)
     return job

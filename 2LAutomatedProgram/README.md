@@ -401,6 +401,17 @@ N2 on whichever valves hold the `oxidizer_o2` / `oxidizer_n2` roles (V5 / V6
 by default), water → liquid (LIPV). **Queue** turns each row into an
 ordinary experiment job; nothing is queued until you press it.
 
+In **Virtual mode**, the same tab shows a **Virtual walkthrough** panel. The
+speed (default **10×**, range **1×–100×**) and timing overrides are captured
+when you press **Queue**. At **1×** the waits run for their full configured
+duration; at **10×**, a 60-second wait takes 6 seconds. Motor-valve travel,
+the first stabilization interval and leak-check window, and the configured
+ignition waits are included. Pressure thresholds, closed-loop dosing, and
+pressure capture are skipped: the walkthrough does not simulate pressure or
+produce measurements. The panel shows the current step, any pause, and the
+outcome even after the job leaves the queue. Use **Open Control Center** to
+see the terminal, respond to a pause, or abort.
+
 **γ (the stoichiometric O2 demand per mole of fuel) lives in
 `config/fuels_gamma.csv`** — one row per fuel (name, chemical name, numH,
 numF, gamma, MW), seeded from `gamma_refrigerants.xlsx`. Edit it right in
@@ -1350,8 +1361,8 @@ scaffolding:
   `SimulatedRelayBackend`, temporary configuration, static injected sensor
   readings, and the synthetic first-order-lag fill plant
   (`core/fill_plant_sim.py`). The plant's config box appears on Fill Testing
-  only in virtual mode; it does not model pressure dynamics for the
-  automated sweep, whose sensor waits and dosing remain bypassed.
+  only in virtual mode. The automated sweep is a separate paced walkthrough:
+  it keeps configured delays but does not model pressure dynamics or dose.
   Worth keeping for training and off-rig development, but the final product
   could hide or drop it.
 - **Fill Testing tab.** A tuning scratchpad: once a fill scheme is settled

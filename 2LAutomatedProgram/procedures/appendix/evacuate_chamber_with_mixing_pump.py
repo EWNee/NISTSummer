@@ -45,7 +45,10 @@ def run(hw, ctx, **params):
     hw["VRV"].close()
     hw["VP"].off()
 
-    ctx.log(f"Chamber vacuum condition: {vacuum} Torr")
+    if ctx.paced_walkthrough:
+        ctx.log("[VIRTUAL] No chamber vacuum measurement was taken.")
+    else:
+        ctx.log(f"Chamber vacuum condition: {vacuum} Torr")
 
     low_enough = ctx.simulate or (vacuum is not None and vacuum < vacuum_target_torr)
     hw["SPTV"].close()

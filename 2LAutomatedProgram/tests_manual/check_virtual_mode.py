@@ -11,8 +11,10 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -65,6 +67,121 @@ class VirtualModeChecks(unittest.TestCase):
         live_timings = (_ROOT / "config" / "timings.yaml").read_bytes()
         w._stack.timings_path.write_text("virtual edit", encoding="utf-8")
         self.assertEqual((_ROOT / "config" / "timings.yaml").read_bytes(), live_timings)
+
+    def _preview_walkthrough(self, points=1):
+        w = self.window
+        w.tabs.setCurrentIndex(1)
+        panel = w.sweep_builder
+        fuel = next(row for row in panel._fuel_rows if row.valve == "V2")
+        fuel.combo.setCurrentText("METHANE")
+        fuel.frac.setValue(1.0)
+        panel.phi_steps.setValue(points)
+        panel.p_steps.setValue(1)
+        panel.preview_btn.click()
+        self.assertEqual(panel.table.rowCount(), points)
+        return panel
+
+    def _wait_until(self, predicate, timeout=8):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if predicate():
+                return
+            time.sleep(0.005)
+        self.fail(f"Walkthrough did not reach expected state: "
+                  f"{self.window.sweep_builder.walkthrough_status.text()}")
+
+    def test_walkthrough_paces_queued_overrides_without_reading_pressure(self):
+        w = self.window
+        panel = self._preview_walkthrough()
+        panel.walkthrough_speed.setValue(20.0)
+        fields = w.timing_overrides._fields
+        # Change timings AFTER Preview. Only the queued values should be used.
+        for (_, key), (field, _) in fields.items():
+            if key.endswith(("duration_sec", "settle_sec", "purge_sec", "evac_sec",
+                             "fill_wait_sec", "log_interval_sec")):
+                field.setText("0")
+        fields["evacuate_chamber_with_mixing_pump", "mp32_settle_sec"][0].setText("3")
+        fields["add_gas_reactants", "log_interval_sec"][0].setText("1")
+        fields["global", "motor_valve_open_sec"][0].setText("1")
+        fields["global", "motor_valve_close_sec"][0].setText("2")
+        fields["ignition_post_ignition", "daq_head_start_ms"][0].setText("200")
+        fields["ignition_circuit", "discharge_pulse_ms"][0].setText("400")
+        ctx = w.engine.ctx
+        events = []
+        w.engine.on_job_status.append(lambda _, state, detail: events.append((state, detail)))
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.Ok), \
+             patch.object(ctx, "sleep", wraps=ctx.sleep) as sleeps, \
+             patch.object(ctx, "pause_for_actuation", wraps=ctx.pause_for_actuation) as travel, \
+             patch.object(w.hw["SPT"], "read", side_effect=AssertionError("pressure read")) as read, \
+             patch.object(w._stack.dpt_recorder, "arm", side_effect=AssertionError("DPT arm")) as arm:
+            start = time.monotonic()
+            panel.queue_btn.click()
+            panel.walkthrough_speed.setValue(1.0)  # changing the form doesn't alter queued jobs
+            self._wait_until(lambda: panel.walkthrough_status.text().startswith("Running"))
+            self.assertIn("20×", panel.walkthrough_status.text())
+            self._wait_until(lambda: panel.walkthrough_status.text().startswith("Complete"))
+            self.assertGreaterEqual(time.monotonic() - start, 0.15)  # 3 s settle / 20×
+            self.assertIn(0.05, [call.args[0] for call in travel.call_args_list])
+            self.assertIn(0.1, [call.args[0] for call in travel.call_args_list])
+            delays = [call.args[0] for call in sleeps.call_args_list]
+            self.assertIn(3, delays)
+            self.assertGreaterEqual(delays.count(1), 9)  # 2 settles + leak window per gas
+            self.assertIn(0.2, delays)  # ignition head start
+            self.assertIn(0.4, delays)  # ignition pulse
+            read.assert_not_called()
+            arm.assert_not_called()
+        self.assertEqual(sum(state == "running" for state, _ in events), 12)
+        self.assertFalse(w.engine.queued_jobs())
+        self.assertEqual(w.hub.read("mensor"), 760.0)  # no simulated pressure changes
+        self.assertIsNone(ctx.walkthrough_speed)
+        self.assertTrue(ctx.skip_waits)  # unrelated virtual actions unchanged
+
+    def test_walkthrough_abort_interrupts_a_long_configured_wait(self):
+        w = self.window
+        panel = self._preview_walkthrough()
+        panel.walkthrough_speed.setValue(1.0)
+        fields = w.timing_overrides._fields
+        fields["global", "motor_valve_open_sec"][0].setText("0")
+        fields["evacuate_chamber_with_mixing_pump", "mp32_settle_sec"][0].setText("300")
+        ctx = w.engine.ctx
+        entered_wait = Event()
+        sleep = ctx.sleep
+
+        def mark_sleep(seconds):
+            if seconds == 300:
+                entered_wait.set()
+            sleep(seconds)
+
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.Ok), \
+             patch.object(ctx, "sleep", side_effect=mark_sleep):
+            panel.queue_btn.click()
+            self._wait_until(lambda: entered_wait.is_set()
+                             and "1×" in panel.walkthrough_status.text(), timeout=2)
+            w.engine.abort_current_subprocess()
+            self._wait_until(lambda: "1 stopped" in panel.walkthrough_status.text(), timeout=2)
+        self.assertFalse(w.engine.is_running)
+        self.assertTrue(ctx.skip_waits)
+
+    def test_walkthrough_shows_pause_and_stopped_jobs(self):
+        w = self.window
+        panel = self._preview_walkthrough(points=2)
+        w.hw["MFGV"].open()  # non-default state blocks the first step
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.Ok):
+            panel.queue_btn.click()
+        self._wait_until(lambda: "Default-state check failed" in panel.walkthrough_status.text())
+        self.assertTrue(panel.walkthrough_status.text().startswith("Paused"))
+        self.assertIn("MFGV", panel.walkthrough_status.text())
+        self.assertEqual(w.tabs.currentWidget().widget(), panel)
+        panel.walkthrough_controls_btn.click()
+        self.assertEqual(w.tabs.currentIndex(), 0)
+        w.engine.abort_current_subprocess()
+        self._wait_until(lambda: "queue halted" in panel.walkthrough_status.text())
+        self.assertIn("1 stopped", panel.walkthrough_status.text())
+        remaining, = w.engine.queued_jobs()
+        w.engine.remove_job(remaining.id)
+        self._wait_until(lambda: panel.walkthrough_status.text().startswith("Finished"))
+        self.assertIn("1 removed", panel.walkthrough_status.text())
 
     def test_switch_disabled_for_queue_and_workers(self):
         w = self.window

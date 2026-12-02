@@ -298,8 +298,7 @@ class ActuationController(QObject):
                 # view can decide between flashing and solid yellow.
                 connected = component._send(elevate)
                 self._busy_connected[label] = connected
-                wait = component.open_delay_sec if elevate else component.close_delay_sec
-                component._actuation_wait(wait)
+                component._actuation_wait(elevate)
         except Exception as exc:                      # noqa: BLE001 -- reported, not swallowed
             ok, error, connected = False, str(exc), False
         self._result.emit(label, gen, ok, connected, error)

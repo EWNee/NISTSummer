@@ -10,7 +10,10 @@ from procedures.jobs import StepSpec, appendix_step
 def _leak_rate_note_inline(hw, ctx, **_):
     # Appendix D already logs/raises on the vacuum condition; the leak-rate
     # threshold comparison is surfaced here for the operator.
-    ctx.narrate("Chamber evacuated -- review the logged vacuum/leak rate above.")
+    if ctx.paced_walkthrough:
+        ctx.narrate("[VIRTUAL] Skipping leak-rate analysis; no measurements were taken.")
+    else:
+        ctx.narrate("Chamber evacuated -- review the logged vacuum/leak rate above.")
 
 
 def build_steps(params):

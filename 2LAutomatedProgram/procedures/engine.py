@@ -33,9 +33,11 @@ class ProcedureEngine:
         self.timings = timings
         self._ignition = ignition
 
-        # Callback lists (subscribe by appending). All fire on the worker thread.
+        # Callback lists (subscribe by appending). Run events fire on the worker
+        # thread; queue edits can also emit from the caller's thread.
         self.on_step_started = []        # (job_name, step_name)
         self.on_step_finished = []       # (job_name, step_name, ok: bool)
+        self.on_job_status = []          # (job_id, state, detail)
         self.on_progress = []            # (text,)
         self.on_prompt = []              # (message, ack_event)
         self.on_error = []               # (message,)
@@ -52,7 +54,6 @@ class ProcedureEngine:
 
         # Pause/resume for default-state violations and step errors.
         self._resume = threading.Event()
-        self._resume_action = None           # "resume" | "abort"
 
         # Set by abort_current_subprocess(), cleared by resume_queue(). While
         # True, _next_job() refuses to hand the worker loop anything even
@@ -97,15 +98,22 @@ class ProcedureEngine:
 
     # -- queue management ----------------------------------------------------
     def enqueue_job(self, job):
+        self.enqueue_jobs([job])
+
+    def enqueue_jobs(self, jobs):
         with self._lock:
-            self._queue.append(job)
+            self._queue.extend(jobs)
         self._emit(self.on_queue_changed)
         self._wake.set()
 
     def remove_job(self, job_id):
         with self._lock:
+            old_count = len(self._queue)
             self._queue = [j for j in self._queue
                            if j.id != job_id or j is self._current_job]
+            removed = len(self._queue) < old_count
+        if removed:
+            self._emit(self.on_job_status, job_id, "removed", "")
         self._emit(self.on_queue_changed)
 
     def queued_jobs(self):
@@ -114,7 +122,10 @@ class ProcedureEngine:
 
     def clear_queue(self):
         with self._lock:
+            removed = [j.id for j in self._queue if j is not self._current_job]
             self._queue = [self._current_job] if self._current_job else []
+        for job_id in removed:
+            self._emit(self.on_job_status, job_id, "removed", "")
         self._emit(self.on_queue_changed)
 
     # -- lifecycle -----------------------------------------------------------
@@ -152,11 +163,10 @@ class ProcedureEngine:
         the work they had lined up, resumable with one deliberate action
         (resume_queue()) instead of having to re-build the queue from
         scratch."""
-        self.ctx.request_abort()
-        self._resume_action = "abort"
-        self._resume.set()
         with self._lock:
             self._queue_halted = True
+            self.ctx.request_abort()
+        self._resume.set()
         self._emit(self.on_queue_halted_changed, True)
 
     def resume_queue(self):
@@ -170,7 +180,6 @@ class ProcedureEngine:
 
     def resume(self):
         """Continue past a paused default-state violation or step error."""
-        self._resume_action = "resume"
         self._resume.set()
 
     @property
@@ -228,8 +237,8 @@ class ProcedureEngine:
             self.hw.actuation_lock.release()
 
     def _run_job_locked(self, job):
-        self._set_running(True, job)
-        self.ctx.clear_abort()
+        if not self._set_running(True, job):
+            return
         # Step results are per-job: a measurement job's recorder steps read what
         # THIS job's appendices returned, and carrying a previous job's numbers
         # into the next one is exactly the sort of stale-data bug that would be
@@ -237,65 +246,81 @@ class ProcedureEngine:
         self.ctx.step_results = {}
         self.ctx.last_step_result = None
 
-        # Per-job timing overrides (from the Recipe Builder) are applied only
-        # for this job's duration, then restored -- safe because the worker
-        # thread runs one job at a time, never concurrently.
+        # Timing overrides and virtual pacing are local to the queued job.
         base_timings = self.ctx.timings
-        if job.timing_overrides:
-            self.ctx.timings = merge_timings(base_timings, job.timing_overrides)
-            self._emit(self.on_progress,
-                       f"Timing overrides for '{job.name}': {job.timing_overrides}")
-
-        aborted = False
+        base_skip_waits = self.ctx.skip_waits
+        state = "stopped"
+        skipped = False
         try:
-            for step in job.steps:
-                if self._shutdown.is_set():
+            if job.timing_overrides:
+                self.ctx.timings = merge_timings(base_timings, job.timing_overrides)
+                self._emit(self.on_progress,
+                           f"Timing overrides for '{job.name}': {job.timing_overrides}")
+            if self.ctx.simulate and job.walkthrough_speed is not None:
+                self.ctx.walkthrough_speed = job.walkthrough_speed
+                self.ctx.skip_waits = False
+                self._emit(self.on_progress,
+                           f"[VIRTUAL] Walkthrough at {job.walkthrough_speed:g}×; "
+                           "no pressure simulation or measurements.")
+
+            for index, step in enumerate(job.steps, start=1):
+                if self._shutdown.is_set() or self.ctx.aborted:
                     break
-                ok = self._run_step(job, step)
-                if not ok:
-                    aborted = True
+                result = self._run_step(job, step, index)
+                if result == "stopped":
                     break
+                skipped |= result == "skipped"
+            else:
+                if not self._shutdown.is_set() and not self.ctx.aborted:
+                    state = "complete_with_skips" if skipped else "complete"
         finally:
             self.ctx.timings = base_timings
+            self.ctx.walkthrough_speed = None
+            self.ctx.skip_waits = base_skip_waits
             self._pop_job(job)
             self._set_running(False, None)
-            if aborted:
+            self._emit(self.on_job_status, job.id, state, job.name)
+            if state == "stopped":
                 self._emit(self.on_progress,
                            f"Job '{job.name}' stopped. Manual control unlocked.")
+            elif state == "complete_with_skips":
+                self._emit(self.on_progress, f"Job '{job.name}' complete with skipped steps.")
             else:
                 self._emit(self.on_progress, f"Job '{job.name}' complete.")
 
-    def _run_step(self, job, step) -> bool:
-        """Returns True if the step completed (or was skipped past an error),
-        False if the job should stop (abort)."""
-        self._set_current_step(job, step)
+    def _run_step(self, job, step, index) -> str:
+        self._set_current_step(step)
+        detail = f"{job.name} — step {index}/{len(job.steps)}: {step.name}"
+        if self.ctx.paced_walkthrough:
+            detail += f" ({self.ctx.walkthrough_speed:g}×)"
         self._emit(self.on_step_started, job.name, step.name)
 
         skip_check = getattr(step, "skip_default_state_check_on_failure", False)
 
         # Pre-step default-state check.
-        if not self._default_state_gate(skip_check, when="before", step=step):
-            return False
+        if not self._default_state_gate(skip_check, when="before", step=step, job=job):
+            self._emit(self.on_step_finished, job.name, step.name, False)
+            return "stopped"
+        self._emit(self.on_job_status, job.id, "running", detail)
 
         # Execute the step.
         try:
+            self.ctx.check_abort()
             self._dispatch(step)
+            self.ctx.check_abort()
         except AbortedProcedure:
             self._emit(self.on_step_finished, job.name, step.name, False)
-            return False
+            return "stopped"
         except Exception as e:
             logger.exception("Step %s failed.", step.name)
-            self._emit(self.on_error, f"Step '{step.name}' failed: {e}")
-            action = self._wait_for_resume()
+            action = self._wait_for_resume(job, f"Step '{step.name}' failed: {e}")
             self._emit(self.on_step_finished, job.name, step.name, action == "resume")
-            return action == "resume"
+            return "skipped" if action == "resume" else "stopped"
 
         # Post-step default-state check.
-        if not self._default_state_gate(skip_check, when="after", step=step):
-            return False
-
-        self._emit(self.on_step_finished, job.name, step.name, True)
-        return True
+        ok = self._default_state_gate(skip_check, when="after", step=step, job=job)
+        self._emit(self.on_step_finished, job.name, step.name, ok)
+        return "done" if ok else "stopped"
 
     def _dispatch(self, step):
         """Run one step and KEEP what it returned.
@@ -317,7 +342,7 @@ class ProcedureEngine:
         self.ctx.last_step_result = result
         return result
 
-    def _default_state_gate(self, skip_check, *, when, step) -> bool:
+    def _default_state_gate(self, skip_check, *, when, step, job) -> bool:
         """Run a default-state check. Returns True to continue, False to abort.
         On violation (unless skip_check), emit + pause for operator decision."""
         violations = check_default_state(self.hw, halt_on_failure=False)
@@ -329,27 +354,29 @@ class ProcedureEngine:
                        f"Default-state violation {violations} allowed for this step "
                        f"({when}); continuing.")
             return True
-        self._emit(self.on_error,
-                   f"Default-state check failed {when} '{step.name}': "
+        message = (f"Default-state check failed {when} '{step.name}': "
                    f"{', '.join(violations)}. Resolve, then Resume or Abort.")
-        return self._wait_for_resume() == "resume"
+        return self._wait_for_resume(job, message) == "resume"
 
-    def _wait_for_resume(self) -> str:
-        """Block the worker until the operator resumes or aborts. Returns the
-        action string."""
+    def _wait_for_resume(self, job, message) -> str:
+        """Arm the wait before publishing the pause so a quick reply isn't lost."""
         self._resume.clear()
-        self._resume_action = None
-        while not self._resume.wait(0.1):
-            if self._shutdown.is_set():
-                return "abort"
-        action = self._resume_action or "resume"
-        if action == "abort":
-            self.ctx.request_abort()
-        return action
+        if self._shutdown.is_set() or self.ctx.aborted:
+            return "abort"
+        self._emit(self.on_job_status, job.id, "paused", message)
+        self._emit(self.on_error, message)
+        self._resume.wait()
+        return "abort" if self._shutdown.is_set() or self.ctx.aborted else "resume"
 
     # -- timing snapshot -----------------------------------------------------
     def _set_running(self, running, job):
         with self._lock:
+            if running:
+                # A queued job can be removed (or the queue halted) while the
+                # worker is acquiring the actuation lock. Claim it atomically.
+                if self._queue_halted or self._shutdown.is_set() or job not in self._queue:
+                    return False
+                self.ctx.clear_abort()
             self._running = running
             self._current_job = job
             self._job_start = time.monotonic() if running else None
@@ -357,12 +384,13 @@ class ProcedureEngine:
                 self._current_step = None
                 self._step_start = None
         self._emit(self.on_automation_running_changed, running)
+        return True
 
-    def _set_current_step(self, job, step):
+    def _set_current_step(self, step):
         with self._lock:
             self._current_step = step
             self._step_start = time.monotonic()
-            self._current_step_estimate = step.estimate_sec(self.timings)
+            self._current_step_estimate = self.ctx.wall_seconds(step.estimate_sec(self.ctx.timings))
 
     def get_timing_snapshot(self):
         """Thread-safe read for the timing panel (polled once/sec on GUI thread)."""
@@ -372,7 +400,7 @@ class ProcedureEngine:
             job_elapsed = (now - self._job_start) if self._job_start else 0.0
             step_elapsed = (now - self._step_start) if self._step_start else 0.0
             job_eta = self._current_job.estimate_sec(self.timings) if self._current_job else 0.0
-            step_eta = self._current_step_estimate
+            step_eta = self._current_step_estimate if self._current_step else 0.0
             return {
                 "running": self._running,
                 "job_name": self._current_job.name if self._current_job else None,

@@ -1,9 +1,9 @@
 """Sensor-driven waits and the dosing (fill-to-pressure) hook.
 
-All helpers take the RunContext so they poll interruptibly (operator abort) and
-short-circuit in simulate mode (where sensor values are static/injected and a
-real threshold might never be crossed). Real runs poll the sensor every
-`global.sensor_poll_sec` (overridable per call).
+All helpers take the RunContext so they poll interruptibly (operator abort).
+Virtual walkthroughs keep fixed measurement windows but skip reading pressure
+or waiting for thresholds; terms such as a dose timeout are limits, not delays.
+Real runs poll every `global.sensor_poll_sec` (overridable per call).
 
 dose_to_pressure() is the metering step every appendix that fills goes through.
 It is no longer a naive open/poll/close fill: it runs the ACTIVE FILL SCHEME the
@@ -56,6 +56,10 @@ def wait_until_near(ctx, sensor, target, tolerance, *, poll_interval=None, timeo
 
 def _wait(ctx, sensor, predicate, poll_interval, timeout, desc):
     interval = _poll_interval(ctx, poll_interval)
+    if ctx.paced_walkthrough:
+        ctx.check_abort()
+        ctx.narrate(f"[VIRTUAL] Skipping pressure threshold check ({desc}); no pressure model.")
+        return None
     if ctx.simulate:
         reading = _read(sensor)
         ctx.log(f"[SIM] wait ({desc}) short-circuited -> {reading}")
@@ -78,6 +82,14 @@ def wait_until_steady(ctx, sensor, rate_threshold_per_min, log_interval, *, time
     """Block until |dP/dt| < rate_threshold_per_min, logging the reading every
     log_interval seconds (procedure requires logging pressure each minute during
     stabilization). Returns the final reading."""
+    if ctx.paced_walkthrough:
+        # A real check takes at least one sample interval; without a pressure
+        # model there is no basis for waiting for additional samples.
+        duration = min(log_interval, timeout) if timeout is not None else log_interval
+        ctx.narrate(f"[VIRTUAL] Waiting {duration:g}s (one stabilization interval); "
+                    "no pressure check will be made.")
+        ctx.sleep(duration)
+        return None
     if ctx.simulate:
         reading = _read(sensor)
         ctx.log(f"[SIM] wait_until_steady short-circuited -> {reading}")
@@ -110,6 +122,11 @@ def wait_until_steady(ctx, sensor, rate_threshold_per_min, log_interval, *, time
 def measure_leak_rate(ctx, sensor, duration_sec):
     """Record pressure climb over a fixed window and return Torr/min.
     Used by Vacuum Test (B) and Add Gas Reactants (G)."""
+    if ctx.paced_walkthrough:
+        ctx.narrate(f"[VIRTUAL] Waiting {duration_sec:g}s for the leak-check window; "
+                    "no leak rate will be measured.")
+        ctx.sleep(duration_sec)
+        return None
     if ctx.simulate:
         ctx.log(f"[SIM] measure_leak_rate({duration_sec}s) -> 0.0")
         return 0.0
@@ -180,6 +197,11 @@ def dose_to_pressure(ctx, valve, sensor, target_pressure, *,
                         pass this (so a test never reads or writes the bench's
                         real selection); procedures leave it None.
     """
+    if ctx.paced_walkthrough:
+        ctx.check_abort()
+        ctx.narrate(f"[VIRTUAL] Skipping pressure-controlled dosing via {valve.label}; "
+                    "no pressure model.")
+        return None
     if ctx.simulate:
         ctx.log(f"[SIM] dose_to_pressure({valve.label} -> {target_pressure} Torr) short-circuited.")
         return _read(sensor)

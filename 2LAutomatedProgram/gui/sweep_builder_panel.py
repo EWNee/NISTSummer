@@ -23,6 +23,10 @@ until you press Queue. Edit config/fuels_gamma.csv to add/adjust fuels, then
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import replace
+
+from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -97,6 +101,8 @@ class _FuelRow:
 
 
 class SweepBuilderPanel(QGroupBox):
+    open_run_controls = Signal()
+
     def __init__(self, engine, hardware, gamma_path=None, ignition_table=None,
                  timing_panel=None, log_fn=None, parent=None):
         super().__init__("Equivalence-Ratio / Pressure Sweep", parent)
@@ -112,6 +118,8 @@ class SweepBuilderPanel(QGroupBox):
         self._grid = []
         self._grid_recipes = []
         self._grid_ignition = []          # parallel: (LookupResult, Setpoint) per point
+        self._walkthrough_jobs = {}       # job ID -> (state, detail); survives queue removal
+        self._queue_halted = False
 
         root = QVBoxLayout(self)
 
@@ -228,6 +236,31 @@ class SweepBuilderPanel(QGroupBox):
         self.status_label = QLabel("Configure the sweep, then Preview Grid.")
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
+
+        self.walkthrough_speed = None
+        if self._engine.ctx.simulate:
+            walkthrough_box = QGroupBox("Virtual walkthrough")
+            walkthrough_layout = QFormLayout(walkthrough_box)
+            self.walkthrough_speed = QDoubleSpinBox()
+            self.walkthrough_speed.setRange(1.0, 100.0)
+            self.walkthrough_speed.setDecimals(1)
+            self.walkthrough_speed.setValue(10.0)
+            self.walkthrough_speed.setSuffix(" ×")
+            self.walkthrough_speed.setToolTip(
+                "1× uses the full configured delays. Speed is saved when you queue the sweep.")
+            walkthrough_layout.addRow("Speed for new jobs:", self.walkthrough_speed)
+            hint = QLabel("Configured waits are paced. Pressure checks, dosing and pressure "
+                          "capture are skipped; no measurements are taken.")
+            hint.setWordWrap(True)
+            walkthrough_layout.addRow(hint)
+            self.walkthrough_status = QLabel("Idle — queue a sweep to start the walkthrough.")
+            self.walkthrough_status.setTextFormat(Qt.PlainText)
+            self.walkthrough_status.setWordWrap(True)
+            walkthrough_layout.addRow(self.walkthrough_status)
+            self.walkthrough_controls_btn = QPushButton("Open Control Center (queue, messages, abort)")
+            self.walkthrough_controls_btn.clicked.connect(lambda: self.open_run_controls.emit())
+            walkthrough_layout.addRow(self.walkthrough_controls_btn)
+            root.addWidget(walkthrough_box)
 
         self.table = QTableWidget()
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -467,7 +500,6 @@ class SweepBuilderPanel(QGroupBox):
             target_ignition_energy_mj=(result.energy_mj if result else None),
             ignition_energy_source=(result.provenance if result else ""),
             num_trials=self.trials_field.value(),
-            timing_overrides=self._timing_overrides(),
         )
 
     # -- what other tabs ask this panel for ----------------------------------
@@ -565,14 +597,60 @@ class SweepBuilderPanel(QGroupBox):
             self._log(f"Queueing {nodata} point(s) with NO ignition-energy data "
                       f"(operator acknowledged; energies are table defaults).")
 
-        n = 0
+        speed = self.walkthrough_speed.value() if self.walkthrough_speed is not None else None
+        timings = self._timing_overrides()  # use values at Queue, not at Preview
+        jobs = []
         for gp, params in zip(self._grid, self._grid_recipes):
             name = (f"Sweep phi={gp.phi:.2f} P={gp.total_pressure_torr:.0f}Torr "
                     f"via {params.flow_valve}")
-            self._engine.enqueue_job(build_experiment_job(params, name=name))
-            n += 1
-        self._log(f"Queued {n} sweep experiment(s) "
-                  f"({n * self.trials_field.value()} trials total).")
-        self.status_label.setText(f"Queued {n} experiment(s). See the Job Queue.")
+            jobs.append(build_experiment_job(replace(params, timing_overrides=timings),
+                                             name=name, walkthrough_speed=speed))
+        if speed is not None:
+            if not any(state in ("queued", "running", "paused")
+                       for state, _ in self._walkthrough_jobs.values()):
+                self._walkthrough_jobs.clear()
+            self._walkthrough_jobs.update((job.id, ("queued", "")) for job in jobs)
+            self._refresh_walkthrough_status()
+        self._engine.enqueue_jobs(jobs)
+        n = len(jobs)
+        trials = sum(job.params["num_trials"] for job in jobs)
+        self._log(f"Queued {n} sweep experiment(s) ({trials} trials total).")
+        self.status_label.setText(f"Submitted {n} experiment(s). "
+                                  + ("See Virtual walkthrough below." if speed is not None
+                                     else "See the Job Queue."))
         self.status_label.setStyleSheet(f"color: {theme.success()};")
         self.queue_btn.setEnabled(False)
+
+    @Slot(int, str, str)
+    def on_job_status(self, job_id, state, detail):
+        if job_id in self._walkthrough_jobs:
+            self._walkthrough_jobs[job_id] = (state, detail)
+            self._refresh_walkthrough_status()
+
+    @Slot(bool)
+    def on_queue_halted_changed(self, halted):
+        self._queue_halted = halted
+        if self._walkthrough_jobs:
+            self._refresh_walkthrough_status()
+
+    def _refresh_walkthrough_status(self):
+        counts = Counter(state for state, _ in self._walkthrough_jobs.values())
+        active = next(((state, detail) for state, detail in self._walkthrough_jobs.values()
+                       if state in ("running", "paused")), None)
+        if active is not None:
+            state, detail = active
+            headline = f"{state.capitalize()} — {detail}"
+        elif counts["queued"]:
+            headline = ("Paused — queue halted; use Resume Queue in Control Center."
+                        if self._queue_halted else "Queued — waiting to start.")
+        elif counts["stopped"] or counts["removed"]:
+            headline = "Finished — not all experiments ran to completion."
+        elif counts["complete_with_skips"]:
+            headline = "Complete with skipped steps."
+        else:
+            headline = "Complete — virtual walkthrough finished."
+        summary = ", ".join(f"{counts[state]} {label}" for state, label in (
+            ("complete", "complete"), ("complete_with_skips", "complete with skips"),
+            ("stopped", "stopped"), ("removed", "removed"), ("queued", "queued"),
+        ) if counts[state])
+        self.walkthrough_status.setText(f"{headline}\n{summary}" if summary else headline)

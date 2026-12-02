@@ -138,34 +138,31 @@ class AC:
         control panel and terminal, since they actuate the same components."""
         self._ctx = ctx
 
-    def _actuation_wait(self, seconds):
+    def _actuation_wait(self, elevate):
+        seconds = self._flow_travel_sec(elevate)
         if seconds <= 0:
             return
         if self._ctx is None:
             time.sleep(seconds)
             return
-        if self._ctx.skip_waits:
-            return
         # Interruptible: an abort landing mid-travel must not block the
-        # worker thread (and therefore the manual panel's unlock) for the
-        # rest of a motor-ball valve's real ~15s travel time. See
-        # RunContext.pause_for_actuation for why this never raises.
+        # worker thread for the rest of the travel time.
         self._ctx.pause_for_actuation(seconds)
 
     def _flow_travel_sec(self, elevate) -> float:
-        """Travel time the FLOW model should wait out for this move.
-
-        Deliberately mirrors _actuation_wait's own decisions rather than just
-        reading open/close_delay_sec: in skip_waits (soft test) mode nobody
-        actually waits fifteen seconds, so a schematic that insisted on the
-        full window would sit dark through an entire simulated run.
-        """
+        """Wall time for both the travel wait and the schematic's flow model."""
         seconds = self.open_delay_sec if elevate else self.close_delay_sec
-        if seconds <= 0:
-            return 0.0
-        if self._ctx is not None and self._ctx.skip_waits:
-            return 0.0
-        return float(seconds)
+        ctx = self._ctx
+        if ctx is not None:
+            if ctx.skip_waits:
+                return 0.0
+            if ctx.paced_walkthrough and getattr(self, "valve_type", None) == "motor_ball":
+                # Registry delays are cached; a virtual sweep uses the queued
+                # job's effective open/close timings without changing the registry.
+                key = "motor_valve_open_sec" if elevate else "motor_valve_close_sec"
+                seconds = ctx.timings.get("global", {}).get(key, seconds)
+            seconds = ctx.wall_seconds(seconds)
+        return max(0.0, float(seconds))
 
     def _note_write(self, elevate, acknowledged):
         """Record what the flow model may assume, given this write.
@@ -216,11 +213,11 @@ class AC:
 
     def elevate(self):
         self._send(True)
-        self._actuation_wait(self.open_delay_sec)
+        self._actuation_wait(True)
 
     def default(self):
         self._send(False)
-        self._actuation_wait(self.close_delay_sec)
+        self._actuation_wait(False)
 
     def is_default_state(self):
         """True if in default state. Never None for a real AC (state is tracked)."""

@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Signal
 class EngineBridge(QObject):
     step_started = Signal(str, str)          # (job_name, step_name)
     step_finished = Signal(str, str, bool)   # (job_name, step_name, ok)
+    job_status = Signal(int, str, str)        # (job_id, state, detail)
     progress = Signal(str)
     prompt_user = Signal(str, object)        # (message, ack_event)
     error = Signal(str)
@@ -29,6 +30,7 @@ class EngineBridge(QObject):
         engine.on_step_started.append(lambda job, step: self.step_started.emit(job, step))
         engine.on_step_finished.append(
             lambda job, step, ok: self.step_finished.emit(job, step, ok))
+        engine.on_job_status.append(self.job_status.emit)
         engine.on_progress.append(self.progress.emit)
         engine.on_prompt.append(lambda msg, ack: self.prompt_user.emit(msg, ack))
         engine.on_error.append(self.error.emit)

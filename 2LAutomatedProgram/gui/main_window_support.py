@@ -55,6 +55,8 @@ class EngineStack:
 
 def build_engine_stack(*, simulate=False, skip_waits=None) -> EngineStack:
     if skip_waits is None:
+        # Standalone virtual tools keep their existing timing policy. Queued
+        # GUI sweeps enable paced waits for the duration of each walkthrough.
         skip_waits = simulate
 
     setup_logging()
